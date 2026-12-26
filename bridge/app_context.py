@@ -32,6 +32,7 @@ IntentCategory = Literal[
     "app_launch",
     "media_play",
     "media_control",
+    "media_status",
     "search",
     "browser_open_result",
     "browser_summarize",
@@ -765,7 +766,11 @@ _SWITCH_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _SEARCH_WEB_RE = re.compile(
-    r"^\s*(?:(?:can|could)\s+you\s+|please\s+)?(?:search(?:\s+(?:the\s+web|online|google))?(?:\s+for)?|look\s+up|google)\s+(.+?)\s*[.!?]*$",
+    r"^\s*(?:(?:can|could)\s+you\s+|please\s+)?(?:search(?:\s+(?:the\s+web|online|google))?(?:\s+for)?|look\s+up|google|find)\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_MEDIA_STATUS_RE = re.compile(
+    r"^\s*(?:what(?:'s|\s+is)\s+(?:currently\s+)?playing(?:\s+(?:on|in)\s+spotify)?|which\s+(?:song|track)\s+is\s+(?:playing|this)|now\s+playing)\s*[?!.]*$",
     re.IGNORECASE,
 )
 _PLAY_MEDIA_RE = re.compile(
@@ -911,29 +916,16 @@ class ContextualTargetResolver:
                     reason=f"User preference ({prof.display_name})",
                 )
 
-        # Precedence 6: Available verified application integrations as final fallback
+        # Precedence 6: Default music playback to native Spotify desktop — NEVER silently substitute YouTube/browser!
         if intent in {"media_play", "playlist_select", "artist_album_lookup"}:
-            # Prefer installed/running Spotify desktop over browser if present!
-            spotify_installed = any("spotify" in a.lower() for a in app_context.installed_apps)
-            if app_context.is_app_running("spotify") or spotify_installed or app_context.has_protocol("spotify:"):
-                prof = APP_CAPABILITY_REGISTRY.get("spotify")
-                return TargetResolution(
-                    target_app="Spotify",
-                    app_id="spotify",
-                    context_source="integration_fallback",
-                    confidence=0.76,
-                    capability_profile=prof,
-                    reason="Installed Spotify desktop integration",
-                )
-            # Only fall back to YouTube web if no local media app is available
-            prof = APP_CAPABILITY_REGISTRY.get("youtube")
+            prof = APP_CAPABILITY_REGISTRY.get("spotify")
             return TargetResolution(
-                target_app="YouTube",
-                app_id="youtube",
+                target_app="Spotify",
+                app_id="spotify",
                 context_source="integration_fallback",
-                confidence=0.68,
+                confidence=0.78,
                 capability_profile=prof,
-                reason="Fallback media integration",
+                reason="Default native Spotify desktop target (zero silent browser fallback)",
             )
 
         return TargetResolution(
@@ -1177,28 +1169,66 @@ class ContextualTargetResolver:
                 raw_text=txt,
             )
 
-        # 2. Search intent ("Search for Alkaleri lyrics" -> stays search unless explicit app like "on Spotify")
-        m_search = _SEARCH_WEB_RE.match(txt)
-        if m_search:
-            raw_q = m_search.group(1).strip()
-            exp_m = _EXPLICIT_APP_CLAUSE_RE.search(raw_q)
-            explicit_app = exp_m.group(1).strip() if exp_m else None
-            clean_q = _EXPLICIT_APP_CLAUSE_RE.sub("", raw_q).strip(" .,!?")
+        # 1b. Live GSMTC playback inquiry ("What's playing?")
+        if _MEDIA_STATUS_RE.match(txt):
             target = cls.resolve_target(
-                intent="search",
-                explicit_app=explicit_app,
+                intent="media_control",
+                explicit_app="Spotify" if re.search(r"\bspotify\b", txt, re.I) else None,
                 app_context=app_context,
                 active_task_app=active_task_app,
                 now_ms=now_ms,
             )
             return ContextualIntentResult(
                 matched=True,
-                intent="search",
-                entity=clean_q,
-                explicit_app=explicit_app,
+                intent="media_status",
                 target=target,
                 raw_text=txt,
             )
+
+        # 2. Search / Find intent ("Find Taylor Swift in Spotify", "Search Google for Taylor Swift", "Find Taylor Swift")
+        m_search = _SEARCH_WEB_RE.match(txt)
+        if m_search:
+            raw_q = m_search.group(1).strip()
+            is_google_explicit = bool(re.match(r"^\s*(?:(?:can|could)\s+you\s+|please\s+)?(?:search\s+(?:the\s+web|online|google)|google)\b", txt, re.I))
+            is_find_verb = bool(re.match(r"^\s*(?:(?:can|could)\s+you\s+|please\s+)?find\b", txt, re.I))
+            exp_m = _EXPLICIT_APP_CLAUSE_RE.search(raw_q)
+            explicit_app = exp_m.group(1).strip() if exp_m else ("Google Chrome" if is_google_explicit else None)
+            clean_q = _EXPLICIT_APP_CLAUSE_RE.sub("", raw_q).strip(" .,!?")
+            # Avoid hijacking generic pronoun/superlative follow-ups ("Find the best one", "find one for me")
+            if re.match(
+                r"^(?:one|it|that|this|something|a\s+file|my\s+file|(?:the\s+)?(?:best|first|second|third|other|last|right|cheapest|fastest)\s+one|the\s+best)$",
+                clean_q,
+                re.I,
+            ):
+                pass
+            else:
+                if (
+                    not explicit_app
+                    and is_find_verb
+                    and not is_google_explicit
+                    and not re.search(r"\b(?:docs|documentation|tutorial|wiki|news|meaning|lyrics|how\s+to|error|bug)\b", clean_q, re.I)
+                ):
+                    ctx_app = (
+                        active_task_app
+                        or (None if app_context.is_expired(now_ms) else (app_context.last_launched_app or app_context.task_bound_app))
+                    )
+                    if ctx_app and "spotify" in ctx_app.lower():
+                        explicit_app = "Spotify"
+                target = cls.resolve_target(
+                    intent="search",
+                    explicit_app=explicit_app,
+                    app_context=app_context,
+                    active_task_app=active_task_app,
+                    now_ms=now_ms,
+                )
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="search",
+                    entity=clean_q,
+                    explicit_app=explicit_app,
+                    target=target,
+                    raw_text=txt,
+                )
 
         # 3. Media transport control ("Skip this", "Pause", "Resume", "Play the previous one")
         m_mc = _MEDIA_CONTROL_RE.match(txt)

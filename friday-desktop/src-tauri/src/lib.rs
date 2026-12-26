@@ -2290,11 +2290,29 @@ async fn local_spotify_play(
     query: String,
     uri: Option<String>,
     auto_trigger_play: Option<bool>,
+    search_only: Option<bool>,
+    artist: Option<String>,
+    track_hint: Option<String>,
+    selected_title: Option<String>,
 ) -> Result<desktop_automation::SpotifyPlayResult, String> {
     let t0 = std::time::Instant::now();
+    let clean_q = query.trim().to_string();
+    let is_search_only = search_only.unwrap_or(false);
+    let trigger = auto_trigger_play.unwrap_or(!is_search_only);
+    let explicit_direct_uri = uri
+        .as_deref()
+        .map(|u| u.trim())
+        .filter(|u| {
+            let low = u.to_ascii_lowercase();
+            low.starts_with("spotify:track:")
+                || low.starts_with("spotify:album:")
+                || low.starts_with("spotify:artist:")
+                || low.starts_with("spotify:playlist:")
+        })
+        .map(|u| u.to_string());
     let target_uri = uri
         .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| format!("spotify:search:{}", query.trim()));
+        .unwrap_or_else(|| format!("spotify:search:{}", clean_q));
     let valid_uri = match desktop_automation::validate_spotify_uri(&target_uri) {
         Ok(v) => v,
         Err(err) => {
@@ -2307,50 +2325,230 @@ async fn local_spotify_play(
                 uri: target_uri,
                 observed_title: None,
                 observed_artist: None,
+                window_identity: None,
+                search_query: Some(clean_q),
+                execution_method: "rejected_non_spotify_uri".to_string(),
+                candidates: Vec::new(),
+                selected_track: None,
+                playback_state: "failed".to_string(),
+                playback_dispatch_result: Some("rejected".to_string()),
+                gsmtc_verification_result: None,
+                needs_ocr_fallback: false,
                 total_ms: t0.elapsed().as_millis() as u64,
             });
         }
     };
+
     // Idempotency guard: avoid restarting or pausing if the requested track is already playing.
     let pre_media = win_native::query_native_media_state(Some("Spotify"));
-    if pre_media.available
+    if !is_search_only
+        && pre_media.available
         && pre_media.playing
-        && desktop_automation::matches_spotify_media(query.trim(), &pre_media.title, &pre_media.artist)
+        && desktop_automation::matches_spotify_media(&clean_q, &pre_media.title, &pre_media.artist)
     {
-        let clean_q = query.trim();
         return Ok(desktop_automation::SpotifyPlayResult {
             ok: true,
             opened_in_app: true,
             playback_verified: true,
             status: "already_playing_verified".to_string(),
-            message: format!("{} is already playing on Spotify.", if pre_media.title.is_empty() { clean_q } else { pre_media.title.as_str() }),
+            message: format!(
+                "{} is already playing on Spotify.",
+                if pre_media.title.is_empty() {
+                    clean_q.as_str()
+                } else {
+                    pre_media.title.as_str()
+                }
+            ),
             uri: valid_uri,
             observed_title: if pre_media.title.is_empty() { None } else { Some(pre_media.title) },
             observed_artist: if pre_media.artist.is_empty() { None } else { Some(pre_media.artist) },
+            window_identity: None,
+            search_query: Some(clean_q),
+            execution_method: "gsmtc_already_playing".to_string(),
+            candidates: Vec::new(),
+            selected_track: None,
+            playback_state: "playback_verified".to_string(),
+            playback_dispatch_result: Some("skipped_already_playing".to_string()),
+            gsmtc_verification_result: Some("matched_playing".to_string()),
+            needs_ocr_fallback: false,
             total_ms: t0.elapsed().as_millis() as u64,
         });
     }
 
-    let open_res = state.local_actions.open_app_uri(&valid_uri);
-    if !open_res.ok {
-        return Ok(desktop_automation::SpotifyPlayResult {
-            ok: false,
-            opened_in_app: false,
-            playback_verified: false,
-            status: open_res.status,
-            message: open_res.message,
-            uri: valid_uri,
-            observed_title: None,
-            observed_artist: None,
-            total_ms: t0.elapsed().as_millis() as u64,
-        });
-    }
+    // Native Spotify desktop path (ZERO browser fallback):
+    // Prefer direct native spotify:track/album/artist/playlist URI when explicitly selected,
+    // otherwise operate Spotify's own search input via UI Automation + physical typing.
+    let mut execution_method = "spotify_uia_search".to_string();
+    let mut window_identity: Option<String> = None;
+    let mut candidates: Vec<desktop_automation::SpotifyTrackCandidate> = Vec::new();
+    let mut selected_track: Option<desktop_automation::SpotifyTrackCandidate> = None;
+    let mut needs_ocr_fallback = false;
+    let mut dispatch_result: Option<String> = None;
 
-    let trigger = auto_trigger_play.unwrap_or(true);
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        desktop_automation::trigger_spotify_uia_play(trigger)
-    })
-    .await;
+    if let Some(direct_uri) = explicit_direct_uri {
+        execution_method = "spotify_uri_direct".to_string();
+        let open_res = state.local_actions.open_app_uri(&direct_uri);
+        if !open_res.ok {
+            return Ok(desktop_automation::SpotifyPlayResult {
+                ok: false,
+                opened_in_app: false,
+                playback_verified: false,
+                status: open_res.status,
+                message: open_res.message,
+                uri: direct_uri,
+                observed_title: None,
+                observed_artist: None,
+                window_identity: None,
+                search_query: Some(clean_q),
+                execution_method,
+                candidates,
+                selected_track: None,
+                playback_state: "failed".to_string(),
+                playback_dispatch_result: Some("uri_open_failed".to_string()),
+                gsmtc_verification_result: None,
+                needs_ocr_fallback: false,
+                total_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
+        let (invoked, detail) = tauri::async_runtime::spawn_blocking(move || {
+            desktop_automation::trigger_spotify_uia_play(trigger)
+        })
+        .await
+        .unwrap_or((false, "worker_failed".to_string()));
+        dispatch_result = Some(if invoked { detail } else { "uri_opened".to_string() });
+    } else {
+        // Ensure Spotify desktop app is running (never launches a browser!).
+        let ensure_res = state.local_actions.open_app_uri("spotify:");
+        if !ensure_res.ok {
+            return Ok(desktop_automation::SpotifyPlayResult {
+                ok: false,
+                opened_in_app: false,
+                playback_verified: false,
+                status: "not_installed".to_string(),
+                message: "Spotify desktop isn't available on this PC. I won't open a browser instead.".to_string(),
+                uri: valid_uri,
+                observed_title: None,
+                observed_artist: None,
+                window_identity: None,
+                search_query: Some(clean_q),
+                execution_method: "unavailable".to_string(),
+                candidates,
+                selected_track: None,
+                playback_state: "failed".to_string(),
+                playback_dispatch_result: Some("spotify_unavailable".to_string()),
+                gsmtc_verification_result: None,
+                needs_ocr_fallback: false,
+                total_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+        let q_clone = clean_q.clone();
+        let art_clone = artist.clone();
+        let trk_clone = track_hint.clone();
+        let sel_clone = selected_title.clone();
+        let ui_res = tauri::async_runtime::spawn_blocking(move || {
+            desktop_automation::operate_spotify_desktop_search(
+                &q_clone,
+                trigger,
+                is_search_only,
+                sel_clone.as_deref(),
+                art_clone.as_deref(),
+                trk_clone.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("Spotify UI worker failed: {e}"))?;
+
+        window_identity = ui_res.window_identity;
+        execution_method = ui_res.method;
+        needs_ocr_fallback = ui_res.needs_ocr_fallback;
+        candidates = ui_res.candidates;
+
+        if !ui_res.window_found {
+            return Ok(desktop_automation::SpotifyPlayResult {
+                ok: false,
+                opened_in_app: false,
+                playback_verified: false,
+                status: "failed".to_string(),
+                message: "Spotify desktop window could not be accessed.".to_string(),
+                uri: valid_uri,
+                observed_title: None,
+                observed_artist: None,
+                window_identity,
+                search_query: Some(clean_q),
+                execution_method,
+                candidates,
+                selected_track: None,
+                playback_state: "failed".to_string(),
+                playback_dispatch_result: Some(ui_res.detail),
+                gsmtc_verification_result: None,
+                needs_ocr_fallback,
+                total_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
+
+        if is_search_only {
+            return Ok(desktop_automation::SpotifyPlayResult {
+                ok: ui_res.typed_query || !candidates.is_empty(),
+                opened_in_app: true,
+                playback_verified: false,
+                status: if candidates.is_empty() { "search_opened" } else { "candidates_ready" }.to_string(),
+                message: if !candidates.is_empty() {
+                    format!("Searched Spotify for {clean_q} and found {} match(es).", candidates.len())
+                } else if ui_res.typed_query {
+                    format!("Entered {clean_q} in Spotify search.")
+                } else {
+                    "Opened Spotify, but couldn't locate the search field via UI Automation.".to_string()
+                },
+                uri: valid_uri,
+                observed_title: None,
+                observed_artist: None,
+                window_identity,
+                search_query: Some(clean_q),
+                execution_method,
+                candidates,
+                selected_track: None,
+                playback_state: if candidates.is_empty() { "searching" } else { "candidates_ready" }.to_string(),
+                playback_dispatch_result: Some(ui_res.detail),
+                gsmtc_verification_result: None,
+                needs_ocr_fallback,
+                total_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
+
+        if ui_res.played_label.is_none() && candidates.len() > 1 {
+            let (_, ranked, decision) = desktop_automation::select_spotify_candidate(
+                &clean_q,
+                artist.as_deref(),
+                selected_title.as_deref().or(track_hint.as_deref()),
+                &candidates,
+            );
+            if decision == "ambiguous" {
+                return Ok(desktop_automation::SpotifyPlayResult {
+                    ok: true,
+                    opened_in_app: true,
+                    playback_verified: false,
+                    status: "awaiting_selection".to_string(),
+                    message: "Found multiple matches in Spotify. Which version do you want?".to_string(),
+                    uri: valid_uri,
+                    observed_title: None,
+                    observed_artist: None,
+                    window_identity,
+                    search_query: Some(clean_q),
+                    execution_method,
+                    candidates: ranked,
+                    selected_track: None,
+                    playback_state: "awaiting_selection".to_string(),
+                    playback_dispatch_result: Some("ambiguous_candidates".to_string()),
+                    gsmtc_verification_result: None,
+                    needs_ocr_fallback: false,
+                    total_ms: t0.elapsed().as_millis() as u64,
+                });
+            }
+        }
+        selected_track = candidates.first().cloned();
+        dispatch_result = Some(ui_res.played_label.unwrap_or_else(|| ui_res.detail));
+    }
 
     // Bounded GSMTC verification polling (up to 3 checks over ~1.35s) to handle delayed Spotify acks.
     let mut media = pre_media;
@@ -2359,7 +2557,7 @@ async fn local_spotify_play(
         tokio::time::sleep(std::time::Duration::from_millis(450)).await;
         media = win_native::query_native_media_state(Some("Spotify"));
         let matches_track = desktop_automation::matches_spotify_media(
-            query.trim(),
+            &clean_q,
             &media.title,
             &media.artist,
         );
@@ -2369,7 +2567,24 @@ async fn local_spotify_play(
         }
     }
 
-    let clean_q = query.trim();
+    let gsmtc_summary = if playback_verified {
+        format!("verified:{}:{}", media.title, media.artist)
+    } else if media.available && media.playing {
+        format!("unmatched_playing:{}:{}", media.title, media.artist)
+    } else if media.available {
+        "paused_or_stopped".to_string()
+    } else {
+        "session_unavailable".to_string()
+    };
+
+    let playback_state = if playback_verified {
+        "playback_verified"
+    } else if media.available && media.playing {
+        "playing"
+    } else {
+        "playback_dispatched"
+    };
+
     Ok(desktop_automation::SpotifyPlayResult {
         ok: true,
         opened_in_app: true,
@@ -2384,13 +2599,22 @@ async fn local_spotify_play(
         message: if playback_verified {
             format!("Playing {clean_q} on Spotify.")
         } else if media.available && media.playing {
-            format!("Opened {clean_q} in Spotify, but playback is still on {}.", media.title)
+            format!("Spotify is playing {}, not {clean_q}.", media.title)
         } else {
-            format!("Opened {clean_q} in Spotify — playback not yet confirmed.")
+            "Spotify received the request, but I couldn't confirm playback.".to_string()
         },
         uri: valid_uri,
         observed_title: if media.title.is_empty() { None } else { Some(media.title) },
         observed_artist: if media.artist.is_empty() { None } else { Some(media.artist) },
+        window_identity,
+        search_query: Some(clean_q),
+        execution_method,
+        candidates,
+        selected_track,
+        playback_state: playback_state.to_string(),
+        playback_dispatch_result: dispatch_result,
+        gsmtc_verification_result: Some(gsmtc_summary),
+        needs_ocr_fallback,
         total_ms: t0.elapsed().as_millis() as u64,
     })
 }

@@ -189,12 +189,16 @@ class ResponseStylePolicy:
             )
 
         if opened_in_app:
-            spoken = f"Opened {label} in {target_app}."
+            spoken = (
+                f"{target_app} received the request, but I couldn't confirm playback."
+                if target_app.lower() == "spotify"
+                else f"Opened {label} in {target_app}."
+            )
             return FormattedResponse(
-                style="everyday",
+                style="ongoing",
                 spoken_text=spoken,
                 display_text=spoken,
-                technical_detail=f"Target: {target_app} · App opened directly; playback start awaits confirmation",
+                technical_detail=f"Target: {target_app} · Dispatched; GSMTC playback not confirmed",
             )
 
         spoken = f"I found {label}, but {target_app} didn't confirm playback yet."

@@ -32,17 +32,54 @@ pub struct WordActionResult {
     pub total_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyTrackCandidate {
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub duration_label: String,
+    #[serde(default)]
+    pub version_tag: String,
+    #[serde(default)]
+    pub control_name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub score: i32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotifyPlayResult {
     pub ok: bool,
     pub opened_in_app: bool,
     pub playback_verified: bool,
-    pub status: String, // "playing_verified" | "opened_in_app" | "not_installed" | "failed"
+    pub status: String, // "playing_verified" | "already_playing_verified" | "playback_dispatched" | "playing_unmatched" | "awaiting_selection" | "candidates_ready" | "not_installed" | "failed"
     pub message: String,
     pub uri: String,
     pub observed_title: Option<String>,
     pub observed_artist: Option<String>,
+    #[serde(default)]
+    pub window_identity: Option<String>,
+    #[serde(default)]
+    pub search_query: Option<String>,
+    #[serde(default)]
+    pub execution_method: String,
+    #[serde(default)]
+    pub candidates: Vec<SpotifyTrackCandidate>,
+    #[serde(default)]
+    pub selected_track: Option<SpotifyTrackCandidate>,
+    #[serde(default)]
+    pub playback_state: String,
+    #[serde(default)]
+    pub playback_dispatch_result: Option<String>,
+    #[serde(default)]
+    pub gsmtc_verification_result: Option<String>,
+    #[serde(default)]
+    pub needs_ocr_fallback: bool,
     pub total_ms: u64,
 }
 
@@ -625,8 +662,408 @@ pub fn matches_spotify_media(query: &str, title: &str, artist: &str) -> bool {
     matched >= required
 }
 
+/// Detect non-standard version markers so "Play Red by Taylor Swift" prefers the standard recording.
+pub fn detect_version_tag(title: &str) -> &'static str {
+    let low = title.to_ascii_lowercase();
+    if low.contains("taylor's version") || low.contains("taylors version") {
+        "taylors_version"
+    } else if low.contains("cma awards") || low.contains("live") || low.contains("concert") || low.contains("performance") {
+        "live"
+    } else if low.contains("acoustic") {
+        "acoustic"
+    } else if low.contains("remix") {
+        "remix"
+    } else if low.contains("karaoke") || low.contains("instrumental") || low.contains("tribute") {
+        "derivative"
+    } else if low.contains("deluxe") || low.contains("extended") || low.contains("bonus") {
+        "deluxe"
+    } else if low.contains("from the vault") {
+        "vault"
+    } else {
+        "standard"
+    }
+}
+
+/// Score observed Spotify desktop UIA candidates and decide whether selection is unambiguous or needs clarification.
+pub fn select_spotify_candidate(
+    query: &str,
+    artist_hint: Option<&str>,
+    track_hint: Option<&str>,
+    candidates: &[SpotifyTrackCandidate],
+) -> (Option<usize>, Vec<SpotifyTrackCandidate>, &'static str) {
+    if candidates.is_empty() {
+        return (None, Vec::new(), "none");
+    }
+    let q_low = query.trim().to_ascii_lowercase();
+    let artist_low = artist_hint.unwrap_or("").trim().to_ascii_lowercase();
+    let track_low = track_hint.unwrap_or("").trim().to_ascii_lowercase();
+    let requested_version = detect_version_tag(&q_low);
+    let user_wants_non_standard = requested_version != "standard";
+
+    let mut scored: Vec<(i32, usize, SpotifyTrackCandidate)> = Vec::new();
+    for (idx, c) in candidates.iter().enumerate() {
+        let title_low = c.title.trim().to_ascii_lowercase();
+        let art_low = c.artist.trim().to_ascii_lowercase();
+        let tag = if c.version_tag.is_empty() {
+            detect_version_tag(&c.title)
+        } else {
+            c.version_tag.as_str()
+        };
+        let mut score = 0i32;
+        if !track_low.is_empty() {
+            if title_low == track_low {
+                score += 120;
+            } else if title_low.starts_with(&track_low) && title_low.contains('(') {
+                score += 75;
+            } else if title_low.contains(&track_low) {
+                score += 55;
+            }
+        } else if !q_low.is_empty() && matches_spotify_media(&q_low, &c.title, &c.artist) {
+            score += 70;
+        }
+        if !artist_low.is_empty() {
+            if art_low == artist_low {
+                score += 60;
+            } else if art_low.contains(&artist_low) {
+                score += 40;
+            }
+        }
+        if user_wants_non_standard {
+            if tag == requested_version {
+                score += 60;
+            }
+        } else {
+            match tag {
+                "standard" => score += 45,
+                "deluxe" => score += 10,
+                "taylors_version" => score -= 10,
+                "live" | "acoustic" | "remix" => score -= 35,
+                "derivative" => score -= 70,
+                _ => {}
+            }
+        }
+        if score > 0 {
+            let mut copy = c.clone();
+            copy.version_tag = tag.to_string();
+            copy.score = score;
+            scored.push((score, idx, copy));
+        }
+    }
+
+    if scored.is_empty() {
+        return (None, candidates.iter().take(4).cloned().collect(), "none");
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let top_ranked: Vec<SpotifyTrackCandidate> = scored.iter().take(4).map(|x| x.2.clone()).collect();
+    if scored.len() == 1 {
+        return (Some(scored[0].1), top_ranked, "unambiguous");
+    }
+    let gap = scored[0].0 - scored[1].0;
+    if scored[0].0 >= 110 && gap >= 25 {
+        return (Some(scored[0].1), top_ranked, "unambiguous");
+    }
+    (None, top_ranked, "ambiguous")
+}
+
+#[derive(Debug, Clone)]
+pub struct SpotifyUiSearchOutcome {
+    pub window_found: bool,
+    pub window_identity: Option<String>,
+    pub search_input_found: bool,
+    pub typed_query: bool,
+    pub method: String,
+    pub candidates: Vec<SpotifyTrackCandidate>,
+    pub played_label: Option<String>,
+    pub needs_ocr_fallback: bool,
+    pub detail: String,
+}
+
+/// Operate the installed Spotify desktop app directly via Windows UI Automation + Unicode keyboard input:
+/// 1. Find existing Spotify window (unminimizing if needed) and bring to foreground.
+/// 2. Locate Spotify's native search input (opening Search with Ctrl+K if needed).
+/// 3. Type `query` into the search input using physical keyboard input (no browser/URI fallback!).
+/// 4. Read visible track/artist/button result nodes from Spotify's UIA tree.
+/// 5. Optionally invoke the selected row's Play button (NEVER a random bottom player-bar Play button!).
+pub fn operate_spotify_desktop_search(
+    query: &str,
+    auto_trigger_play: bool,
+    search_only: bool,
+    selected_title: Option<&str>,
+    artist_hint: Option<&str>,
+    track_hint: Option<&str>,
+) -> SpotifyUiSearchOutcome {
+    let clean_q = query.trim();
+    if clean_q.is_empty() {
+        return SpotifyUiSearchOutcome {
+            window_found: false,
+            window_identity: None,
+            search_input_found: false,
+            typed_query: false,
+            method: "spotify_uia_search".to_string(),
+            candidates: Vec::new(),
+            played_label: None,
+            needs_ocr_fallback: false,
+            detail: "empty_query".to_string(),
+        };
+    }
+
+    #[cfg(windows)]
+    {
+        let q_b64 = base64::engine::general_purpose::STANDARD.encode(clean_q.as_bytes());
+        let ps = format!(
+            r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$query = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{q_b64}'))
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class SpDesktop {{
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+}}
+"@
+$sp = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
+if ($null -eq $sp) {{
+  @{{ windowFound=$false; detail='spotify_window_not_found' }} | ConvertTo-Json -Compress
+  exit 0
+}}
+$hwnd = $sp.MainWindowHandle
+if ([SpDesktop]::IsIconic($hwnd)) {{
+  [SpDesktop]::ShowWindow($hwnd, 9) | Out-Null
+  Start-Sleep -Milliseconds 350
+}}
+[SpDesktop]::SetForegroundWindow($hwnd) | Out-Null
+Start-Sleep -Milliseconds 180
+$winId = "hwnd:$($hwnd.ToInt64()):$($sp.MainWindowTitle)"
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if ($null -eq $root) {{
+  @{{ windowFound=$true; windowIdentity=$winId; searchInputFound=$false; needsOcrFallback=$true; detail='uia_root_unavailable' }} | ConvertTo-Json -Compress
+  exit 0
+}}
+function Find-SearchBox($rootEl) {{
+  $editCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Edit
+  )
+  $edits = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+  foreach ($e in $edits) {{
+    $n = [string]$e.Current.Name
+    if ($n -match 'Search|What do you want to play|Filter|Artists, songs') {{ return $e }}
+  }}
+  $cbCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::ComboBox
+  )
+  $cbs = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cbCond)
+  foreach ($c in $cbs) {{
+    $n = [string]$c.Current.Name
+    if ($n -match 'Search|What do you want to play') {{ return $c }}
+  }}
+  return $null
+}}
+$box = Find-SearchBox $root
+if ($null -eq $box) {{
+  # Open Spotify native Search bar via Ctrl+K (built-in Spotify desktop shortcut)
+  [System.Windows.Forms.SendKeys]::SendWait('^k')
+  Start-Sleep -Milliseconds 350
+  $box = Find-SearchBox $root
+}}
+if ($null -eq $box) {{
+  @{{ windowFound=$true; windowIdentity=$winId; searchInputFound=$false; typedQuery=$false; needsOcrFallback=$true; candidates=@(); detail='search_input_not_found_in_uia' }} | ConvertTo-Json -Compress
+  exit 0
+}}
+try {{
+  $box.SetFocus()
+}} catch {{}}
+$r = $box.Current.BoundingRectangle
+if ($r.Width -gt 4 -and $r.Height -gt 4) {{
+  $cx = [int]($r.Left + $r.Width / 2)
+  $cy = [int]($r.Top + $r.Height / 2)
+  [SpDesktop]::SetCursorPos($cx, $cy) | Out-Null
+  [SpDesktop]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  [SpDesktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 90
+}}
+# Clear existing query & type new query directly into Spotify's search field
+[System.Windows.Forms.SendKeys]::SendWait('^a')
+Start-Sleep -Milliseconds 60
+[System.Windows.Forms.SendKeys]::SendWait('{{BACKSPACE}}')
+Start-Sleep -Milliseconds 60
+$vp = $null
+$typedOk = $false
+if ($box.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
+  try {{
+    $vp.SetValue($query)
+    $typedOk = $true
+  }} catch {{ $typedOk = $false }}
+}}
+if (-not $typedOk) {{
+  $escaped = $query -replace '([+^%~(){{\[\]}}])', '{{$1}}'
+  [System.Windows.Forms.SendKeys]::SendWait($escaped)
+  $typedOk = $true
+}}
+[System.Windows.Forms.SendKeys]::SendWait('{{ENTER}}')
+Start-Sleep -Milliseconds 900
+
+$btnCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Button
+)
+$btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+$cands = @()
+$seen = @{{}}
+foreach ($b in $btns) {{
+  $nm = ([string]$b.Current.Name).Trim()
+  if (-not $nm) {{ continue }}
+  if ($nm -match '^Play\s+(.+)$' -and $nm -notmatch 'Play Queue|Play\s+button') {{
+    $label = ($Matches[1]).Trim()
+    if ($label.Length -lt 2) {{ continue }}
+    $titlePart = $label
+    $artistPart = ''
+    if ($label -match '^(.+?)\s+by\s+(.+)$') {{
+      $titlePart = $Matches[1].Trim()
+      $artistPart = $Matches[2].Trim()
+    }}
+    $key = "$titlePart::$artistPart".ToLowerInvariant()
+    if (-not $seen.ContainsKey($key)) {{
+      $seen[$key] = $true
+      $cands += @{{ title=$titlePart; artist=$artistPart; controlName=$nm; source='spotify_desktop_uia' }}
+      if ($cands.Count -ge 8) {{ break }}
+    }}
+  }}
+}}
+@{{ windowFound=$true; windowIdentity=$winId; searchInputFound=$true; typedQuery=$typedOk; needsOcrFallback=($cands.Count -eq 0); candidates=$cands; detail="found_$($cands.Count)_uia_candidates" }} | ConvertTo-Json -Compress -Depth 4
+"#
+        );
+
+        let raw = match run_hidden_powershell(&ps) {
+            Ok(s) => s,
+            Err(e) => {
+                return SpotifyUiSearchOutcome {
+                    window_found: false,
+                    window_identity: None,
+                    search_input_found: false,
+                    typed_query: false,
+                    method: "spotify_uia_search".to_string(),
+                    candidates: Vec::new(),
+                    played_label: None,
+                    needs_ocr_fallback: true,
+                    detail: e,
+                };
+            }
+        };
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        let window_found = v.get("windowFound").and_then(|x| x.as_bool()).unwrap_or(false);
+        let window_identity = v.get("windowIdentity").and_then(|x| x.as_str()).map(|s| s.to_string());
+        let search_input_found = v.get("searchInputFound").and_then(|x| x.as_bool()).unwrap_or(false);
+        let typed_query = v.get("typedQuery").and_then(|x| x.as_bool()).unwrap_or(false);
+        let needs_ocr_fallback = v.get("needsOcrFallback").and_then(|x| x.as_bool()).unwrap_or(false);
+        let mut candidates: Vec<SpotifyTrackCandidate> = Vec::new();
+        if let Some(arr) = v.get("candidates").and_then(|x| x.as_array()) {
+            for item in arr {
+                let title = item.get("title").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                let artist = item.get("artist").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                let control_name = item.get("controlName").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                if !title.is_empty() {
+                    candidates.push(SpotifyTrackCandidate {
+                        version_tag: detect_version_tag(&title).to_string(),
+                        title,
+                        artist,
+                        album: String::new(),
+                        duration_label: String::new(),
+                        control_name,
+                        source: "spotify_desktop_uia".to_string(),
+                        score: 0,
+                    });
+                }
+            }
+        }
+        let mut played_label: Option<String> = None;
+        if auto_trigger_play && !search_only && !candidates.is_empty() {
+            let eff_track = selected_title.or(track_hint);
+            let (chosen_idx, ranked, decision) =
+                select_spotify_candidate(clean_q, artist_hint, eff_track, &candidates);
+            candidates = ranked;
+            if decision == "unambiguous" {
+                if let Some(idx) = chosen_idx {
+                    let target_ctrl = candidates.get(idx).map(|c| c.control_name.clone()).unwrap_or_default();
+                    if !target_ctrl.is_empty() {
+                        let ctrl_b64 = base64::engine::general_purpose::STANDARD.encode(target_ctrl.as_bytes());
+                        let invoke_ps = format!(
+                            r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$targetName = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{ctrl_b64}'))
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$sp = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
+if ($null -eq $sp) {{ Write-Output 'NO_WINDOW'; exit 0 }}
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($sp.MainWindowHandle)
+$btnCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Button
+)
+$btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+foreach ($b in $btns) {{
+  if (([string]$b.Current.Name).Trim() -eq $targetName) {{
+    $pat = $null
+    if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {{
+      $pat.Invoke()
+      Write-Output "INVOKED:$targetName"
+      exit 0
+    }}
+  }}
+}}
+Write-Output 'BTN_NOT_FOUND'
+"#
+                        );
+                        if let Ok(out) = run_hidden_powershell(&invoke_ps) {
+                            if out.starts_with("INVOKED:") {
+                                played_label = Some(target_ctrl);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SpotifyUiSearchOutcome {
+            window_found,
+            window_identity,
+            search_input_found,
+            typed_query,
+            method: "spotify_uia_search".to_string(),
+            candidates,
+            played_label,
+            needs_ocr_fallback,
+            detail: v.get("detail").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (auto_trigger_play, search_only, selected_title, artist_hint, track_hint);
+        SpotifyUiSearchOutcome {
+            window_found: false,
+            window_identity: None,
+            search_input_found: false,
+            typed_query: false,
+            method: "spotify_uia_search".to_string(),
+            candidates: Vec::new(),
+            played_label: None,
+            needs_ocr_fallback: false,
+            detail: "unsupported_os".to_string(),
+        }
+    }
+}
+
 /// Activate Spotify window and optionally invoke a visible Play button via Windows UI Automation.
 /// Zero hardcoded screen coordinates; works across monitors and DPI scaling.
+/// Only invokes a Play button with a track-specific label (never the bare bottom-bar transport button).
 pub fn trigger_spotify_uia_play(auto_trigger_play: bool) -> (bool, String) {
     // Give Spotify desktop app a beat to receive the URI and render the track/artist/search view
     std::thread::sleep(std::time::Duration::from_millis(700));
@@ -661,7 +1098,8 @@ $btnCond = New-Object System.Windows.Automation.PropertyCondition(
 $buttons = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
 foreach ($b in $buttons) {
   $name = [string]$b.Current.Name
-  if ($name -match '^Play(\s|$)' -and $name -notmatch 'Playlist|Play Queue') {
+  # Only click track/context-specific Play buttons, never the bare transport bar toggle for a previous track.
+  if ($name -match '^Play\s+.+' -and $name -notmatch 'Playlist|Play Queue') {
     $pat = $null
     if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
       $pat.Invoke()
@@ -718,5 +1156,65 @@ mod tests {
         assert!(!matches_spotify_media("The Black Dog", "The Alchemy", "Taylor Swift"));
         assert!(!matches_spotify_media("Taylor Swift Red", "Cruel Summer", "Taylor Swift"));
         assert!(!matches_spotify_media("play the song", "Red", "Taylor Swift"));
+    }
+
+    #[test]
+    fn select_spotify_candidate_prefers_standard_studio_recording() {
+        let cands = vec![
+            SpotifyTrackCandidate {
+                title: "Red (Taylor's Version)".to_string(),
+                artist: "Taylor Swift".to_string(),
+                control_name: "Play Red (Taylor's Version) by Taylor Swift".to_string(),
+                source: "spotify_desktop_uia".to_string(),
+                ..Default::default()
+            },
+            SpotifyTrackCandidate {
+                title: "Red".to_string(),
+                artist: "Taylor Swift".to_string(),
+                control_name: "Play Red by Taylor Swift".to_string(),
+                source: "spotify_desktop_uia".to_string(),
+                ..Default::default()
+            },
+            SpotifyTrackCandidate {
+                title: "Red (2013 CMA Awards Performance)".to_string(),
+                artist: "Taylor Swift".to_string(),
+                control_name: "Play Red (2013 CMA Awards Performance) by Taylor Swift".to_string(),
+                source: "spotify_desktop_uia".to_string(),
+                ..Default::default()
+            },
+        ];
+        let (idx, ranked, decision) =
+            select_spotify_candidate("Red by Taylor Swift", Some("Taylor Swift"), Some("Red"), &cands);
+        assert_eq!(decision, "unambiguous");
+        assert_eq!(idx, Some(1));
+        assert_eq!(ranked[0].title, "Red");
+
+        // Explicit version request picks Taylor's Version
+        let (idx_tv, _, dec_tv) = select_spotify_candidate(
+            "Red (Taylor's Version) by Taylor Swift",
+            Some("Taylor Swift"),
+            Some("Red (Taylor's Version)"),
+            &cands,
+        );
+        assert_eq!(dec_tv, "unambiguous");
+        assert_eq!(idx_tv, Some(0));
+
+        // Ambiguous ties request clarification instead of guessing
+        let tie_cands = vec![
+            SpotifyTrackCandidate {
+                title: "Red (Live in Tokyo)".to_string(),
+                artist: "Taylor Swift".to_string(),
+                ..Default::default()
+            },
+            SpotifyTrackCandidate {
+                title: "Red (Live in London)".to_string(),
+                artist: "Taylor Swift".to_string(),
+                ..Default::default()
+            },
+        ];
+        let (idx_tie, _, dec_tie) =
+            select_spotify_candidate("Red", Some("Taylor Swift"), Some("Red"), &tie_cands);
+        assert_eq!(dec_tie, "ambiguous");
+        assert_eq!(idx_tie, None);
     }
 }

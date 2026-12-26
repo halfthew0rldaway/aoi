@@ -1052,13 +1052,15 @@ pub fn control_native_media(action: &str, preferred_source: Option<&str>) -> Res
 
         let mut target = None;
         if let Some(pref) = preferred_source {
-            if !pref.is_empty() {
+            let pref_low = pref.trim().to_ascii_lowercase();
+            if !pref_low.is_empty() {
                 if let Ok(list) = manager.GetSessions() {
                     let n = list.Size().unwrap_or(0);
                     for i in 0..n {
                         if let Ok(s) = list.GetAt(i) {
                             let id = s.SourceAppUserModelId().map(|v| v.to_string_lossy()).unwrap_or_default();
-                            if id == pref {
+                            let id_low = id.to_ascii_lowercase();
+                            if id_low == pref_low || id_low.contains(&pref_low) {
                                 target = Some(s);
                                 break;
                             }
@@ -1074,6 +1076,16 @@ pub fn control_native_media(action: &str, preferred_source: Option<&str>) -> Res
         let ok = match action {
             "play_pause" => session
                 .TryTogglePlayPauseAsync()
+                .map_err(|e| e.to_string())?
+                .get()
+                .map_err(|e| e.to_string())?,
+            "pause" => session
+                .TryPauseAsync()
+                .map_err(|e| e.to_string())?
+                .get()
+                .map_err(|e| e.to_string())?,
+            "resume" | "play" => session
+                .TryPlayAsync()
                 .map_err(|e| e.to_string())?
                 .get()
                 .map_err(|e| e.to_string())?,

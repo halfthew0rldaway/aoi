@@ -463,6 +463,8 @@ async def _search_spotify(
                     "preview_audio_url": row.get("preview"),
                     "embed_url": dz_embed,
                     "spotify_search_url": f"https://open.spotify.com/search/{urllib.parse.quote_plus(f'{track_title} {artist_name}')}",
+                    "catalog_only": True,
+                    "is_spotify_desktop_search": False,
                 }
             )
 
@@ -480,6 +482,8 @@ async def _search_spotify(
                     "url": preview or str(row.get("trackViewUrl") or ""),
                     "spotify_search_url": f"https://open.spotify.com/search/{urllib.parse.quote_plus(title or query)}",
                     "embed_url": preview or None,
+                    "catalog_only": True,
+                    "is_spotify_desktop_search": False,
                 }
             )
 

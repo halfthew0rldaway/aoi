@@ -500,6 +500,136 @@ async def close_music_http_client() -> None:
                     pass
 
 
+def detect_track_version_tag(title: str) -> str:
+    """Classify track version markers so standard studio recordings win over live/variant editions."""
+    low = (title or "").lower()
+    if "taylor's version" in low or "taylors version" in low:
+        return "taylors_version"
+    if any(k in low for k in ("cma awards", "live", "concert", "performance", "session")):
+        return "live"
+    if "acoustic" in low:
+        return "acoustic"
+    if "remix" in low:
+        return "remix"
+    if any(k in low for k in ("karaoke", "instrumental", "tribute", "cover")):
+        return "derivative"
+    if any(k in low for k in ("deluxe", "extended", "bonus")):
+        return "deluxe"
+    if "from the vault" in low:
+        return "vault"
+    return "standard"
+
+
+def rank_and_select_track_candidate(
+    candidates: list[dict[str, Any]],
+    *,
+    artist: str = "",
+    track: str = "",
+    version_hint: str = "",
+    duration_min_sec: float | None = None,
+    duration_max_sec: float | None = None,
+    explicit_selection: bool = False,
+) -> dict[str, Any]:
+    """Deterministically rank music candidates using title, artist, duration, and version tag.
+
+    Prefers the matching standard studio recording when no specific version is requested;
+    returns `ambiguous` instead of guessing when multiple plausible editions remain.
+    """
+    if not candidates:
+        return {"decision": "none", "selected": None, "candidates": [], "reason": "no_candidates"}
+    if explicit_selection:
+        return {
+            "decision": "selected",
+            "selected": candidates[0],
+            "candidates": candidates[:5],
+            "reason": "explicit_user_selection",
+        }
+
+    artist_low = " ".join((artist or "").lower().split())
+    track_low = " ".join((track or "").lower().split())
+    req_ver = detect_track_version_tag(f"{track} {version_hint}".strip())
+    wants_variant = req_ver != "standard"
+
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for raw in candidates:
+        if not isinstance(raw, dict):
+            continue
+        t_name = str(raw.get("track_name") or raw.get("title") or "").strip()
+        a_name = str(raw.get("artist_name") or raw.get("artist") or "").strip()
+        if not t_name:
+            continue
+        dur = raw.get("duration_sec")
+        if isinstance(dur, (int, float)):
+            if duration_min_sec is not None and float(dur) < float(duration_min_sec):
+                continue
+            if duration_max_sec is not None and float(dur) > float(duration_max_sec):
+                continue
+        t_low = " ".join(t_name.lower().split())
+        a_low = " ".join(a_name.lower().split())
+        tag = str(raw.get("version_tag") or detect_track_version_tag(t_name))
+
+        score = 0
+        if track_low:
+            if t_low == track_low:
+                score += 120
+            elif t_low.startswith(track_low) and "(" in t_low:
+                score += 75
+            elif track_low in t_low:
+                score += 55
+        else:
+            score += 40
+        if artist_low:
+            if a_low == artist_low:
+                score += 60
+            elif artist_low in a_low:
+                score += 40
+            elif a_low:
+                score -= 20
+        if wants_variant:
+            if tag == req_ver:
+                score += 60
+        else:
+            if tag == "standard":
+                score += 45
+            elif tag == "deluxe":
+                score += 10
+            elif tag == "taylors_version":
+                score -= 10
+            elif tag in {"live", "acoustic", "remix"}:
+                score -= 35
+            elif tag == "derivative":
+                score -= 70
+        if score > 0:
+            enriched = dict(raw)
+            enriched["version_tag"] = tag
+            enriched["match_score"] = score
+            scored.append((score, enriched))
+
+    if not scored:
+        return {"decision": "none", "selected": None, "candidates": [], "reason": "no_matching_edition"}
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    ranked = [item for _, item in scored[:5]]
+    if len(scored) == 1:
+        return {"decision": "selected", "selected": ranked[0], "candidates": ranked, "reason": "unique_match"}
+
+    top_score = scored[0][0]
+    second_score = scored[1][0]
+    if top_score >= 110 and (top_score - second_score) >= 25:
+        return {
+            "decision": "selected",
+            "selected": ranked[0],
+            "candidates": ranked,
+            "reason": "exact_standard_match" if not wants_variant else f"requested_version_{req_ver}",
+        }
+    return {
+        "decision": "ambiguous",
+        "selected": None,
+        "candidates": ranked,
+        "reason": "multiple_plausible_versions",
+    }
+
+
 def classify_music_playback_state(
     *,
     candidates: list[dict[str, Any]] | None = None,

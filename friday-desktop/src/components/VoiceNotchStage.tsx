@@ -436,22 +436,47 @@ export function deriveMultiStreamView(
           voiceSnap.state === "error")),
   );
 
+  const musicPlaybackStates = (activeTask?.steps ?? [])
+    .map((s) =>
+      s.verification_evidence && typeof s.verification_evidence === "object"
+        ? String((s.verification_evidence as Record<string, unknown>).playback_state || "")
+        : "",
+    )
+    .filter(Boolean);
+  const musicAwaitingSelection = musicPlaybackStates.includes("awaiting_selection");
+  const musicPlaybackVerified = musicPlaybackStates.includes("playback_verified");
+  const musicDispatchedUnverified =
+    (activeTask?.domain === "music" || activeTask?.domain === "media_playback") &&
+    !musicPlaybackVerified &&
+    (musicPlaybackStates.includes("playback_dispatched") ||
+      musicPlaybackStates.includes("playing"));
+  const musicCandidatesOnly =
+    (activeTask?.domain === "music" || activeTask?.domain === "media_playback") &&
+    !musicPlaybackVerified &&
+    musicPlaybackStates.includes("candidates_ready");
+
   const verificationBadge: DerivedStreamView["verificationBadge"] =
     failedStep || activeTask?.status === "failed" || voiceSnap.state === "error"
       ? { label: "Failed", tone: "err" }
-      : awaitingApproval || voiceSnap.state === "awaiting_confirmation"
-        ? { label: "Approval needed", tone: "warn" }
-        : runningStep?.status === "awaiting_client"
-          ? { label: `Waiting for ${executionTarget}`, tone: "run" }
-          : executionActive
-            ? { label: "Executing", tone: "run" }
-            : activeTask?.status === "verified" || voiceSnap.action?.verified
-              ? { label: "Verified", tone: "ok" }
-              : activeTask?.status === "partially_completed"
-                ? { label: "Partial", tone: "warn" }
-                : activeTask?.status === "cancelled" || voiceSnap.state === "cancelled"
-                  ? { label: "Cancelled", tone: "muted" }
-                  : { label: "Ready", tone: "muted" };
+      : musicAwaitingSelection
+        ? { label: "Choose version", tone: "warn" }
+        : awaitingApproval || voiceSnap.state === "awaiting_confirmation"
+          ? { label: "Approval needed", tone: "warn" }
+          : runningStep?.status === "awaiting_client"
+            ? { label: `Waiting for ${executionTarget}`, tone: "run" }
+            : executionActive
+              ? { label: "Executing", tone: "run" }
+              : musicDispatchedUnverified
+                ? { label: "Unconfirmed", tone: "warn" }
+                : musicCandidatesOnly
+                  ? { label: "Matches found", tone: "muted" }
+                  : activeTask?.status === "verified" || voiceSnap.action?.verified
+                    ? { label: "Verified", tone: "ok" }
+                    : activeTask?.status === "partially_completed"
+                      ? { label: "Partial", tone: "warn" }
+                      : activeTask?.status === "cancelled" || voiceSnap.state === "cancelled"
+                        ? { label: "Cancelled", tone: "muted" }
+                        : { label: "Ready", tone: "muted" };
 
   const executionDeviceLabel =
     activeTask?.target_device_name ||

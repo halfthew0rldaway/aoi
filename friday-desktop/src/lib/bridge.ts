@@ -460,7 +460,7 @@ export const desktopBridge = {
         sessions: [],
       },
     ),
-  sendMediaCommand: (action: "play_pause" | "next" | "previous", preferredSource?: string) =>
+  sendMediaCommand: (action: "play_pause" | "pause" | "resume" | "next" | "previous", preferredSource?: string) =>
     invokeSafe<boolean>("send_media_command", { action, preferredSource: preferredSource ?? null }, false),
   seekMedia: (positionSec: number, preferredSource?: string) =>
     invokeSafe<boolean>("seek_media", { positionSec, preferredSource: preferredSource ?? null }, false),
@@ -1157,7 +1157,15 @@ export const desktopBridge = {
       blocker: "runtime_unavailable",
       totalMs: 0,
     }),
-  localSpotifyPlay: (params: { query: string; uri?: string; autoTriggerPlay?: boolean }) =>
+  localSpotifyPlay: (params: {
+    query: string;
+    uri?: string;
+    autoTriggerPlay?: boolean;
+    searchOnly?: boolean;
+    artist?: string;
+    trackHint?: string;
+    selectedTitle?: string;
+  }) =>
     invokeSafe<{
       ok: boolean;
       openedInApp: boolean;
@@ -1167,11 +1175,39 @@ export const desktopBridge = {
       uri: string;
       observedTitle?: string | null;
       observedArtist?: string | null;
+      windowIdentity?: string | null;
+      searchQuery?: string | null;
+      executionMethod?: string;
+      candidates?: Array<{
+        title: string;
+        artist: string;
+        album?: string;
+        durationLabel?: string;
+        versionTag?: string;
+        controlName?: string;
+        source?: string;
+        score?: number;
+      }>;
+      selectedTrack?: {
+        title: string;
+        artist: string;
+        versionTag?: string;
+        controlName?: string;
+        source?: string;
+      } | null;
+      playbackState?: string;
+      playbackDispatchResult?: string | null;
+      gsmtcVerificationResult?: string | null;
+      needsOcrFallback?: boolean;
       totalMs: number;
     }>("local_spotify_play", {
       query: params.query,
       uri: params.uri ?? null,
-      autoTriggerPlay: params.autoTriggerPlay ?? true,
+      autoTriggerPlay: params.autoTriggerPlay ?? !params.searchOnly,
+      searchOnly: params.searchOnly ?? false,
+      artist: params.artist ?? null,
+      trackHint: params.trackHint ?? null,
+      selectedTitle: params.selectedTitle ?? null,
     }, {
       ok: false,
       openedInApp: false,
@@ -1181,6 +1217,10 @@ export const desktopBridge = {
       uri: params.uri || `spotify:search:${params.query}`,
       observedTitle: null,
       observedArtist: null,
+      playbackState: "failed",
+      executionMethod: "unavailable",
+      candidates: [],
+      needsOcrFallback: false,
       totalMs: 0,
     }),
   localDesktopFocusWindow: (appQuery: string) =>

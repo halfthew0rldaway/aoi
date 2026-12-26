@@ -250,7 +250,7 @@ const SIMPLE_OPEN_CMD_RE =
   /^\s*(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$/i;
 
 const COORDINATOR_NEW_REQUEST_RE =
-  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:open|launch|start)\s+spotify\s+and\s+(?:play|put\s+on)\s+.+|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:the\s+|this\s+)?(?:document|file|summary)\b|^\s*(?:please\s+|now\s+)?(?:open|click)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd)\s+(?:result|link)\b|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous\s+(?:song|track|one))\s*[.!?]*$)/i;
+  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:open|launch|start)\s+spotify\s+and\s+(?:play|put\s+on)\s+.+|^\s*(?:find|search(?:\s+for)?)\s+.+\b(?:in|on)\s+spotify\b|^\s*(?:what(?:'s|\s+is)\s+(?:currently\s+)?playing|now\s+playing)\b|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:the\s+|this\s+)?(?:document|file|summary)\b|^\s*(?:please\s+|now\s+)?(?:open|click)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd)\s+(?:result|link)\b|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous(?:\s+(?:song|track|one))?)\s*[.!?]*$)/i;
 
 const ACTIVE_TASK_FOLLOWUP_RE =
   /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result|their\s+latest|lower\s+the\s+volume|turn\s+(?:up|down)\s+the\s+volume)\b/i;
@@ -1155,53 +1155,82 @@ export class DesktopConversationClient {
             evidence: { app: target, status: r.status, launched: r.ok !== false, already_open: alreadyOpen },
           };
         }
+        case "local.spotify.search":
         case "local.spotify.play":
         case "local.app.play_media": {
           const targetApp = String(step.args?.target_app || "Spotify");
           const entity = String(step.args?.entity || step.args?.query || "");
+          const artist = typeof step.args?.artist === "string" ? step.args.artist : undefined;
+          const trackHint = typeof step.args?.track === "string" ? step.args.track : undefined;
+          const selectedTitle =
+            typeof step.args?.selected_title === "string" ? step.args.selected_title : undefined;
           const directTitle = String(step.args?.direct_match_title || entity);
-          const uri = String(
-            step.args?.uri ||
-              (entity ? `spotify:search:${encodeURIComponent(entity)}` : "spotify:"),
-          );
-          const adapter = String(step.args?.adapter || "spotify_uri");
-          const searchOnly = Boolean(step.args?.search_only);
+          const rawUri = typeof step.args?.uri === "string" ? step.args.uri : undefined;
+          const searchOnly =
+            step.capability === "local.spotify.search" || Boolean(step.args?.search_only);
           const res = await desktopBridge.localSpotifyPlay({
-            uri,
+            uri: rawUri,
             query: directTitle || entity,
             autoTriggerPlay: !searchOnly,
+            searchOnly,
+            artist,
+            trackHint,
+            selectedTitle,
           });
+          // If UIA couldn't locate Spotify's search field/results, capture a fresh Spotify window observation
+          // for visual/OCR ROI fallback — NEVER fall back to a browser!
+          let visualFrameId: number | null = null;
+          if (res.needsOcrFallback && res.openedInApp) {
+            const obs = await desktopBridge
+              .desktopCaptureFrame({ overrideKind: "window", overrideTarget: "Spotify", force: true })
+              .catch(() => null);
+            if (obs?.frameId) visualFrameId = obs.frameId;
+          }
+          const evidence = {
+            target_app: targetApp,
+            uri: res.uri || rawUri || null,
+            adapter: res.executionMethod || "spotify_desktop_uia_search",
+            execution_method: res.executionMethod || "spotify_desktop_uia_search",
+            window_identity: res.windowIdentity || null,
+            search_query: res.searchQuery || entity || null,
+            candidates: res.candidates || [],
+            selected_track: res.selectedTrack || null,
+            playback_state:
+              res.playbackState ||
+              (res.playbackVerified
+                ? "playback_verified"
+                : searchOnly
+                  ? "candidates_ready"
+                  : res.openedInApp
+                    ? "playback_dispatched"
+                    : "failed"),
+            playback_dispatch_result: res.playbackDispatchResult || null,
+            gsmtc_verification_result: res.gsmtcVerificationResult || null,
+            needs_ocr_fallback: Boolean(res.needsOcrFallback),
+            visual_frame_id: visualFrameId,
+            browser_adapter_invocations: 0,
+            status: res.status,
+            direct_match_title: res.observedTitle || directTitle,
+            opened_in_app: res.openedInApp,
+            playing: res.playbackVerified || res.status === "playing_unmatched",
+            playback_verified: res.playbackVerified,
+            playback_confirmed: res.playbackVerified,
+            observed_title: res.observedTitle || null,
+            observed_media_title: res.observedTitle || null,
+            observed_artist: res.observedArtist || null,
+          };
           if (!res.ok) {
             return {
               ok: false,
-              summary: res.message || `Could not open ${targetApp}.`,
+              summary: res.message || `Could not operate ${targetApp}.`,
               error: res.message || `${targetApp} is not available`,
-              evidence: {
-                target_app: targetApp,
-                uri: res.uri || uri,
-                adapter,
-                status: res.status,
-                opened_in_app: res.openedInApp,
-                playback_confirmed: false,
-              },
+              evidence,
             };
           }
           return {
             ok: true,
-            summary: res.playbackVerified
-              ? `Playing ${res.observedTitle || directTitle || entity} on ${targetApp}.`
-              : `Opened ${directTitle || entity} in ${targetApp}.`,
-            evidence: {
-              target_app: targetApp,
-              uri: res.uri || uri,
-              adapter,
-              status: res.status,
-              direct_match_title: directTitle,
-              opened_in_app: res.openedInApp,
-              playback_confirmed: res.playbackVerified,
-              observed_media_title: res.observedTitle || null,
-              observed_artist: res.observedArtist || null,
-            },
+            summary: res.message || (res.playbackVerified ? `Playing ${res.observedTitle || entity} on ${targetApp}.` : `Searched ${entity} in ${targetApp}.`),
+            evidence,
           };
         }
         case "local.word.create_doc":
@@ -1478,6 +1507,23 @@ export class DesktopConversationClient {
           const url = String(step.args?.url || "");
           const targetApp = String(step.args?.target_app || "Browser");
           const query = String(step.args?.query || step.args?.entity || "");
+          // Zero-browser safeguard: refuse any automatic browser fallback targeting Spotify!
+          if (
+            targetApp.toLowerCase().includes("spotify") ||
+            step.args?.execution_mode === "native_desktop"
+          ) {
+            return {
+              ok: false,
+              summary: "Blocked automatic browser fallback for Spotify.",
+              error: "browser_fallback_forbidden_for_spotify",
+              evidence: {
+                target_app: targetApp,
+                url,
+                browser_adapter_invocations: 0,
+                blocked: true,
+              },
+            };
+          }
           const r = await desktopBridge.localOpenUrl(url);
           return {
             ok: r.ok !== false,
@@ -1489,26 +1535,64 @@ export class DesktopConversationClient {
               opened_in_app: r.ok !== false,
               playback_confirmed: false,
               adapter: "browser_url",
+              browser_adapter_invocations: 1,
+            },
+          };
+        }
+        case "local.media.status": {
+          const targetApp = String(step.args?.target_app || "Spotify");
+          const m = await desktopBridge.getNativeMedia().catch(() => null);
+          if (!m?.available) {
+            return {
+              ok: true,
+              summary: `Nothing is playing on ${targetApp} right now.`,
+              evidence: { available: false, playing: false, target_app: targetApp, playback_state: "searching" },
+            };
+          }
+          return {
+            ok: true,
+            summary: m.playing
+              ? `Playing ${m.title}${m.artist ? ` by ${m.artist}` : ""}${m.sourceApp ? ` on ${m.sourceApp}` : ""}.`
+              : `${m.title || "Media"} is paused.`,
+            evidence: {
+              available: true,
+              playing: m.playing,
+              title: m.title,
+              artist: m.artist,
+              album: m.album,
+              source_app: m.sourceApp,
+              target_app: targetApp,
+              playback_state: m.playing ? "playing" : "candidates_ready",
             },
           };
         }
         case "local.media_control": {
           const rawAct = String(step.args?.media_action || "play_pause");
-          const targetApp = String(step.args?.target_app || "");
-          const cmd: "play_pause" | "next" | "previous" =
-            rawAct === "next" ? "next" : rawAct === "previous" ? "previous" : "play_pause";
-          await desktopBridge.sendMediaCommand(cmd);
+          const targetApp = String(step.args?.target_app || "Spotify");
+          const cmd: "play_pause" | "pause" | "resume" | "next" | "previous" =
+            rawAct === "next"
+              ? "next"
+              : rawAct === "previous"
+                ? "previous"
+                : rawAct === "pause"
+                  ? "pause"
+                  : rawAct === "resume"
+                    ? "resume"
+                    : "play_pause";
+          const ok = await desktopBridge.sendMediaCommand(cmd, targetApp || undefined);
           return {
-            ok: true,
+            ok: Boolean(ok),
             summary:
-              cmd === "next"
-                ? `Skipped${targetApp ? ` on ${targetApp}` : ""}.`
-                : cmd === "previous"
-                  ? `Back to previous track${targetApp ? ` on ${targetApp}` : ""}.`
-                  : rawAct === "pause"
-                    ? `Paused${targetApp ? ` on ${targetApp}` : ""}.`
-                    : `Resumed${targetApp ? ` on ${targetApp}` : ""}.`,
-            evidence: { media_action: rawAct, target_app: targetApp || null, verified: true },
+              !ok
+                ? `Couldn't send ${rawAct} to ${targetApp || "media player"}.`
+                : cmd === "next"
+                  ? `Skipped${targetApp ? ` on ${targetApp}` : ""}.`
+                  : cmd === "previous"
+                    ? `Back to previous track${targetApp ? ` on ${targetApp}` : ""}.`
+                    : rawAct === "pause"
+                      ? `Paused${targetApp ? ` on ${targetApp}` : ""}.`
+                      : `Resumed${targetApp ? ` on ${targetApp}` : ""}.`,
+            evidence: { media_action: rawAct, target_app: targetApp || null, verified: Boolean(ok) },
           };
         }
         case "local.volume": {

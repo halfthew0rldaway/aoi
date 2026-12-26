@@ -62,6 +62,7 @@ from slot_filling import (
     ConversationSlotState,
     SlotFillingEngine,
     classify_music_playback_state,
+    rank_and_select_track_candidate,
     search_music_candidates,
     spotify_media_matches_query,
 )
@@ -138,6 +139,13 @@ APPROVAL_REQUIRED_RISKS = frozenset({"external_side_effect", "destructive", "sec
 MUTATING_RISKS = frozenset({"reversible_local", "external_side_effect", "destructive", "security_sensitive"})
 TERMINAL_STEP_STATUSES = frozenset({"verified", "failed", "blocked", "cancelled", "superseded"})
 TERMINAL_TASK_STATUSES = frozenset({"verified", "failed", "cancelled", "superseded"})
+BROWSER_CAPABILITIES = frozenset({
+    "local.open_url",
+    "local.browser.search",
+    "bridge.web.search",
+    "bridge.web.read_page",
+    "desktop.browser.navigate",
+})
 
 StepExecutorFn = Callable[["TaskPlan", "PlanStep"], Awaitable[dict[str, Any]]]
 
@@ -324,6 +332,8 @@ class TaskPlan:
     dispatch_status: str = "pending"
     execution_device_confirmed: str = ""
     device_routing: dict[str, Any] = field(default_factory=dict)
+    browser_adapter_invocations: int = 0
+    routing_telemetry: dict[str, Any] = field(default_factory=dict)
     trace_id: str = field(default_factory=lambda: f"tr-{uuid.uuid4().hex[:10]}")
     created_at_ms: int = field(default_factory=_now_ms)
     updated_at_ms: int = field(default_factory=_now_ms)
@@ -360,11 +370,40 @@ class TaskPlan:
             for s in self.steps
         )
 
+    def init_routing_telemetry(
+        self,
+        *,
+        requested_application: str | None = None,
+        selected_capability: str = "",
+        execution_method: str = "",
+        spotify_search_query: str | None = None,
+    ) -> None:
+        self.routing_telemetry = {
+            "requested_application": requested_application or self.target_app or "",
+            "resolved_application": self.target_app or "",
+            "execution_device": self.target_device_name or self.target_device_id or "",
+            "selected_capability": selected_capability or self.requested_capability,
+            "execution_method": execution_method,
+            "browser_adapter_invocations": int(self.browser_adapter_invocations),
+            "spotify_window_identity": self.routing_telemetry.get("spotify_window_identity"),
+            "spotify_search_query": spotify_search_query if spotify_search_query is not None else self.routing_telemetry.get("spotify_search_query"),
+            "selected_track_metadata": self.routing_telemetry.get("selected_track_metadata"),
+            "playback_dispatch_result": self.routing_telemetry.get("playback_dispatch_result"),
+            "gsmtc_verification_result": self.routing_telemetry.get("gsmtc_verification_result"),
+            "terminal_task_state": self.status,
+        }
+
     def lifecycle_state(self) -> str:
         """Canonical human-meaningful execution lifecycle derived strictly from real step/task state."""
         step_statuses = [s.status for s in self.steps]
         if self.status == "cancelled":
             return "CANCELLED"
+        if any(
+            isinstance(s.verification_evidence, dict)
+            and s.verification_evidence.get("playback_state") == "awaiting_selection"
+            for s in self.steps
+        ):
+            return "AWAITING_INPUT"
         if self.status == "verified":
             return "COMPLETED"
         if any(s.error == "timed_out_waiting_for_device" for s in self.steps):
@@ -376,6 +415,12 @@ class TaskPlan:
         if self.status == "awaiting_approval" or any(st == "awaiting_approval" for st in step_statuses):
             return "AWAITING_INPUT"
         if self.status == "partially_completed":
+            if any(
+                isinstance(s.verification_evidence, dict)
+                and s.verification_evidence.get("playback_state") in {"playback_dispatched", "playing"}
+                for s in self.steps
+            ):
+                return "DISPATCHED"
             return "FAILED" if all(st in TERMINAL_STEP_STATUSES for st in step_statuses) else "VERIFYING"
         if any(st == "awaiting_client" for st in step_statuses):
             return "DISPATCHED"
@@ -422,6 +467,8 @@ class TaskPlan:
             "dispatch_status": self.dispatch_status,
             "execution_device_confirmed": self.execution_device_confirmed,
             "device_routing": dict(self.device_routing),
+            "browser_adapter_invocations": int(self.browser_adapter_invocations),
+            "routing_telemetry": dict(self.routing_telemetry),
             "created_at_ms": self.created_at_ms,
             "updated_at_ms": self.updated_at_ms,
             "completed_at_ms": self.completed_at_ms,
@@ -1547,8 +1594,32 @@ class ExecutionObserver:
             evidence = {k: v for k, v in observation.items() if k not in {"ok", "summary", "error"}}
         if not evidence and not observation.get("summary"):
             return False, "No verification evidence returned", {}
+        if step.capability == "local.spotify.search":
+            cands = evidence.get("candidates") if isinstance(evidence.get("candidates"), list) else []
+            ev_state = str(evidence.get("playback_state") or "")
+            evidence["playback_verified"] = False
+            if ev_state == "failed":
+                return False, str(observation.get("summary") or "Spotify search could not be completed."), evidence
+            if cands:
+                evidence["playback_state"] = "candidates_ready"
+            else:
+                evidence["playback_state"] = "searching"
+            return True, str(observation.get("summary") or f"Searched Spotify for {step.args.get('query', '')}."), evidence
+        if step.capability == "local.media.status":
+            playing = bool(evidence.get("playing"))
+            title = str(evidence.get("title") or "").strip()
+            artist = str(evidence.get("artist") or "").strip()
+            if playing and title:
+                evidence["playback_state"] = "playing"
+                return True, f"Currently playing {title}{f' by {artist}' if artist else ''}.", evidence
+            evidence["playback_state"] = "candidates_ready" if title else "searching"
+            return True, str(observation.get("summary") or "Nothing is playing on Spotify right now."), evidence
         if step.capability == "local.spotify.play":
             is_search_only = bool(step.args.get("search_only"))
+            ev_state = str(evidence.get("playback_state") or "")
+            if ev_state == "awaiting_selection":
+                evidence["playback_verified"] = False
+                return True, str(observation.get("summary") or "Found multiple matches. Which version do you want?"), evidence
             obs_playing = bool(evidence.get("playing") or observation.get("playing") or evidence.get("playback_verified"))
             obs_title = str(evidence.get("observed_title") or evidence.get("observedTitle") or "").strip()
             obs_artist = str(evidence.get("observed_artist") or evidence.get("observedArtist") or "").strip()
@@ -1571,7 +1642,7 @@ class ExecutionObserver:
                 elif evidence.get("opened_in_app") or evidence.get("openedInApp"):
                     evidence["playback_state"] = "playback_dispatched"
                     evidence["playback_verified"] = False
-                    summary = str(observation.get("summary") or f"Opened {req_query or 'request'} in Spotify — playback not yet confirmed.")
+                    summary = str(observation.get("summary") or "Spotify received the request, but I couldn't confirm playback.")
                     return False, summary, evidence
                 else:
                     evidence["playback_state"] = "failed"
@@ -4474,6 +4545,11 @@ class ConversationCoordinator:
                 steps=[step],
                 owner_client_id=client_id,
             )
+            plan.init_routing_telemetry(
+                requested_application=ctx_res.explicit_app or target_app or "Spotify",
+                selected_capability="local.media_control",
+                execution_method="windows_gsmtc_media_control",
+            )
             return await self._register_and_launch_plan(
                 st=st,
                 plan=plan,
@@ -4486,6 +4562,51 @@ class ConversationCoordinator:
                     resolved_references=dict(ctx_res.resolved_references),
                 ),
                 ack_text="On it.",
+                turn_id=turn_id,
+                t_start=t_start,
+            )
+
+        # 3A. Live GSMTC Playback Inquiry ("What's playing?")
+        if ctx_res.intent == "media_status":
+            task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+            eff_app = target_app or "Spotify"
+            step = PlanStep(
+                step_id="s-media-status",
+                title=f"Check what's playing on {eff_app}",
+                capability="local.media.status",
+                executor_target=exec_target,
+                args={"target_app": eff_app, "execution_mode": "native_desktop"},
+                risk_class="read_only",
+                completion_criteria="gsmtc_status_read",
+                timeout_s=6.0,
+            )
+            plan = TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=f"Check playback on {eff_app}",
+                required_outcome="Live GSMTC playback status",
+                target_app=eff_app,
+                domain="media_control",
+                fast_path=True,
+                steps=[step],
+                owner_client_id=client_id,
+            )
+            plan.init_routing_telemetry(
+                requested_application=eff_app,
+                selected_capability="local.media.status",
+                execution_method="windows_gsmtc_media_status",
+            )
+            return await self._register_and_launch_plan(
+                st=st,
+                plan=plan,
+                interpreted=InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent="media_status",
+                    turn_kind="new_request",
+                    domain="media_control",
+                    entities={"target_app": eff_app},
+                ),
+                ack_text="Checking what's playing.",
                 turn_id=turn_id,
                 t_start=t_start,
             )
@@ -4803,24 +4924,49 @@ class ConversationCoordinator:
             with self._state_lock:
                 st.entity_context.last_search_query = ctx_res.entity
             if app_id == "spotify":
+                if not desktop_connected:
+                    dlg = self._emit_dialogue(
+                        st,
+                        category="important_warning",
+                        display_text=(
+                            "I can't search inside Spotify right now because Friday Desktop isn't connected. "
+                            "I won't open a browser instead — reconnect Friday Desktop and try again."
+                        ),
+                        turn_id=turn_id,
+                    )
+                    return self._build_utterance_response(
+                        st,
+                        InterpretedUtterance(
+                            raw_transcript=raw_transcript,
+                            interpreted_intent="search:spotify:blocked_desktop_offline",
+                            turn_kind="new_request",
+                            domain="search",
+                            entities={"query": ctx_res.entity, "target_app": "Spotify", "browser_adapter_invocations": 0},
+                        ),
+                        dlg,
+                        turn_id,
+                    )
                 uri_info = APP_CAPABILITY_REGISTRY.build_spotify_uri(query=ctx_res.entity, kind="search")
                 steps = [
                     PlanStep(
-                        step_id="s-search-app",
+                        step_id="s-spotify-search",
                         title=f"Search {ctx_res.entity} in Spotify",
-                        capability="local.spotify.play",
-                        executor_target=exec_target,
+                        capability="local.spotify.search",
+                        executor_target="desktop_local",
                         args={
                             "target_app": "Spotify",
                             "app_id": "spotify",
-                            "uri": uri_info["uri"],
-                            "adapter": uri_info["adapter"],
+                            "query": ctx_res.entity,
                             "entity": ctx_res.entity,
+                            "uri": uri_info["uri"],
+                            "adapter": "spotify_desktop_uia_search",
+                            "execution_mode": "native_desktop",
                             "search_only": True,
                         },
                         risk_class="reversible_local",
-                        completion_criteria="app_uri_opened",
-                        timeout_s=10.0,
+                        resource_lock_key="app:spotify",
+                        completion_criteria="spotify_uia_search_results",
+                        timeout_s=14.0,
                     )
                 ]
                 plan_target = "Spotify"
@@ -4866,6 +5012,12 @@ class ConversationCoordinator:
                 fast_path=True,
                 steps=steps,
                 owner_client_id=client_id,
+            )
+            plan.init_routing_telemetry(
+                requested_application=ctx_res.explicit_app or plan_target,
+                selected_capability=steps[0].capability,
+                execution_method="spotify_desktop_uia_search" if app_id == "spotify" else "browser_search",
+                spotify_search_query=ctx_res.entity if app_id == "spotify" else None,
             )
             return await self._register_and_launch_plan(
                 st=st,
@@ -4958,63 +5110,91 @@ class ConversationCoordinator:
 
         task_id = f"tsk-{uuid.uuid4().hex[:10]}"
         kind = "album" if ctx_res.album_request else "playlist" if ctx_res.playlist_request else "track"
-        play_deps = ["s-media-resolve"]
         steps: list[PlanStep] = []
-        if ctx_res.ensure_launch_app and eff_app_id == "spotify":
+        if eff_app_id == "spotify":
+            # Pure native Spotify desktop pipeline: ZERO Bing/Google/Deezer/iTunes web scraping!
+            play_deps: list[str] = []
+            if ctx_res.ensure_launch_app:
+                steps.append(
+                    PlanStep(
+                        step_id="s-launch-app",
+                        title=f"Open {eff_target}",
+                        capability="local.launch_app",
+                        executor_target=exec_target,
+                        args={"target": eff_target, "execution_mode": "native_desktop"},
+                        risk_class="reversible_local",
+                        resource_lock_key=f"app:{eff_app_id}",
+                        completion_criteria="app_launch_verified",
+                        timeout_s=10.0,
+                    )
+                )
+                play_deps.append("s-launch-app")
             steps.append(
                 PlanStep(
-                    step_id="s-launch-app",
-                    title=f"Open {eff_target}",
-                    capability="local.launch_app",
-                    executor_target=exec_target,
-                    args={"target": eff_target},
-                    risk_class="reversible_local",
-                    resource_lock_key=f"app:{eff_app_id}",
-                    completion_criteria="app_launch_verified",
-                    timeout_s=10.0,
-                )
-            )
-            play_deps.insert(0, "s-launch-app")
-        steps.extend(
-            [
-                PlanStep(
-                    step_id="s-media-resolve",
-                    title=f"Resolve {ctx_res.entity} for {eff_target}",
-                    capability="bridge.media.resolve_uri",
-                    executor_target="bridge",
-                    args={
-                        "query": ctx_res.entity,
-                        "artist": ctx_res.artist,
-                        "track": ctx_res.track,
-                        "kind": kind,
-                        "target_app": eff_target,
-                        "app_id": eff_app_id,
-                        "context_source": ctx_res.target.context_source if ctx_res.target else "conversation_context",
-                    },
-                    risk_class="read_only",
-                    completion_criteria="media_uri_resolved",
-                    timeout_s=7.0,
-                ),
-                PlanStep(
                     step_id="s-media-play",
-                    title=f"Play in {eff_target}",
-                    capability="local.app.play_media" if eff_app_id == "spotify" else "local.open_url",
-                    executor_target=exec_target,
+                    title=f"Search & play {ctx_res.entity} in {eff_target}",
+                    capability="local.spotify.play",
+                    executor_target="desktop_local",
                     depends_on=play_deps,
                     args={
                         "target_app": eff_target,
                         "app_id": eff_app_id,
                         "entity": ctx_res.entity,
+                        "query": ctx_res.entity,
+                        "artist": ctx_res.artist,
+                        "track": ctx_res.track,
                         "kind": kind,
-                        "adapter": "spotify_uri" if eff_app_id == "spotify" else "browser_url",
+                        "execution_mode": "native_desktop",
+                        "adapter": "spotify_desktop_uia_search",
                     },
                     risk_class="reversible_local",
                     resource_lock_key=f"app:{eff_app_id}",
-                    completion_criteria="playback_or_app_open_verified",
-                    timeout_s=12.0,
-                ),
-            ]
-        )
+                    completion_criteria="windows_gsmtc_playback_state",
+                    timeout_s=16.0,
+                )
+            )
+        else:
+            play_deps = ["s-media-resolve"]
+            steps.extend(
+                [
+                    PlanStep(
+                        step_id="s-media-resolve",
+                        title=f"Resolve {ctx_res.entity} for {eff_target}",
+                        capability="bridge.media.resolve_uri",
+                        executor_target="bridge",
+                        args={
+                            "query": ctx_res.entity,
+                            "artist": ctx_res.artist,
+                            "track": ctx_res.track,
+                            "kind": kind,
+                            "target_app": eff_target,
+                            "app_id": eff_app_id,
+                            "context_source": ctx_res.target.context_source if ctx_res.target else "conversation_context",
+                        },
+                        risk_class="read_only",
+                        completion_criteria="media_uri_resolved",
+                        timeout_s=7.0,
+                    ),
+                    PlanStep(
+                        step_id="s-media-play",
+                        title=f"Play in {eff_target}",
+                        capability="local.open_url",
+                        executor_target=exec_target,
+                        depends_on=play_deps,
+                        args={
+                            "target_app": eff_target,
+                            "app_id": eff_app_id,
+                            "entity": ctx_res.entity,
+                            "kind": kind,
+                            "adapter": "browser_url",
+                        },
+                        risk_class="reversible_local",
+                        resource_lock_key=f"app:{eff_app_id}",
+                        completion_criteria="browser_tab_dispatch",
+                        timeout_s=12.0,
+                    ),
+                ]
+            )
 
         plan = TaskPlan(
             task_id=task_id,
@@ -5022,10 +5202,16 @@ class ConversationCoordinator:
             target_app=eff_target,
             conversation_id=conversation_id,
             goal=f"Play {ctx_res.entity} on {eff_target}",
-            required_outcome=f"{ctx_res.entity} opened or playing in {eff_target}",
+            required_outcome=f"{ctx_res.entity} verified playing in {eff_target}" if eff_app_id == "spotify" else f"{ctx_res.entity} opened in {eff_target}",
             domain="media_playback",
             steps=steps,
             owner_client_id=client_id,
+        )
+        plan.init_routing_telemetry(
+            requested_application=ctx_res.explicit_app or eff_target,
+            selected_capability="local.spotify.play" if eff_app_id == "spotify" else "local.open_url",
+            execution_method="spotify_desktop_uia_search" if eff_app_id == "spotify" else "browser_youtube_url",
+            spotify_search_query=ctx_res.entity if eff_app_id == "spotify" else None,
         )
         ack = (
             f"Got it, switching to {eff_target}."
@@ -5165,6 +5351,7 @@ class ConversationCoordinator:
         with self._state_lock:
             st.app_context.record_requested("Spotify")
 
+        # Only reuse Spotify if actually verified running/launched — NEVER fabricate from slots["platform"]!
         spotify_already_open = (
             any(
                 t.domain == "simple_action"
@@ -5176,9 +5363,16 @@ class ConversationCoordinator:
                 )
                 for t in st.tasks.values()
             )
-            or str(slots.get("platform") or "").lower() == "spotify"
+            or st.app_context.is_app_running("spotify")
             or "spotify" in str(st.app_context.last_launched_app or "").lower()
         )
+        has_duration_filter = dur_min is not None or dur_max is not None
+        use_native_spotify_directly = (
+            desktop_connected
+            and not has_duration_filter
+            and "bridge.music.search" not in self._custom_executors
+        )
+        query_label = " ".join(p for p in (track_hint, artist) if p).strip() or "Spotify"
 
         task_id = f"tsk-{uuid.uuid4().hex[:10]}"
         steps: list[PlanStep] = []
@@ -5189,7 +5383,7 @@ class ConversationCoordinator:
                     title="Spotify ready",
                     capability="local.launch_app",
                     executor_target="desktop_local" if desktop_connected else "bridge",
-                    args={"target": "Spotify"},
+                    args={"target": "Spotify", "execution_mode": "native_desktop"},
                     risk_class="reversible_local",
                     status="verified",
                     summary="Spotify is already open.",
@@ -5204,50 +5398,77 @@ class ConversationCoordinator:
                     title="Launch Spotify",
                     capability="local.launch_app",
                     executor_target="desktop_local" if desktop_connected else "bridge",
-                    args={"target": "Spotify"},
+                    args={"target": "Spotify", "execution_mode": "native_desktop"},
                     risk_class="reversible_local",
                     completion_criteria="app_launch_verified",
                     timeout_s=10.0,
                 )
             )
-        search_title = f"Search {artist or track_hint}" + (f" (> {int(dur_min // 60)}m)" if isinstance(dur_min, (int, float)) else "")
-        steps.append(
-            PlanStep(
-                step_id="s-music-search",
-                title=search_title,
-                capability="bridge.music.search",
-                executor_target="bridge",
-                args={
-                    "artist": artist,
-                    "track_hint": track_hint,
-                    "duration_min_sec": dur_min,
-                    "duration_max_sec": dur_max,
-                    "playback_preference": pref,
-                },
-                risk_class="read_only",
-                completion_criteria="music_candidates_resolved",
-                timeout_s=8.0,
+
+        if use_native_spotify_directly:
+            steps.append(
+                PlanStep(
+                    step_id="s-media-play",
+                    title=f"Search & play {query_label} in Spotify",
+                    capability="local.spotify.play",
+                    executor_target="desktop_local",
+                    depends_on=["s-spotify"],
+                    args={
+                        "target_app": "Spotify",
+                        "app_id": "spotify",
+                        "entity": query_label,
+                        "query": query_label,
+                        "artist": artist,
+                        "track": track_hint,
+                        "playback_preference": pref,
+                        "execution_mode": "native_desktop",
+                        "adapter": "spotify_desktop_uia_search",
+                    },
+                    risk_class="reversible_local",
+                    resource_lock_key="app:spotify",
+                    completion_criteria="windows_gsmtc_playback_state",
+                    timeout_s=16.0,
+                )
             )
-        )
-        steps.append(
-            PlanStep(
-                step_id="s-playback-verify",
-                title="Playback verification",
-                capability="local.music.verify",
-                executor_target="bridge",
-                depends_on=["s-spotify", "s-music-search"],
-                args={"platform": "Spotify", "playback_preference": pref},
-                risk_class="read_only",
-                completion_criteria="playback_status_reported",
-                timeout_s=6.0,
+        else:
+            search_title = f"Search {artist or track_hint}" + (f" (> {int(dur_min // 60)}m)" if isinstance(dur_min, (int, float)) else "")
+            steps.append(
+                PlanStep(
+                    step_id="s-music-search",
+                    title=search_title,
+                    capability="bridge.music.search",
+                    executor_target="bridge",
+                    args={
+                        "artist": artist,
+                        "track_hint": track_hint,
+                        "duration_min_sec": dur_min,
+                        "duration_max_sec": dur_max,
+                        "playback_preference": pref,
+                    },
+                    risk_class="read_only",
+                    completion_criteria="music_candidates_resolved",
+                    timeout_s=8.0,
+                )
             )
-        )
+            steps.append(
+                PlanStep(
+                    step_id="s-playback-verify",
+                    title="Playback verification",
+                    capability="local.music.verify",
+                    executor_target="bridge",
+                    depends_on=["s-spotify", "s-music-search"],
+                    args={"platform": "Spotify", "playback_preference": pref, "artist": artist, "track": track_hint},
+                    risk_class="read_only",
+                    completion_criteria="playback_status_reported",
+                    timeout_s=6.0,
+                )
+            )
 
         plan = TaskPlan(
             task_id=task_id,
             conversation_id=conversation_id,
             goal=f"Music request · {artist or track_hint or 'Spotify'}",
-            required_outcome="Resolve matching music tracks and report honest playback status",
+            required_outcome="Play matching track inside Spotify desktop and verify via GSMTC",
             target_app="Spotify",
             domain="music",
             steps=steps,
@@ -5255,6 +5476,12 @@ class ConversationCoordinator:
         )
         if device_decision is not None:
             plan.apply_device_decision(device_decision, capability="local.spotify.play")
+        plan.init_routing_telemetry(
+            requested_application="Spotify",
+            selected_capability="local.spotify.play" if use_native_spotify_directly else "bridge.music.search",
+            execution_method="spotify_desktop_uia_search" if use_native_spotify_directly else "catalog_metadata_plus_selection",
+            spotify_search_query=query_label,
+        )
         self.metrics.plans_created += 1
         self.record_stream_health("planner", ok=True)
         with self._state_lock:
@@ -5786,6 +6013,21 @@ class ConversationCoordinator:
                     newly_awaiting_approval.append(step)
                     continue
 
+                # Zero-browser runtime safeguard: refuse ANY browser capability on a Spotify / native_desktop task!
+                if step.capability in BROWSER_CAPABILITIES and (
+                    (task.target_app or "").lower() == "spotify"
+                    or step.args.get("execution_mode") == "native_desktop"
+                ):
+                    step.status = "failed"
+                    step.error = "browser_fallback_forbidden_for_spotify"
+                    step.summary = "Blocked automatic browser fallback for Spotify-targeted task."
+                    step.completed_at_ms = _now_ms()
+                    continue
+
+                if step.capability in BROWSER_CAPABILITIES:
+                    task.browser_adapter_invocations += 1
+                    task.routing_telemetry["browser_adapter_invocations"] = task.browser_adapter_invocations
+
                 step.execution_id = f"exec-{uuid.uuid4().hex[:8]}"
                 step.started_at_ms = _now_ms()
                 self.metrics.steps_dispatched += 1
@@ -5799,8 +6041,20 @@ class ConversationCoordinator:
                     step.status = "running"
                     to_spawn_bridge.append(step)
 
-            # Recompute aggregate task status honestly
+            # Recompute aggregate task status honestly (NEVER show `verified` for unverified music playback!)
             statuses = [s.status for s in task.steps]
+            music_states = [
+                str((s.verification_evidence or {}).get("playback_state") or "")
+                for s in task.steps
+                if isinstance(s.verification_evidence, dict) and (s.verification_evidence or {}).get("playback_state")
+            ]
+            has_playback_verified = "playback_verified" in music_states
+            awaiting_track_sel = "awaiting_selection" in music_states and not has_playback_verified
+            unverified_music_done = (
+                task.domain in {"music", "media_playback"}
+                and not has_playback_verified
+                and any(ms in {"candidates_ready", "playback_dispatched", "playing"} for ms in music_states)
+            )
             if any(s in {"running", "started", "awaiting_client"} for s in statuses):
                 task.status = "running"
             elif any(s == "awaiting_approval" for s in statuses):
@@ -5808,7 +6062,11 @@ class ConversationCoordinator:
             elif all(s in TERMINAL_STEP_STATUSES for s in statuses):
                 verified_cnt = sum(1 for s in statuses if s == "verified")
                 failed_cnt = sum(1 for s in statuses if s in {"failed", "blocked"})
-                if verified_cnt > 0 and failed_cnt == 0:
+                if awaiting_track_sel:
+                    task.status = "awaiting_approval"
+                elif unverified_music_done:
+                    task.status = "partially_completed"
+                elif verified_cnt > 0 and failed_cnt == 0:
                     task.status = "verified"
                 elif verified_cnt > 0 and failed_cnt > 0:
                     task.status = "partially_completed"
@@ -5816,6 +6074,23 @@ class ConversationCoordinator:
                     task.status = "failed"
                 task.completed_at_ms = _now_ms()
                 self.metrics.last_task_completion_ms = float(max(0, task.completed_at_ms - task.created_at_ms))
+            # Sync structured routing observability fields from real step evidence
+            for s in task.steps:
+                ev = s.verification_evidence if isinstance(s.verification_evidence, dict) else {}
+                if ev.get("window_identity") or ev.get("windowIdentity"):
+                    task.routing_telemetry["spotify_window_identity"] = ev.get("window_identity") or ev.get("windowIdentity")
+                if ev.get("search_query") or ev.get("searchQuery"):
+                    task.routing_telemetry["spotify_search_query"] = ev.get("search_query") or ev.get("searchQuery")
+                if ev.get("selected_track") or ev.get("selectedTrack"):
+                    task.routing_telemetry["selected_track_metadata"] = ev.get("selected_track") or ev.get("selectedTrack")
+                if ev.get("playback_dispatch_result") or ev.get("playbackDispatchResult"):
+                    task.routing_telemetry["playback_dispatch_result"] = ev.get("playback_dispatch_result") or ev.get("playbackDispatchResult")
+                if ev.get("gsmtc_verification_result") or ev.get("gsmtcVerificationResult"):
+                    task.routing_telemetry["gsmtc_verification_result"] = ev.get("gsmtc_verification_result") or ev.get("gsmtcVerificationResult")
+                if ev.get("execution_method") or ev.get("executionMethod"):
+                    task.routing_telemetry["execution_method"] = ev.get("execution_method") or ev.get("executionMethod")
+            task.routing_telemetry["browser_adapter_invocations"] = int(task.browser_adapter_invocations)
+            task.routing_telemetry["terminal_task_state"] = task.status
             task.updated_at_ms = _now_ms()
 
         for step in newly_client_dispatched:
@@ -5904,8 +6179,18 @@ class ConversationCoordinator:
             fut = asyncio.create_task(self._run_bridge_step(task, step))
             self._running_futures[(task.task_id, step.step_id)] = fut
 
-        # Emit final completion summary ONLY once all steps have settled & been verified
-        if task.status in {"verified", "partially_completed", "failed"} and task.completed_at_ms is not None:
+        # Emit final completion summary OR awaiting-selection prompt once all steps have settled
+        is_music_awaiting_selection = (
+            task.status == "awaiting_approval"
+            and task.domain in {"music", "media_playback"}
+            and task.completed_at_ms is not None
+            and any(
+                isinstance(s.verification_evidence, dict)
+                and s.verification_evidence.get("playback_state") == "awaiting_selection"
+                for s in task.steps
+            )
+        )
+        if (task.status in {"verified", "partially_completed", "failed"} or is_music_awaiting_selection) and task.completed_at_ms is not None:
             self._persist_task_checkpoint(task)
             last_user = next((t.raw_transcript for t in reversed(st.turns) if t.role == "user"), "")
             tech_detail = ""
@@ -5946,18 +6231,40 @@ class ConversationCoordinator:
                 rev = (res_step.verification_evidence if res_step else None) or {}
                 target_app = str(task.target_app or (play_step.args.get("target_app") if play_step else "Spotify") or "Spotify")
                 entity = str((play_step.args.get("entity") if play_step else "") or task.goal)
-                direct_title = str(pev.get("direct_match_title") or rev.get("direct_match_title") or "")
-                fmt = ResponseStylePolicy.format_media_result(
-                    entity=entity,
-                    target_app=target_app,
-                    ok=task.status == "verified",
-                    playback_confirmed=bool(pev.get("playback_confirmed")),
-                    opened_in_app=bool(pev.get("opened_in_app", task.status == "verified")),
-                    direct_match_title=direct_title,
-                    raw_error=(play_step.error if play_step else None) or (res_step.error if res_step else None) or "",
-                    user_text=last_user,
-                )
-                disp, spoken, tech_detail = fmt.display_text, fmt.spoken_text, fmt.technical_detail
+                direct_title = str(pev.get("observed_title") or pev.get("direct_match_title") or rev.get("direct_match_title") or "")
+                pb_state = str(pev.get("playback_state") or "")
+                cands = pev.get("candidates") if isinstance(pev.get("candidates"), list) else []
+                if pb_state == "awaiting_selection" and cands:
+                    top_labels = [
+                        f"{c.get('track_name') or c.get('title', '?')}"
+                        + (f" ({c['duration_label']})" if c.get("duration_label") else "")
+                        for c in cands[:3]
+                    ]
+                    with self._state_lock:
+                        st.slot_state.candidate_tracks = cands[:5]
+                        st.recent_options = top_labels
+                        st.pending_question = PendingQuestion(
+                            question_id=f"q-{uuid.uuid4().hex[:8]}",
+                            prompt=f"Found multiple matches. Which version do you want? {', '.join(top_labels)}",
+                            reason="multiple_music_candidates",
+                            original_utterance=task.goal,
+                            options=top_labels,
+                        )
+                    disp = st.pending_question.prompt
+                    spoken = disp
+                    tech_detail = f"Target: {target_app} · awaiting_selection"
+                else:
+                    fmt = ResponseStylePolicy.format_media_result(
+                        entity=entity,
+                        target_app=target_app,
+                        ok=task.status == "verified" or pb_state in {"playback_dispatched", "playing"},
+                        playback_confirmed=bool(pev.get("playback_verified") or pev.get("playback_confirmed")),
+                        opened_in_app=bool(pev.get("opened_in_app", task.status == "verified" or pb_state == "playback_dispatched")),
+                        direct_match_title=direct_title,
+                        raw_error=(play_step.error if play_step else None) or (res_step.error if res_step else None) or "",
+                        user_text=last_user,
+                    )
+                    disp, spoken, tech_detail = fmt.display_text, fmt.spoken_text, fmt.technical_detail
                 task.findings_summary = disp
             elif task.domain == "media_control":
                 s0 = task.steps[0]
@@ -6037,7 +6344,12 @@ class ConversationCoordinator:
                     tech_detail = f"Chrome · {len(hits)} indexed result(s)"
                 task.findings_summary = disp
             elif task.domain == "search":
-                s_web = task.get_step("s-search-web") or task.get_step("s-search-app") or task.steps[0]
+                s_web = (
+                    task.get_step("s-spotify-search")
+                    or task.get_step("s-search-web")
+                    or task.get_step("s-search-app")
+                    or task.steps[0]
+                )
                 q = str(s_web.args.get("query") or s_web.args.get("entity") or "that")
                 if task.status in {"verified", "partially_completed"}:
                     if task.target_app and task.target_app != "Web Search":
@@ -6050,18 +6362,42 @@ class ConversationCoordinator:
                 tech_detail = s_web.summary or s_web.error or ""
                 task.findings_summary = disp
             elif task.domain == "music":
+                play_step = task.get_step("s-media-play")
                 search_step = task.get_step("s-music-search")
                 verify_step = task.get_step("s-playback-verify")
+                pev = (play_step.verification_evidence if play_step else None) or {}
                 ev = (search_step.verification_evidence if search_step else None) or {}
-                cands = ev.get("candidates") if isinstance(ev.get("candidates"), list) else []
-                if len(cands) > 1:
-                    top_labels = [f"{c['track_name']} ({c['duration_label']})" for c in cands[:3]]
+                vev = (verify_step.verification_evidence if verify_step else None) or {}
+                cands = (
+                    pev.get("candidates")
+                    if isinstance(pev.get("candidates"), list) and pev.get("candidates")
+                    else vev.get("candidates")
+                    if isinstance(vev.get("candidates"), list) and vev.get("candidates")
+                    else ev.get("candidates")
+                    if isinstance(ev.get("candidates"), list)
+                    else []
+                )
+                pb_state = str(pev.get("playback_state") or vev.get("playback_state") or "")
+                if pb_state == "playback_verified":
+                    title = str(pev.get("observed_title") or pev.get("direct_match_title") or task.goal)
+                    artist_lbl = str(pev.get("observed_artist") or "")
+                    disp = f"Playing {title}{f' by {artist_lbl}' if artist_lbl else ''} on Spotify."
+                    spoken = disp
+                elif pb_state == "playback_dispatched" or pb_state == "playing":
+                    disp = "Spotify received the request, but I couldn't confirm playback."
+                    spoken = disp
+                elif pb_state == "awaiting_selection" or len(cands) > 1:
+                    top_labels = [
+                        f"{c.get('track_name') or c.get('title', '?')}"
+                        + (f" ({c['duration_label']})" if c.get("duration_label") else "")
+                        for c in cands[:3]
+                    ]
                     with self._state_lock:
                         st.slot_state.candidate_tracks = cands[:5]
                         st.recent_options = top_labels
                         st.pending_question = PendingQuestion(
                             question_id=f"q-{uuid.uuid4().hex[:8]}",
-                            prompt=f"I found a few matches: {', '.join(top_labels)}. Which one did you mean?",
+                            prompt=f"Found multiple matches. Which version do you want? {', '.join(top_labels)}",
                             reason="multiple_music_candidates",
                             original_utterance=task.goal,
                             options=top_labels,
@@ -6070,11 +6406,18 @@ class ConversationCoordinator:
                     spoken = disp
                 elif len(cands) == 1:
                     c0 = cands[0]
+                    c_title = c0.get("track_name") or c0.get("title") or "that track"
+                    c_artist = c0.get("artist_name") or c0.get("artist") or ""
+                    c_dur = f" ({c0['duration_label']})" if c0.get("duration_label") else ""
                     v_note = verify_step.summary if verify_step and verify_step.summary else ""
-                    disp = f"Found \"{c0['track_name']}\" by {c0['artist_name']} ({c0['duration_label']}). {v_note}".strip()
-                    spoken = f"I found {c0['track_name']} by {c0['artist_name']}. {v_note}".strip()
+                    disp = f"Found \"{c_title}\"{f' by {c_artist}' if c_artist else ''}{c_dur}. {v_note}".strip()
+                    spoken = f"I found {c_title}{f' by {c_artist}' if c_artist else ''}. {v_note}".strip()
                 else:
-                    disp = (search_step.summary if search_step and search_step.summary else "I couldn't find a matching track in the catalog.")
+                    disp = (
+                        (play_step.summary if play_step and play_step.summary else None)
+                        or (search_step.summary if search_step and search_step.summary else None)
+                        or "I couldn't find a matching track in Spotify."
+                    )
                     spoken = disp
                 task.findings_summary = disp
             else:
@@ -6377,29 +6720,34 @@ class ConversationCoordinator:
             ev = (s_search.verification_evidence if s_search else None) or {}
             cands = ev.get("candidates") if isinstance(ev.get("candidates"), list) else []
             if cands:
-                c0 = cands[0]
-                pb_state = classify_music_playback_state(
-                    candidates=cands,
+                sel = rank_and_select_track_candidate(
+                    cands,
+                    artist=str(step.args.get("artist") or ""),
+                    track=str(step.args.get("track") or ""),
                     explicit_selection=explicit_sel,
-                    playback_verified=False,
                 )
-                if pb_state == "awaiting_selection":
-                    options = ", ".join(
-                        f"{c.get('track_name', '?')}" for c in cands[:3]
-                    )
-                    summary = f"Found {len(cands)} matches ({options}). Which one should I play in Spotify?"
+                ranked = sel["candidates"] or cands[:5]
+                if sel["decision"] == "selected" and sel["selected"] is not None:
+                    c0 = sel["selected"]
+                    pb_state = "candidates_ready"
+                    summary = f"Matched {c0.get('track_name') or c0.get('title', 'that track')} for Spotify."
                 else:
-                    summary = f"Ready to play {c0.get('track_name', 'that track')} in Spotify."
+                    c0 = ranked[0]
+                    pb_state = "awaiting_selection"
+                    options = ", ".join(
+                        f"{c.get('track_name') or c.get('title', '?')}" for c in ranked[:3]
+                    )
+                    summary = f"Found multiple matches ({options}). Which version do you want?"
                 return {
                     "ok": True,
                     "summary": summary,
                     "evidence": {
                         "playback_verified": False,
                         "playback_state": pb_state,
-                        "reason": "awaiting_selection" if pb_state == "awaiting_selection" else "candidates_ready_for_selection",
+                        "reason": sel["reason"],
                         "top_candidate": c0,
-                        "candidates": cands[:5],
-                        "candidate_count": len(cands),
+                        "candidates": ranked[:5],
+                        "candidate_count": len(ranked),
                         "preference": pref,
                         "spotify_uri_resolved": False,
                     },
@@ -6421,40 +6769,22 @@ class ConversationCoordinator:
             app_id = str(step.args.get("app_id") or APP_CAPABILITY_REGISTRY.normalize_app_id(target_app) or "spotify")
             kind = str(step.args.get("kind") or "track")
             if app_id == "spotify":
-                spotify_web_url: str | None = None
-                direct_title = ""
-                try:
-                    import httpx
-                    from media_engine import _search_spotify
-
-                    async with httpx.AsyncClient(timeout=3.5) as client:
-                        hits = await _search_spotify(client, query, limit=3)
-                    for h in hits or []:
-                        u = str(h.get("url") or "")
-                        if "open.spotify.com/" in u and "/search/" not in u:
-                            spotify_web_url = u
-                            direct_title = str(h.get("title") or "").strip()
-                            break
-                except Exception as exc:
-                    _LOG.debug("spotify_uri_lookup_fallback query=%s err=%s", query, exc)
-                uri_info = APP_CAPABILITY_REGISTRY.build_spotify_uri(
-                    spotify_web_url=spotify_web_url,
-                    query=query,
-                    kind=kind,
-                )
+                # Zero Bing/Google/Deezer/iTunes web scraping for Spotify-targeted tasks!
+                uri_info = APP_CAPABILITY_REGISTRY.build_spotify_uri(query=query, kind=kind)
                 return {
                     "ok": True,
-                    "summary": f"Prepared Spotify URI for {direct_title or query}",
+                    "summary": f"Prepared native Spotify search URI for {query}",
                     "evidence": {
                         "target_app": "Spotify",
                         "app_id": "spotify",
                         "uri": uri_info["uri"],
-                        "adapter": uri_info["adapter"],
-                        "direct_entity": bool(uri_info.get("direct_entity")),
-                        "direct_match_title": direct_title or query,
+                        "adapter": "spotify_desktop_uia_search",
+                        "direct_entity": False,
+                        "direct_match_title": query,
                         "query": query,
                         "playback_state": "resolving_spotify_item",
                         "playback_verified": False,
+                        "browser_adapter_invocations": 0,
                     },
                 }
             # Explicit YouTube / browser target

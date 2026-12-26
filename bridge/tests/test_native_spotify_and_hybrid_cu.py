@@ -155,7 +155,7 @@ def test_spotify_10_reliability_scenarios(tmp_path: Path) -> None:
         res_ambig = await coord._default_bridge_execute(t_ambig, t_ambig.get_step("s-verify"))
         assert res_ambig["evidence"]["playback_state"] == "awaiting_selection"
         assert res_ambig["evidence"]["playback_verified"] is False
-        assert "Which one" in res_ambig["summary"]
+        assert "Which version" in res_ambig["summary"]
 
         # Scenario 8: Command accepted (opened_in_app) but playback state NOT changed -> NOT verified!
         ok_disp, msg_disp, ev_disp = ExecutionObserver.verify_observation(

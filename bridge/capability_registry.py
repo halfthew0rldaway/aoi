@@ -27,6 +27,7 @@ class CapabilitySpec:
     risk_class: str = "low_risk"  # "low_risk" | "sensitive"
     requires_protocol: str | None = None
     requires_com_progid: str | None = None
+    execution_mode: str = "native_desktop"  # "native_desktop" | "browser" | "bridge"
     forbidden_fallbacks: tuple[str, ...] = ()
     limitations: tuple[str, ...] = ()
 
@@ -85,18 +86,50 @@ _CAPABILITIES: tuple[CapabilitySpec, ...] = (
         capability_id="local.spotify.play",
         operation="play_media",
         target_app="Spotify",
-        adapter="spotify_uri_and_uia_gsmtc",
+        adapter="spotify_desktop_uia_and_gsmtc",
         executor_target="desktop_local",
         permissions=("local_actions", "media_sessions"),
-        input_schema={"query": "string", "uri": "optional spotify: URI", "artist": "optional string"},
+        input_schema={"query": "string", "uri": "optional spotify: URI", "artist": "optional string", "track_hint": "optional string"},
         expected_result="Requested media playing inside Spotify desktop app",
         verification_method="windows_gsmtc_playback_state",
+        timeout_sec=16.0,
+        requires_protocol="spotify",
+        execution_mode="native_desktop",
+        forbidden_fallbacks=("browser_search", "browser_open_url", "bridge.web.search", "external_catalog_as_playback"),
+        limitations=(
+            "Searches inside Spotify desktop via UI Automation (with OCR fallback when needed) and verifies via GSMTC.",
+        ),
+    ),
+    CapabilitySpec(
+        capability_id="local.spotify.search",
+        operation="search_media",
+        target_app="Spotify",
+        adapter="spotify_desktop_uia_search",
+        executor_target="desktop_local",
+        permissions=("local_actions",),
+        input_schema={"query": "string"},
+        expected_result="Query typed inside Spotify desktop search field with visible results observed",
+        verification_method="spotify_uia_search_results",
         timeout_sec=14.0,
         requires_protocol="spotify",
-        forbidden_fallbacks=("browser_search", "browser_open_url"),
+        execution_mode="native_desktop",
+        forbidden_fallbacks=("browser_search", "browser_open_url", "bridge.web.search", "external_catalog_as_search"),
         limitations=(
-            "If Spotify opens search results without auto-playing, Friday activates Spotify playback and verifies via Windows media controls.",
+            "Operates the installed Spotify desktop search field directly; never substitutes web search.",
         ),
+    ),
+    CapabilitySpec(
+        capability_id="local.media.status",
+        operation="media_status",
+        target_app="Spotify",
+        adapter="windows_gsmtc_media_status",
+        executor_target="desktop_local",
+        permissions=("media_sessions",),
+        input_schema={"target_app": "optional string"},
+        expected_result="Live GSMTC playback status read from Spotify",
+        verification_method="windows_gsmtc_state_readback",
+        timeout_sec=5.0,
+        execution_mode="native_desktop",
     ),
     CapabilitySpec(
         capability_id="local.media_control",
@@ -190,6 +223,7 @@ _CAPABILITIES: tuple[CapabilitySpec, ...] = (
         expected_result="Search opened in Chrome with structured results captured for follow-up",
         verification_method="browser_launch_and_result_capture",
         timeout_sec=12.0,
+        execution_mode="browser",
     ),
     CapabilitySpec(
         capability_id="local.open_url",
@@ -202,6 +236,7 @@ _CAPABILITIES: tuple[CapabilitySpec, ...] = (
         expected_result="URL opened in Chrome",
         verification_method="browser_tab_dispatch",
         timeout_sec=10.0,
+        execution_mode="browser",
     ),
     CapabilitySpec(
         capability_id="bridge.web.search",
@@ -214,6 +249,7 @@ _CAPABILITIES: tuple[CapabilitySpec, ...] = (
         expected_result="Ranked web search results with verified URLs",
         verification_method="non_empty_results",
         timeout_sec=15.0,
+        execution_mode="browser",
     ),
     CapabilitySpec(
         capability_id="bridge.web.read_page",
@@ -226,6 +262,7 @@ _CAPABILITIES: tuple[CapabilitySpec, ...] = (
         expected_result="Extracted page content and concise summary",
         verification_method="extracted_text_non_empty",
         timeout_sec=18.0,
+        execution_mode="browser",
         limitations=(
             "Reads public pages and active workflow URLs; authenticated private tabs require explicit browser permission.",
         ),
@@ -491,8 +528,8 @@ class UnifiedCapabilityRegistry:
                         operation=op_low,
                         available=False,
                         reason="target_app_not_installed",
-                        limitation_explanation=f"{canon_app} doesn't look installed on this PC. Want me to use YouTube instead?",
-                        alternatives=["YouTube"] if op_low == "play_media" else [],
+                        limitation_explanation=f"{canon_app} doesn't look installed or accessible on this PC. I won't open a browser automatically.",
+                        alternatives=[],
                     )
             tier = (
                 "native_protocol_uri"
