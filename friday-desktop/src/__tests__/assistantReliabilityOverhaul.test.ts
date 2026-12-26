@@ -339,4 +339,52 @@ describe("FRIDAY Assistant Reliability & Experience Overhaul", () => {
     ]);
     expect(launchSpy).not.toHaveBeenCalled();
   });
+
+  it("keeps Music task context as Spotify even when Word was previously launched", () => {
+    const snap = {
+      ...createInitialVoiceSnapshot(),
+      appContext: {
+        last_requested_app: "Microsoft Word",
+        last_launched_app: "Microsoft Word",
+        foreground_app: "Microsoft Word",
+        task_bound_app: "Microsoft Word",
+        running_apps: ["Microsoft Word", "Spotify"],
+        registered_protocols: ["spotify"],
+        updated_at_ms: Date.now(),
+        source: "test",
+        confidence: 1,
+        expired: false,
+      },
+      activeTask: {
+        task_id: "tsk-music-1",
+        conversation_id: "conv-1",
+        goal: "Music request · Taylor Swift red",
+        required_outcome: "Resolve music",
+        domain: "music",
+        plan_version: 1,
+        status: "running" as const,
+        no_modify_constraint: false,
+        steps: [
+          {
+            step_id: "s-music-search",
+            title: "Search Taylor Swift red",
+            capability: "bridge.music.search",
+            executor_target: "bridge" as const,
+            args: {},
+            depends_on: [],
+            risk_class: "read_only",
+            requires_approval: false,
+            status: "running" as const,
+            summary: "",
+          },
+        ],
+        findings_summary: "",
+        recommended_next_step: "",
+        updated_at_ms: Date.now(),
+      },
+    };
+    const view = deriveMultiStreamView(snap, "executing_action");
+    expect(view.targetAppLabel).toBe("Spotify");
+    expect(view.executionTarget).toBe("Spotify");
+  });
 });

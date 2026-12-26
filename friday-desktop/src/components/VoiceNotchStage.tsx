@@ -254,12 +254,27 @@ export function deriveMultiStreamView(
         : voiceSnap.deviceUsed || "Local wake-word active";
 
   // Stream B — Understanding (concise interpretation & target provenance — never CoT)
+  // Keep active task context strictly separate from unrelated background/previous app launches
+  // (e.g. Word open in background MUST NEVER show as `Context: Word` during a Music/Spotify task!).
   const stUnd = streams?.understanding;
   const undMeta = (stUnd?.meta || {}) as Record<string, unknown>;
   const targetObj = (undMeta.target || {}) as Record<string, unknown>;
+  const activeTask = voiceSnap.activeTask;
+  const taskIsLive = Boolean(activeTask && !TERMINAL_TASK_STATUSES.has(activeTask.status));
+  const domainDefaultApp =
+    activeTask?.domain === "music" || activeTask?.domain === "media_playback"
+      ? "Spotify"
+      : activeTask?.domain === "document"
+        ? "Microsoft Word"
+        : activeTask?.domain === "browser"
+          ? "Google Chrome"
+          : null;
   const targetAppLabel =
+    (taskIsLive && activeTask?.target_app) ||
+    (taskIsLive && domainDefaultApp) ||
     (typeof targetObj.target_app === "string" && targetObj.target_app) ||
-    voiceSnap.activeTask?.target_app ||
+    activeTask?.target_app ||
+    domainDefaultApp ||
     voiceSnap.appContext?.last_launched_app ||
     voiceSnap.appContext?.task_bound_app ||
     null;
@@ -300,7 +315,6 @@ export function deriveMultiStreamView(
 
   // Stream C — Planning
   const stPlan = streams?.planning;
-  const activeTask = voiceSnap.activeTask;
   const awaitingApproval = Boolean(activeTask?.steps.some((s) => s.status === "awaiting_approval"));
   const planningActive = voiceSnap.state === "thinking" || awaitingApproval;
   const planningStatus = awaitingApproval
@@ -1018,7 +1032,11 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
 
       {/* 4. On-Demand Technical Diagnostics Drawer (off by default, never squeezes workspace) */}
       {showDiagnostics && (
-        <div className="fd-ms-diag-bar" aria-label="Technical diagnostics">
+        <div
+          className="fd-ms-diag-bar"
+          aria-label="Technical diagnostics"
+          title={voiceSnap.activeTask?.trace_id ? `Trace: ${voiceSnap.activeTask.trace_id}` : undefined}
+        >
           <span>
             Target:{" "}
             <strong>

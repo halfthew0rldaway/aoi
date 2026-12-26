@@ -321,6 +321,7 @@ class TaskPlan:
     dispatch_status: str = "pending"
     execution_device_confirmed: str = ""
     device_routing: dict[str, Any] = field(default_factory=dict)
+    trace_id: str = field(default_factory=lambda: f"tr-{uuid.uuid4().hex[:10]}")
     created_at_ms: int = field(default_factory=_now_ms)
     updated_at_ms: int = field(default_factory=_now_ms)
     completed_at_ms: int | None = None
@@ -383,6 +384,7 @@ class TaskPlan:
             "execution_scope": self.execution_scope,
             "requested_capability": self.requested_capability,
             "selected_adapter": self.selected_adapter,
+            "trace_id": self.trace_id,
             "routing_reason": self.routing_reason,
             "inherited_from_context": self.inherited_from_context,
             "explicit_device_override": self.explicit_device_override,
@@ -2061,10 +2063,85 @@ class ConversationCoordinator:
             self._latest_conversation_id = cid
             return st
 
-    def get_active_snapshot(self, conversation_id: str | None = None) -> dict[str, Any]:
+    def sweep_expired_steps(self, st: ConversationState, *, now_ms: int | None = None) -> list[tuple[str, str]]:
+        """Bound awaiting_client / running steps so no task can ever stall indefinitely in Observing."""
+        now = now_ms if now_ms is not None else _now_ms()
+        expired: list[tuple[str, str]] = []
+        changed_tasks: list[TaskPlan] = []
         with self._state_lock:
-            cid = (conversation_id or "").strip() or self._latest_conversation_id or "default"
-            st = self.get_or_create_state(cid)
+            for task in st.tasks.values():
+                if task.status in TERMINAL_TASK_STATUSES:
+                    continue
+                task_touched = False
+                for step in task.steps:
+                    if step.status not in {"awaiting_client", "running", "started"}:
+                        continue
+                    started = step.started_at_ms or task.created_at_ms
+                    budget_ms = int(max(12.0, float(step.timeout_s or 12.0) + 4.0) * 1000.0)
+                    if now - started < budget_ms:
+                        continue
+                    step.status = "failed"
+                    step.error = "timed_out_waiting_for_device"
+                    step.summary = f"Timed out waiting for {task.target_app or 'the desktop app'}."
+                    step.completed_at_ms = now
+                    expired.append((task.task_id, step.step_id))
+                    task_touched = True
+                if task_touched:
+                    # Unblock any downstream steps depending on the timed-out step as blocked
+                    for step in task.steps:
+                        if step.status == "planned" and any(
+                            (task.get_step(dep) is not None and task.get_step(dep).status in {"failed", "blocked", "cancelled"})  # type: ignore[union-attr]
+                            for dep in step.depends_on
+                        ):
+                            step.status = "blocked"
+                            step.error = "prerequisite_timed_out"
+                            step.completed_at_ms = now
+                    statuses = [s.status for s in task.steps]
+                    if all(s in TERMINAL_STEP_STATUSES for s in statuses):
+                        verified_cnt = sum(1 for s in statuses if s == "verified")
+                        task.status = "partially_completed" if verified_cnt > 0 else "failed"
+                        task.completed_at_ms = now
+                        task.findings_summary = (
+                            f"{task.target_app or 'The app'} didn't respond in time, so I stopped waiting. Try again when it's ready."
+                        )
+                        task.updated_at_ms = now
+                        changed_tasks.append(task)
+        for task in changed_tasks:
+            self._persist_task_checkpoint(task)
+            self._update_stream(
+                st,
+                "execution",
+                status="failed",
+                headline=task.goal[:96],
+                detail=task.findings_summary,
+                meta={"task_id": task.task_id, "target_app": task.target_app, "status": task.status, "trace_id": task.trace_id},
+                task_id=task.task_id,
+                emit_event="execution.failed",
+            )
+            self._emit(
+                "task.failed",
+                task.conversation_id,
+                stream_id="observer",
+                status=task.status,
+                task_id=task.task_id,
+                plan_version=task.plan_version,
+                payload={"status": task.status, "reason": "timed_out_waiting_for_device", "trace_id": task.trace_id, "task": task.to_dict()},
+                persist_to_fabric=True,
+            )
+            self._emit_dialogue(
+                st,
+                category="important_warning",
+                display_text=task.findings_summary,
+                task_id=task.task_id,
+                priority="interactive",
+            )
+        return expired
+
+    def get_active_snapshot(self, conversation_id: str | None = None) -> dict[str, Any]:
+        cid = (conversation_id or "").strip() or self._latest_conversation_id or "default"
+        st = self.get_or_create_state(cid)
+        self.sweep_expired_steps(st)
+        with self._state_lock:
             snap = st.to_snapshot()
             snap["latest_seq"] = self._seq
             snap["metrics"] = self.metrics.to_dict()
@@ -3439,6 +3516,7 @@ class ConversationCoordinator:
                     turn_id=turn_id,
                     client_id=client_id,
                     desktop_connected=desktop_connected,
+                    device_decision=device_decision,
                     t_start=t_start,
                 )
 
@@ -4924,6 +5002,7 @@ class ConversationCoordinator:
         turn_id: str,
         client_id: str,
         desktop_connected: bool,
+        device_decision: ExecutionTargetDecision | None = None,
         t_start: float,
     ) -> dict[str, Any]:
         """Build a parallel music resolution plan; reuses already-launched Spotify cleanly."""
@@ -4934,16 +5013,23 @@ class ConversationCoordinator:
         dur_max = slots.get("duration_max_sec")
         pref = str(slots.get("playback_preference") or "song")
 
-        spotify_already_open = any(
-            t.domain == "simple_action"
-            and any(
-                s.capability == "local.launch_app"
-                and s.status == "verified"
-                and "spotify" in str(s.args.get("target") or "").lower()
-                for s in t.steps
+        with self._state_lock:
+            st.app_context.record_requested("Spotify")
+
+        spotify_already_open = (
+            any(
+                t.domain == "simple_action"
+                and any(
+                    s.capability == "local.launch_app"
+                    and s.status == "verified"
+                    and "spotify" in str(s.args.get("target") or "").lower()
+                    for s in t.steps
+                )
+                for t in st.tasks.values()
             )
-            for t in st.tasks.values()
-        ) or str(slots.get("platform") or "").lower() == "spotify"
+            or str(slots.get("platform") or "").lower() == "spotify"
+            or "spotify" in str(st.app_context.last_launched_app or "").lower()
+        )
 
         task_id = f"tsk-{uuid.uuid4().hex[:10]}"
         steps: list[PlanStep] = []
@@ -5013,10 +5099,13 @@ class ConversationCoordinator:
             conversation_id=conversation_id,
             goal=f"Music request · {artist or track_hint or 'Spotify'}",
             required_outcome="Resolve matching music tracks and report honest playback status",
+            target_app="Spotify",
             domain="music",
             steps=steps,
             owner_client_id=client_id,
         )
+        if device_decision is not None:
+            plan.apply_device_decision(device_decision, capability="local.spotify.play")
         self.metrics.plans_created += 1
         self.record_stream_health("planner", ok=True)
         with self._state_lock:
@@ -6129,10 +6218,26 @@ class ConversationCoordinator:
 
         if cap == "local.music.verify":
             pref = str(step.args.get("playback_preference") or "song")
+            s_search = task.get_step("s-music-search")
+            ev = (s_search.verification_evidence if s_search else None) or {}
+            cands = ev.get("candidates") if isinstance(ev.get("candidates"), list) else []
+            if cands:
+                c0 = cands[0]
+                return {
+                    "ok": True,
+                    "summary": f"Ready to play {c0.get('track_name', 'that track')} in Spotify.",
+                    "evidence": {
+                        "playback_verified": False,
+                        "reason": "candidates_ready_for_selection",
+                        "top_candidate": c0,
+                        "candidate_count": len(cands),
+                        "preference": pref,
+                    },
+                }
             return {
                 "ok": True,
-                "summary": f"Spotify Web API track selection isn't linked yet, so I haven't started automated {pref} playback — you can pick it directly in Spotify.",
-                "evidence": {"playback_verified": False, "reason": "spotify_api_not_configured", "preference": pref},
+                "summary": f"No exact {pref} match was returned to auto-play in Spotify.",
+                "evidence": {"playback_verified": False, "reason": "no_candidates", "preference": pref},
             }
 
         if cap == "bridge.media.resolve_uri":

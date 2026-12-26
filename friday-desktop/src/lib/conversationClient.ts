@@ -111,6 +111,7 @@ export interface CoordinatorPlanStep {
   verification_evidence?: Record<string, unknown> | null;
   started_at_ms?: number | null;
   completed_at_ms?: number | null;
+  timeout_s?: number;
 }
 
 export interface CoordinatorTaskPlan {
@@ -133,6 +134,7 @@ export interface CoordinatorTaskPlan {
   target_device_id?: string;
   target_device_name?: string;
   target_os?: string;
+  trace_id?: string;
   execution_scope?: "local_desktop" | "remote_device" | "bridge" | string;
   requested_capability?: string;
   selected_adapter?: string;
@@ -864,7 +866,25 @@ export class DesktopConversationClient {
           ) {
             continue;
           }
-          const obs = await this.executeNativeStep(step);
+          const stepBudgetMs = Math.max(8000, Math.min(25000, ((step.timeout_s || 15) * 1000)));
+          let stepTimer: ReturnType<typeof setTimeout> | undefined;
+          const obs = await Promise.race([
+            this.executeNativeStep(step),
+            new Promise<{ ok: boolean; summary: string; error?: string; evidence: Record<string, unknown> }>((resolve) => {
+              stepTimer = globalThis.setTimeout(
+                () =>
+                  resolve({
+                    ok: false,
+                    summary: `${this.tasksById.get(taskId)?.target_app || "The app"} didn't respond in time.`,
+                    error: "client_step_timeout",
+                    evidence: { timed_out: true, timeout_ms: stepBudgetMs, capability: step.capability },
+                  }),
+                stepBudgetMs,
+              );
+            }),
+          ]).finally(() => {
+            if (stepTimer !== undefined) globalThis.clearTimeout(stepTimer);
+          });
           if (this.cancelledTasks.has(taskId)) continue;
           const postRes = await desktopBridge.aoiPost<{
             ok?: boolean;
@@ -879,6 +899,7 @@ export class DesktopConversationClient {
               evidence: obs.evidence,
               source: "desktop_notch",
               device_id: dev.deviceId,
+              trace_id: this.tasksById.get(taskId)?.trace_id,
             },
           );
           if (postRes?.task) {
