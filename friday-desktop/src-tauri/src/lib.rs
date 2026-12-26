@@ -2378,12 +2378,12 @@ async fn local_spotify_play(
     // Native Spotify desktop path (ZERO browser fallback):
     // Prefer direct native spotify:track/album/artist/playlist URI when explicitly selected,
     // otherwise operate Spotify's own search input via UI Automation + physical typing.
-    let mut execution_method = "spotify_uia_search".to_string();
+    let execution_method: String;
     let mut window_identity: Option<String> = None;
     let mut candidates: Vec<desktop_automation::SpotifyTrackCandidate> = Vec::new();
     let mut selected_track: Option<desktop_automation::SpotifyTrackCandidate> = None;
     let mut needs_ocr_fallback = false;
-    let mut dispatch_result: Option<String> = None;
+    let dispatch_result: Option<String>;
 
     if let Some(direct_uri) = explicit_direct_uri {
         execution_method = "spotify_uri_direct".to_string();
@@ -2488,12 +2488,13 @@ async fn local_spotify_play(
         }
 
         if is_search_only {
+            let has_cands = !candidates.is_empty();
             return Ok(desktop_automation::SpotifyPlayResult {
-                ok: ui_res.typed_query || !candidates.is_empty(),
+                ok: ui_res.typed_query || has_cands,
                 opened_in_app: true,
                 playback_verified: false,
-                status: if candidates.is_empty() { "search_opened" } else { "candidates_ready" }.to_string(),
-                message: if !candidates.is_empty() {
+                status: if !has_cands { "search_opened" } else { "candidates_ready" }.to_string(),
+                message: if has_cands {
                     format!("Searched Spotify for {clean_q} and found {} match(es).", candidates.len())
                 } else if ui_res.typed_query {
                     format!("Entered {clean_q} in Spotify search.")
@@ -2508,7 +2509,7 @@ async fn local_spotify_play(
                 execution_method,
                 candidates,
                 selected_track: None,
-                playback_state: if candidates.is_empty() { "searching" } else { "candidates_ready" }.to_string(),
+                playback_state: if !has_cands { "searching" } else { "candidates_ready" }.to_string(),
                 playback_dispatch_result: Some(ui_res.detail),
                 gsmtc_verification_result: None,
                 needs_ocr_fallback,
