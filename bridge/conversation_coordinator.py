@@ -360,6 +360,33 @@ class TaskPlan:
             for s in self.steps
         )
 
+    def lifecycle_state(self) -> str:
+        """Canonical human-meaningful execution lifecycle derived strictly from real step/task state."""
+        step_statuses = [s.status for s in self.steps]
+        if self.status == "cancelled":
+            return "CANCELLED"
+        if self.status == "verified":
+            return "COMPLETED"
+        if any(s.error == "timed_out_waiting_for_device" for s in self.steps):
+            return "TIMED_OUT"
+        if self.status == "failed":
+            return "FAILED"
+        if self.status == "blocked":
+            return "BLOCKED"
+        if self.status == "awaiting_approval" or any(st == "awaiting_approval" for st in step_statuses):
+            return "AWAITING_INPUT"
+        if self.status == "partially_completed":
+            return "FAILED" if all(st in TERMINAL_STEP_STATUSES for st in step_statuses) else "VERIFYING"
+        if any(st == "awaiting_client" for st in step_statuses):
+            return "DISPATCHED"
+        if any(st in {"started", "running"} for st in step_statuses):
+            return "RUNNING"
+        if step_statuses and all(st == "verified" for st in step_statuses):
+            return "COMPLETED"
+        if self.status == "planned":
+            return "PLANNING"
+        return "RECEIVED"
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
@@ -371,6 +398,7 @@ class TaskPlan:
             "domain": self.domain,
             "plan_version": self.plan_version,
             "status": self.status,
+            "lifecycle_state": self.lifecycle_state(),
             "priority": self.priority,
             "fast_path": self.fast_path,
             "no_modify_constraint": self.no_modify_constraint,
@@ -761,6 +789,16 @@ def _extract_process_target(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _infer_known_app_label(text: str) -> str | None:
+    low = (text or "").lower()
+    for needle, label in _KNOWN_PROCESS_TARGETS:
+        if re.search(rf"\b{re.escape(needle)}\b", low):
+            return label
+    if re.search(r"\b(?:microsoft\s+)?word\b", low):
+        return "Microsoft Word"
+    return None
+
+
 class ConversationInterpreter:
     """Stream B: Classifies utterances relative to authoritative conversation & task state."""
 
@@ -769,10 +807,31 @@ class ConversationInterpreter:
         cleaned = _WAKE_PREFIX_RE.sub("", (raw or "").strip()).strip()
         return cleaned or (raw or "").strip()
 
+    @staticmethod
+    def normalize_repeated_command(text: str) -> str:
+        """Normalize punctuated ASR prefixes like 'Spotify. Open Spotify.' or 'Spotify — open it.'."""
+        clean = " ".join((text or "").strip().split())
+        # Leading filler/ack clause ("Okay. Open Spotify.", "Hey, open Word.")
+        clean = re.sub(r"^(?:okay|ok|hey|alright|well|um|uh)[,.\s—–-]+\s*(?=(?:open|launch|start|switch|focus|play|pause|stop|find|search|close|mute|unmute)\b)", "", clean, flags=re.IGNORECASE)
+        # Repeated leading app noun ("Spotify. Open Spotify." -> "Open Spotify.")
+        m_rep = re.match(
+            r"^([a-zA-Z0-9 ]{2,24}?)\s*[.,:;!—–-]+\s+(?:(?:could|can|would)\s+you\s+|please\s+)?(open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,32})[.!?]*$",
+            clean,
+            re.IGNORECASE,
+        )
+        if m_rep:
+            lead = m_rep.group(1).strip().lower()
+            verb = m_rep.group(2).strip()
+            target = m_rep.group(3).strip().rstrip(".!? ")
+            if target.lower() in {"it", "that", "this", lead} or lead in target.lower() or target.lower() in lead:
+                resolved_target = m_rep.group(1).strip() if target.lower() in {"it", "that", "this"} else target
+                return f"{verb} {resolved_target}."
+        return clean
+
     @classmethod
     def interpret(cls, raw_transcript: str, state: ConversationState) -> InterpretedUtterance:
         raw = (raw_transcript or "").strip()
-        clean = cls.strip_wake_phrase(raw)
+        clean = cls.normalize_repeated_command(cls.strip_wake_phrase(raw))
         low = clean.lower()
         active_task = state.active_task()
         has_live_task = active_task is not None and active_task.status not in TERMINAL_TASK_STATUSES
@@ -1103,12 +1162,13 @@ class TaskPlanner:
             act = interpreted.entities.get("action")
             if act == "open_app":
                 target = str(interpreted.entities.get("target") or "application")
+                canon_target = _infer_known_app_label(target) or target
                 step = PlanStep(
                     step_id="s1",
-                    title=f"Open {target}",
+                    title=f"Open {canon_target}",
                     capability="local.launch_app",
                     executor_target=exec_target,
-                    args={"target": target},
+                    args={"target": canon_target},
                     risk_class="reversible_local",
                     completion_criteria="app_launch_verified",
                     timeout_s=10.0,
@@ -1116,8 +1176,9 @@ class TaskPlanner:
                 return TaskPlan(
                     task_id=task_id,
                     conversation_id=conversation_id,
-                    goal=f"Open {target}",
-                    required_outcome=f"{target} is open and verified",
+                    goal=f"Open {canon_target}",
+                    required_outcome=f"{canon_target} is open and verified",
+                    target_app=canon_target,
                     domain="simple_action",
                     fast_path=True,
                     steps=[step],
@@ -1357,24 +1418,26 @@ class TaskPlanner:
                 owner_client_id=owner_client_id,
             )
 
-        # General AOI query / assistant task
+        # General AOI query / assistant task (bounded timeout + plain-English label + inferred target app)
+        inferred_app = _infer_known_app_label(interpreted.raw_transcript)
         return TaskPlan(
             task_id=task_id,
             conversation_id=conversation_id,
             goal=interpreted.raw_transcript,
             required_outcome="Conversational response grounded in AOI context",
+            target_app=inferred_app,
             domain="general",
             fast_path=True,
             steps=[
                 PlanStep(
                     step_id="s-aoi",
-                    title=f"Answer: {interpreted.raw_transcript[:56]}",
+                    title="Thinking through your request",
                     capability="bridge.aoi.respond",
                     executor_target="bridge",
                     args={"prompt": interpreted.entities.get("prompt") or interpreted.raw_transcript},
                     risk_class="read_only",
                     completion_criteria="response_generated",
-                    timeout_s=30.0,
+                    timeout_s=15.0,
                 )
             ],
             owner_client_id=owner_client_id,
@@ -2766,6 +2829,24 @@ class ConversationCoordinator:
         st = self.get_or_create_state(conversation_id)
         # Reap any expired awaiting_client / running steps before planning so stale tasks never hold locks.
         self.sweep_expired_steps(st)
+        # Deduplicate identical rapid-fire command submissions (e.g. double ASR finalization < 1.2s)
+        norm_raw = " ".join((raw_transcript or "").strip().lower().split())
+        now_dup = _now_ms()
+        with self._state_lock:
+            active_dup = st.active_task()
+            if (
+                norm_raw
+                and active_dup is not None
+                and active_dup.status not in TERMINAL_TASK_STATUSES
+                and (now_dup - active_dup.created_at_ms) < 1200
+                and active_dup.owner_client_id == client_id
+                and " ".join(active_dup.goal.strip().lower().split()) in {
+                    norm_raw,
+                    " ".join(ConversationInterpreter.normalize_repeated_command(raw_transcript).strip().lower().split()).rstrip(".!?"),
+                }
+            ):
+                interp_dup = ConversationInterpreter.interpret(raw_transcript, st)
+                return self._build_utterance_response(st, interp_dup, None, f"turn-dup-{now_dup}")
         origin_dev: DeviceRecord | None = None
         if client_id or origin_device_id:
             existing_before = (
