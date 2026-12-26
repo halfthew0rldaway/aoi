@@ -102,6 +102,8 @@ export interface ActionFeedback {
 export interface VoiceSnapshot {
   state: VoiceState;
   voiceMode: VoiceCaptureMode;
+  voiceSessionActive: boolean;
+  conversationId: string;
   partialTranscript: string;
   stableTranscript: string;
   provisionalTranscript: string;
@@ -174,6 +176,8 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
   return {
     state: "idle",
     voiceMode: "command",
+    voiceSessionActive: false,
+    conversationId: "desktop-voice",
     partialTranscript: "",
     stableTranscript: "",
     provisionalTranscript: "",
@@ -539,6 +543,12 @@ export class FridayVoiceController {
       },
     });
     if (ok) {
+      void this.conversationClient.syncAppContext(clean, {
+        bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
+        action: "launched",
+        verified: true,
+        registeredProtocols: this.registeredProtocols,
+      });
       soundManager.playEvent("todo.complete", this.settings);
       this.scheduleReturnToIdle(1800, myGen);
     }
@@ -636,8 +646,11 @@ export class FridayVoiceController {
                 ? this.snapshot.state
                 : "executing"
               : this.snapshot.state;
+    const hasLive = activeList.length > 0 || running || awaiting;
     this.emit({
       state: nextState,
+      voiceSessionActive: hasLive ? true : this.snapshot.voiceSessionActive,
+      conversationId: this.conversationClient.getConversationId(),
       activeTask: task,
       activeTasks: activeList,
       recentTasks: recentList,
@@ -779,22 +792,85 @@ export class FridayVoiceController {
     }
   }
 
+  public getConversationId(): string {
+    return this.activeThreadId || this.conversationClient.getConversationId() || "desktop-voice";
+  }
+
+  private async ensureCanonicalConversationId(): Promise<string> {
+    if (!this.activeThreadId) {
+      try {
+        const res = await desktopBridge.aoiGet<{ threads?: Array<{ id: string }> }>("/api/chat/threads?limit=1");
+        this.activeThreadId = res?.threads?.[0]?.id || "desktop-voice";
+      } catch {
+        this.activeThreadId = "desktop-voice";
+      }
+    }
+    this.conversationClient.setConversationId(this.activeThreadId);
+    if (this.snapshot.conversationId !== this.activeThreadId) {
+      this.emit({ conversationId: this.activeThreadId });
+    }
+    return this.activeThreadId;
+  }
+
+  /**
+   * Explicitly end the active voice session and return the Notch to idle.
+   * This is the ONLY normal transition that closes the voice workspace when
+   * tasks are done or the user clicks End/Close.
+   */
+  public endVoiceSession(cancelTasks = false): void {
+    this.generation += 1;
+    this.clearIdleReturnTimer();
+    this.stopTtsPlayback("session_ended");
+    this.stopCaptureHardware();
+    this.activeReqId = null;
+    this.partialInFlight = false;
+    if (cancelTasks && (this.conversationClient.hasLiveTask() || this.conversationClient.hasPendingApproval())) {
+      void this.conversationClient.cancelActiveTask(false);
+    }
+    if (this.daemonActive) {
+      void desktopBridge.voiceDaemonCommand("/control/emergency-stop", {});
+    }
+    this.emit({
+      state: "idle",
+      voiceSessionActive: false,
+      partialTranscript: "",
+      stableTranscript: "",
+      provisionalTranscript: "",
+      preparedIntentLabel: null,
+      clarificationReason: null,
+      micLevel: 0,
+      fullDuplexActive: false,
+    });
+  }
+
   private scheduleReturnToIdle(delayMs: number, gen: number): void {
     this.clearIdleReturnTimer();
+    const effectiveDelay = this.snapshot.voiceSessionActive
+      ? Math.max(delayMs, 15000)
+      : delayMs;
     this.idleReturnTimer = globalThis.setTimeout(() => {
       this.idleReturnTimer = null;
       if (gen !== this.generation) return;
       if (
         this.ttsPlaying ||
         this.activeReqId ||
+        this.conversationClient.hasLiveTask() ||
+        this.conversationClient.hasPendingApproval() ||
+        this.snapshot.activeTasks.length > 0 ||
+        this.snapshot.pendingOptions.length > 0 ||
+        this.snapshot.action?.pendingConfirmation ||
         this.snapshot.state === "listening" ||
         this.snapshot.state === "speech_detected" ||
+        this.snapshot.state === "executing" ||
+        this.snapshot.state === "thinking" ||
+        this.snapshot.state === "understanding" ||
+        this.snapshot.state === "awaiting_confirmation" ||
         this.snapshot.state === "clarifying"
       ) {
         return;
       }
-      this.emit({ state: "idle", micLevel: 0 });
-    }, delayMs);
+      this.emit({ state: "idle", voiceSessionActive: false, micLevel: 0 });
+    }, effectiveDelay);
   }
 
   private async refreshContextualApps(): Promise<void> {
@@ -1038,7 +1114,11 @@ export class FridayVoiceController {
     this.generation += 1;
     this.stopTtsPlayback(reason);
     if (this.snapshot.state === "speaking") {
-      this.emit({ state: "idle", fullDuplexActive: false });
+      const keepExecuting = this.conversationClient.hasLiveTask() || this.snapshot.activeTasks.length > 0;
+      this.emit({
+        state: keepExecuting ? "executing" : "completed",
+        fullDuplexActive: false,
+      });
     }
   }
 
@@ -1079,10 +1159,12 @@ export class FridayVoiceController {
       });
       void this.startListening();
     } else {
+      const hasLive = this.conversationClient.hasLiveTask() || this.snapshot.activeTasks.length > 0;
       this.emit({
-        state: "idle",
+        state: hasLive ? "executing" : "idle",
+        voiceSessionActive: hasLive,
         partialTranscript: "",
-        responseText: "",
+        responseText: hasLive ? this.snapshot.responseText : "",
         errorText: null,
         clarificationReason: null,
         micLevel: 0,
@@ -1162,7 +1244,7 @@ export class FridayVoiceController {
    */
   public approvePendingConfirmation(): void {
     if (!this.pendingConfirmationToken) return;
-    void this.executeInterpretedUtterance("ya", this.generation, 1.0);
+    void this.executeInterpretedUtterance("yes", this.generation, 1.0);
   }
 
   /**
@@ -1170,7 +1252,7 @@ export class FridayVoiceController {
    */
   public rejectPendingConfirmation(): void {
     if (!this.pendingConfirmationToken) return;
-    void this.executeInterpretedUtterance("batal", this.generation, 1.0);
+    void this.executeInterpretedUtterance("cancel", this.generation, 1.0);
   }
 
   /**
@@ -1213,6 +1295,7 @@ export class FridayVoiceController {
       this.speculativeCoord.resetTurn();
       this.emit({
         state: "initializing_mic",
+        voiceSessionActive: true,
         partialTranscript: "",
         stableTranscript: "",
         provisionalTranscript: "",
@@ -1734,13 +1817,14 @@ export class FridayVoiceController {
     if (!text) return;
     const t0 = performance.now();
     this.turnAbort = new AbortController();
-    this.emit({ state: "understanding", errorText: null, clarificationReason: null });
+    this.emit({ state: "understanding", voiceSessionActive: true, errorText: null, clarificationReason: null });
+
+    // Ensure one canonical conversationId across Coordinator, Chat, Personal OS, and TTS
+    const canonicalConvId = await this.ensureCanonicalConversationId();
 
     // ── Friday 3.0 Coordinated Multi-Step Planning, App-Context Continuity & Live Follow-ups ─
     if (!this.pendingConfirmationToken && this.conversationClient.shouldHandle(text)) {
-      if (this.activeThreadId) {
-        this.conversationClient.setConversationId(this.activeThreadId);
-      }
+      this.conversationClient.setConversationId(canonicalConvId);
       let foregroundApp: string | null = null;
       let runningApps: string[] = [];
       try {
@@ -1809,7 +1893,7 @@ export class FridayVoiceController {
       const reply =
         decision.localRoute?.capabilityId === "security.blocked_high_risk"
           ? decision.localRoute.reason
-          : "Siap, tidak ada perubahan yang dilakukan.";
+          : "Got it, no changes were made.";
       if (this.turnClock) {
         this.turnClock.mark("firstVisibleResponse");
         this.finalizeTurnClock("deterministic_pos");
@@ -2396,7 +2480,7 @@ export class FridayVoiceController {
     // ── Pending Confirmation Follow-up (Bound Single-Use Token) ───────────────
     if (decision.route === "cancel_pending" && this.pendingConfirmationToken) {
       this.pendingConfirmationToken = null;
-      const reply = "Sip, aksi dibatalkan.";
+      const reply = "Cancelled.";
       if (this.turnClock) {
         this.turnClock.mark("firstVisibleResponse");
         this.finalizeTurnClock("cancelled");
@@ -2447,8 +2531,8 @@ export class FridayVoiceController {
         if (myGen === this.generation) {
           const ok = cRes?.ok !== false;
           const reply = ok
-            ? cRes?.summary || "Berhasil dikonfirmasi."
-            : cRes?.message || cRes?.error || "Konfirmasi gagal atau kedaluwarsa.";
+            ? cRes?.summary || "Confirmed."
+            : cRes?.message || cRes?.error || "Confirmation failed or expired.";
           if (this.turnClock) {
             this.turnClock.mark("persistenceConfirm");
             this.turnClock.mark("firstVisibleResponse");
@@ -2526,10 +2610,10 @@ export class FridayVoiceController {
             this.pendingConfirmationToken = null;
           }
           const reply = !ok
-            ? nlRes.message || nlRes.error || "Gagal memproses permintaan."
+            ? nlRes.message || nlRes.error || "Could not process that request."
             : needsClarify
-              ? nlRes.clarification_question || "Boleh diperjelas jadwalnya?"
-              : nlRes.summary || "Berhasil diproses.";
+              ? nlRes.clarification_question || "Could you clarify the schedule?"
+              : nlRes.summary || "Done.";
           const elapsed = Math.round(performance.now() - t0);
           this.lastTurnWasConversational = Boolean(needsClarify || awaitingConfirm);
           if (this.turnClock) {
@@ -3081,11 +3165,15 @@ export class FridayVoiceController {
                   }
                   const activeProv = chunk.provider === "gemini" ? "gemini" : "deepgram";
                   const vLabel =
-                    chunk.voiceId?.includes("sienna")
-                      ? "Sienna"
-                      : chunk.voiceId?.includes("Aoede")
-                        ? "Aoede"
-                        : "Jess";
+                    chunk.voiceId?.includes("pandora")
+                      ? "Pandora"
+                      : chunk.voiceId?.includes("draco")
+                        ? "Draco"
+                        : chunk.voiceId?.includes("sienna")
+                          ? "Sienna"
+                          : chunk.voiceId?.includes("Aoede")
+                            ? "Aoede"
+                            : "Jess";
                   clock?.setMetadata({ ttsProvider: activeProv });
                   clock?.mark("firstSpokenResponse");
                   this.emit({
@@ -3572,20 +3660,37 @@ export class FridayVoiceController {
     if (type === "session_started") {
       const nextSess = typeof evt.session_id === "string" ? evt.session_id : `sess-${Date.now()}`;
       this.speculativeCoord.startSession(nextSess);
-      this.emit({ activeSessionId: nextSess });
+      this.emit({ activeSessionId: nextSess, voiceSessionActive: true });
       return;
     }
     if (type === "session_ended") {
       this.speculativeCoord.resetTurn();
+      const keepActive =
+        this.conversationClient.hasLiveTask() ||
+        this.conversationClient.hasPendingApproval() ||
+        this.snapshot.activeTasks.length > 0 ||
+        this.ttsPlaying ||
+        Boolean(this.activeReqId) ||
+        this.snapshot.pendingOptions.length > 0 ||
+        this.snapshot.state === "executing" ||
+        this.snapshot.state === "thinking" ||
+        this.snapshot.state === "understanding" ||
+        this.snapshot.state === "clarifying" ||
+        this.snapshot.state === "awaiting_confirmation" ||
+        this.snapshot.state === "completed";
       this.emit({
         activeSessionId: null,
-        state: "idle",
+        state: keepActive ? this.snapshot.state : "idle",
+        voiceSessionActive: keepActive,
         micLevel: 0,
         partialTranscript: "",
         stableTranscript: "",
         provisionalTranscript: "",
         preparedIntentLabel: null,
       });
+      if (keepActive && !this.conversationClient.hasLiveTask() && !this.ttsPlaying && !this.activeReqId) {
+        this.scheduleReturnToIdle(15000, this.generation);
+      }
       return;
     }
     if (type === "wake_detected") {
@@ -3597,6 +3702,7 @@ export class FridayVoiceController {
       const detectMs = typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null;
       this.emit({
         state: "wake_detected",
+        voiceSessionActive: true,
         activeSessionId: nextSess,
         partialTranscript: "",
         stableTranscript: "",

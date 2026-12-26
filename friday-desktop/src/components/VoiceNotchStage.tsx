@@ -1,14 +1,19 @@
 /**
- * Friday — Multi-Stream Voice Activity Workspace (`VoiceNotchStage.tsx`).
+ * Friday — Progressive Task-Focused Multi-Stream Voice Workspace (`VoiceNotchStage.tsx`).
  *
- * Exposes Friday's real concurrent execution streams under one authoritative coordinator:
- * - Stream A: Audio Perception (honest mic/wake/VAD status + live partial/final transcript)
- * - Stream B: Understanding (intent, resolved entities, target app, context source — zero CoT)
- * - Stream E: Dialogue (natural response, speaking/clarifying state, grounded option pills)
- * - Stream C: Planning (active plan steps, version, approval controls)
- * - Stream D: Execution (active app target, adapter, truthful status — zero fake % bars)
- * - Stream F: Active Tasks & Observer Timeline (concurrent tasks, elapsed time, per-task cancel,
- *             and on-demand expandable technical diagnostics)
+ * Replaces static 6-box "Standby" clutter with progressive visual hierarchy:
+ * 1. Top Control Bar: Live status pill, real-signal mic bars, active app context tag,
+ *    on-demand `Details` toggle, `Cmd|Chat` mode toggle (never resets session), mute,
+ *    Chat shortcut (never cancels live tasks), End Session, and emergency Stop.
+ * 2. Compact Conversation Strip: Honest live transcript (left) + concise Friday
+ *    response & grounded option controls (right).
+ * 3. Prominent Execution Focus Region: Appears dynamically when a task is planned,
+ *    running, awaiting approval, verified, or failed — displaying the target app,
+ *    plain-English numbered plan steps, live verification badge, and inline controls.
+ *    When idle, renders a calm, uncluttered ready prompt with active app hint.
+ * 4. Persistent Active & Recent Tasks Timeline (when tasks exist).
+ * 5. On-demand Technical Diagnostics Bar (adapter, capability, honest voice accent,
+ *    mic recovery state, latency).
  *
  * Strict flat solid-color visual grammar: zero neon glows, zero gradients, reduced-motion safe.
  */
@@ -16,7 +21,7 @@
 import * as React from "react";
 import {
   Activity,
-  Brain,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ListChecks,
@@ -24,7 +29,6 @@ import {
   MessageSquare,
   Mic,
   MicOff,
-  Play,
   RotateCcw,
   Settings,
   Square,
@@ -43,6 +47,7 @@ export interface VoiceNotchStageProps {
   onChangeMode: (mode: VoiceCaptureMode) => void;
   onToggleGlobalMute: () => void;
   onOpenChat: () => void;
+  onEndSession?: () => void;
   onEmergencyCancel: () => void;
   onStartListening: () => void;
   onStopListening: () => void;
@@ -152,6 +157,18 @@ function formatContextSource(src: string | undefined): string {
   }
 }
 
+function describeHonestVoiceAccent(snap: VoiceSnapshot): string {
+  if (snap.voiceProvider !== "deepgram") {
+    return `Gemini · ${snap.voiceName || "Aoede"} (en-GB)`;
+  }
+  const v = (snap.voiceName || "Jess").trim();
+  const low = v.toLowerCase();
+  if (low === "pandora") return "Deepgram Pandora · en-GB (British)";
+  if (low === "draco") return "Deepgram Draco · en-GB (British)";
+  if (low === "sienna") return "Deepgram Sienna · en-US (American)";
+  return `Deepgram ${v} · en-US (American)`;
+}
+
 export interface DerivedStreamView {
   audioStatus: string;
   audioActive: boolean;
@@ -174,6 +191,9 @@ export interface DerivedStreamView {
   dialogueStatus: string;
   dialogueActive: boolean;
   observerStatus: string;
+  hasFocusedTask: boolean;
+  verificationBadge: { label: string; tone: "ok" | "run" | "warn" | "err" | "muted" };
+  voiceAccentLabel: string;
 }
 
 export function deriveMultiStreamView(
@@ -194,7 +214,7 @@ export function deriveMultiStreamView(
     mappedState !== "recovering_microphone" &&
     mappedState !== "asr_unavailable";
 
-  // Stream A — Audio Perception (never shows Listening unless mic capture is genuinely healthy)
+  // Stream A — Audio Perception (never claims Listening unless mic capture is genuinely healthy)
   const audioStatus = !micHealthy
     ? statusLabelFor(mappedState, voiceSnap)
     : isWake
@@ -207,7 +227,7 @@ export function deriveMultiStreamView(
             ? "Captured"
             : voiceSnap.wakeOperational
               ? "Armed"
-              : "Standby";
+              : "Ready";
   const audioHeadline = !micHealthy
     ? voiceSnap.lastFailureReason || statusLabelFor(mappedState, voiceSnap)
     : isListening && voiceSnap.partialTranscript
@@ -217,8 +237,8 @@ export function deriveMultiStreamView(
         : isListening
           ? "Listening for speech…"
           : voiceSnap.wakeOperational
-            ? "Waiting for wake phrase"
-            : "Ready for Push-to-Talk";
+            ? "Say “Hey Friday” or tap Speak"
+            : "Tap Speak to start a command";
   const audioDetail = !micHealthy
     ? voiceSnap.deviceUsed || "Check microphone settings"
     : isListening
@@ -226,7 +246,7 @@ export function deriveMultiStreamView(
         (voiceSnap.micLevel > 0.02 ? "Voice activity detected" : "Microphone active")
       : voiceSnap.confidence != null
         ? `${Math.round(voiceSnap.confidence * 100)}% confidence${voiceSnap.deviceUsed ? ` · ${voiceSnap.deviceUsed.slice(0, 22)}` : ""}`
-        : voiceSnap.deviceUsed || "Local wake-word ready";
+        : voiceSnap.deviceUsed || "Local wake-word active";
 
   // Stream B — Understanding (concise interpretation & target provenance — never CoT)
   const stUnd = streams?.understanding;
@@ -262,7 +282,10 @@ export function deriveMultiStreamView(
   const understandingHeadline =
     stUnd && stUnd.headline && stUnd.status !== "idle"
       ? stUnd.headline
-      : voiceSnap.action?.actionLabel || (voiceSnap.entityContext?.last_media_query ? `Media · ${voiceSnap.entityContext.last_media_query}` : "Awaiting command");
+      : voiceSnap.action?.actionLabel ||
+        (voiceSnap.entityContext?.last_media_query
+          ? `Media · ${voiceSnap.entityContext.last_media_query}`
+          : "Awaiting command");
   const understandingDetail =
     stUnd && stUnd.detail && stUnd.status !== "idle"
       ? stUnd.detail
@@ -295,17 +318,20 @@ export function deriveMultiStreamView(
   );
   const failedStep = activeTask?.steps.find((s) => s.status === "failed" || s.status === "blocked");
   const executionActive = Boolean(runningStep || voiceSnap.state === "executing");
-  const executionStatus = failedStep || voiceSnap.state === "error"
-    ? "Failed"
-    : runningStep?.status === "awaiting_client"
-      ? `Waiting for ${activeTask?.target_app || "app"}`
-      : executionActive
-        ? "Running"
-        : activeTask?.status === "verified" || voiceSnap.action?.verified
-          ? "Completed"
-          : activeTask?.status === "cancelled" || voiceSnap.state === "cancelled"
-            ? "Cancelled"
-            : "Idle";
+  const executionStatus =
+    failedStep || voiceSnap.state === "error"
+      ? "Failed"
+      : awaitingApproval
+        ? "Approval Needed"
+        : runningStep?.status === "awaiting_client"
+          ? `Waiting for ${activeTask?.target_app || "app"}`
+          : executionActive
+            ? "Running"
+            : activeTask?.status === "verified" || voiceSnap.action?.verified
+              ? "Completed"
+              : activeTask?.status === "cancelled" || voiceSnap.state === "cancelled"
+                ? "Cancelled"
+                : "Idle";
   const executionTarget =
     activeTask?.target_app ||
     (typeof stExec?.meta?.target_app === "string" ? stExec.meta.target_app : "") ||
@@ -314,10 +340,13 @@ export function deriveMultiStreamView(
   const executionHeadline =
     runningStep?.title ||
     failedStep?.title ||
-    (stExec && stExec.status !== "idle" ? stExec.headline : voiceSnap.action?.actionLabel || "Ready to execute");
+    (stExec && stExec.status !== "idle"
+      ? stExec.headline
+      : voiceSnap.action?.actionLabel || "Ready to execute");
   const executionDetail =
     failedStep?.error ||
     runningStep?.summary ||
+    activeTask?.findings_summary ||
     (stExec && stExec.status !== "idle" ? stExec.detail : "");
 
   // Stream E — Dialogue
@@ -345,6 +374,33 @@ export function deriveMultiStreamView(
             ? stObs.status
             : "Idle";
 
+  const hasFocusedTask = Boolean(
+    activeTask ||
+      (voiceSnap.action &&
+        (voiceSnap.action.steps?.length ||
+          voiceSnap.state === "executing" ||
+          voiceSnap.state === "completed" ||
+          voiceSnap.state === "awaiting_confirmation" ||
+          voiceSnap.state === "error")),
+  );
+
+  const verificationBadge: DerivedStreamView["verificationBadge"] =
+    failedStep || activeTask?.status === "failed" || voiceSnap.state === "error"
+      ? { label: "Failed", tone: "err" }
+      : awaitingApproval || voiceSnap.state === "awaiting_confirmation"
+        ? { label: "Approval needed", tone: "warn" }
+        : runningStep?.status === "awaiting_client"
+          ? { label: `Waiting for ${executionTarget}`, tone: "run" }
+          : executionActive
+            ? { label: "Executing", tone: "run" }
+            : activeTask?.status === "verified" || voiceSnap.action?.verified
+              ? { label: "Verified", tone: "ok" }
+              : activeTask?.status === "partially_completed"
+                ? { label: "Partial", tone: "warn" }
+                : activeTask?.status === "cancelled" || voiceSnap.state === "cancelled"
+                  ? { label: "Cancelled", tone: "muted" }
+                  : { label: "Ready", tone: "muted" };
+
   return {
     audioStatus,
     audioActive: micHealthy && (isListening || isWake),
@@ -367,6 +423,9 @@ export function deriveMultiStreamView(
     dialogueStatus,
     dialogueActive,
     observerStatus,
+    hasFocusedTask,
+    verificationBadge,
+    voiceAccentLabel: describeHonestVoiceAccent(voiceSnap),
   };
 }
 
@@ -377,6 +436,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
   onChangeMode,
   onToggleGlobalMute,
   onOpenChat,
+  onEndSession,
   onEmergencyCancel,
   onStartListening,
   onStopListening,
@@ -443,14 +503,21 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
     return merged.slice(0, 3);
   }, [voiceSnap.activeTasks, voiceSnap.recentTasks, voiceSnap.activeTask]);
 
-  const providerLabel =
-    voiceSnap.voiceProvider === "deepgram"
-      ? `Deepgram · ${voiceSnap.voiceName || "Jess"}`
-      : `Gemini · ${voiceSnap.voiceName || "Aoede"}`;
+  const activeTaskIsLive = Boolean(
+    voiceSnap.activeTask && !TERMINAL_TASK_STATUSES.has(voiceSnap.activeTask.status),
+  );
+
+  // Suppress generic filler text while an active task is executing so the user sees crisp signal
+  const fridayDisplayText = voiceSnap.errorText
+    ? voiceSnap.errorText
+    : isWake
+      ? voiceSnap.wakeAckText || voiceSnap.responseText || "I'm listening."
+      : voiceSnap.responseText ||
+        (view.hasFocusedTask ? view.executionHeadline : "Ready whenever you are.");
 
   return (
     <div className="fd-voice-stage fd-ms-workspace fade-in" data-voice-state={mappedState}>
-      {/* Top Bar: Overall Conversation Status, Active App Context Pill & Controls */}
+      {/* 1. Top Control Bar: Status, Active Context, Mode & Session Controls */}
       <div className="fd-ms-header">
         <div className="fd-row-gap" style={{ gap: 6, minWidth: 0 }}>
           <span className={`fd-ms-status-pill state-${voiceSnap.state}`}>
@@ -517,7 +584,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                 e.stopPropagation();
                 onChangeMode("command");
               }}
-              title="Fast voice commands and desktop actions"
+              title="Fast voice commands and desktop actions (preserves active session)"
             >
               Cmd
             </button>
@@ -530,7 +597,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                 e.stopPropagation();
                 onChangeMode("conversation");
               }}
-              title="Natural continuous conversation"
+              title="Natural continuous conversation (preserves active session)"
             >
               Chat
             </button>
@@ -546,7 +613,13 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
             {voiceSnap.globallyMuted ? <MicOff size={12} /> : <Mic size={12} />}
           </button>
 
-          <button type="button" className="fd-icon-btn" onClick={onOpenChat} title="Open Chat">
+          <button
+            type="button"
+            className="fd-icon-btn"
+            onClick={onOpenChat}
+            title="Open Chat (keeps running tasks alive)"
+            aria-label="Open Chat"
+          >
             <MessageSquare size={12} />
           </button>
 
@@ -559,10 +632,22 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
           >
             <Square size={10} fill="currentColor" />
           </button>
+
+          {onEndSession && (
+            <button
+              type="button"
+              className="fd-icon-btn"
+              onClick={onEndSession}
+              title="Close voice workspace"
+              aria-label="End voice session"
+            >
+              <X size={12} />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Privacy / Error Banner when needed */}
+      {/* Privacy / Pause Banner when needed */}
       {voiceSnap.privacyPaused && (
         <div className="fd-ms-banner">
           <span>
@@ -575,15 +660,17 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
         </div>
       )}
 
-      {/* Row 1: Audio Perception · Understanding · Dialogue */}
-      <div className="fd-ms-row-top">
-        {/* Stream A — Audio Perception */}
-        <section className={`fd-ms-card ${view.audioActive ? "is-active" : ""}`} aria-label="Audio Perception">
+      {/* 2. Compact Conversation Strip: Live Transcript (Left) + Friday Dialogue (Right) */}
+      <div className="fd-ms-conv-strip">
+        <section
+          className={`fd-ms-card ${view.audioActive ? "is-active" : ""}`}
+          aria-label="Live Transcript"
+        >
           <div className="fd-ms-card-head">
             <span className="fd-ms-card-title">
               <span className="fd-ms-dot tone-audio" aria-hidden="true" />
               <Mic size={10} />
-              <span>AUDIO</span>
+              <span>YOU</span>
             </span>
             <span className="fd-ms-card-state">{view.audioStatus}</span>
           </div>
@@ -601,35 +688,21 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
               view.audioHeadline
             )}
           </p>
-          <span className="fd-ms-card-sub">{view.audioDetail}</span>
-        </section>
-
-        {/* Stream B — Understanding */}
-        <section className={`fd-ms-card ${view.understandingActive ? "is-active" : ""}`} aria-label="Understanding">
-          <div className="fd-ms-card-head">
-            <span className="fd-ms-card-title">
-              <span className="fd-ms-dot tone-understand" aria-hidden="true" />
-              <Brain size={10} />
-              <span>UNDERSTANDING</span>
-            </span>
-            <span className="fd-ms-card-state">{view.understandingStatus}</span>
-          </div>
-          <p className="fd-ms-card-primary" title={view.understandingHeadline}>
-            {view.understandingHeadline}
-          </p>
           <div className="fd-ms-card-sub-row">
             {voiceSnap.correctionFeedback ? (
               <span className="fd-ms-corr-inline">
                 {voiceSnap.correctionFeedback.raw} → {voiceSnap.correctionFeedback.resolved}
               </span>
             ) : (
-              <span className="fd-ms-card-sub">{view.understandingDetail}</span>
+              <span className="fd-ms-card-sub">{view.audioDetail}</span>
             )}
           </div>
         </section>
 
-        {/* Stream E — Dialogue & Response */}
-        <section className={`fd-ms-card ${view.dialogueActive ? "is-active" : ""}`} aria-label="Dialogue">
+        <section
+          className={`fd-ms-card ${view.dialogueActive ? "is-active" : ""}`}
+          aria-label="Friday Response"
+        >
           <div className="fd-ms-card-head">
             <span className="fd-ms-card-title">
               <span className="fd-ms-dot tone-dialogue" aria-hidden="true" />
@@ -638,17 +711,12 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
             </span>
             <span className="fd-ms-card-state">{view.dialogueStatus}</span>
           </div>
-          {voiceSnap.errorText ? (
-            <p className="fd-ms-card-primary is-err" title={voiceSnap.errorText}>
-              {voiceSnap.errorText}
-            </p>
-          ) : (
-            <p className="fd-ms-card-primary" title={voiceSnap.responseText || voiceSnap.wakeAckText || ""}>
-              {isWake
-                ? voiceSnap.wakeAckText || voiceSnap.responseText || "I'm listening."
-                : voiceSnap.responseText || "Ready whenever you are."}
-            </p>
-          )}
+          <p
+            className={`fd-ms-card-primary ${voiceSnap.errorText ? "is-err" : ""}`}
+            title={fridayDisplayText}
+          >
+            {fridayDisplayText}
+          </p>
           <div className="fd-ms-inline-actions">
             {selectableOptions.map((opt) => (
               <button
@@ -660,7 +728,8 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                 {opt}
               </button>
             ))}
-            {voiceSnap.action?.candidates && voiceSnap.action.candidates.length > 0 &&
+            {voiceSnap.action?.candidates &&
+              voiceSnap.action.candidates.length > 0 &&
               voiceSnap.action.candidates.slice(0, 2).map((cand) => (
                 <button
                   key={cand.id}
@@ -671,23 +740,30 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                   Open {cand.displayName}
                 </button>
               ))}
-            {voiceSnap.errorText && (!voiceSnap.action?.candidates || voiceSnap.action.candidates.length === 0) && (
-              <>
-                <button type="button" className="fd-ms-mini-btn" onClick={onStartListening}>
-                  <RotateCcw size={9} /> Retry
-                </button>
-                {(mappedState === "mic_unavailable" || mappedState === "asr_unavailable") && (
-                  <button type="button" className="fd-ms-mini-btn" onClick={onOpenSettings}>
-                    <Settings size={9} /> Audio
+            {voiceSnap.errorText &&
+              (!voiceSnap.action?.candidates || voiceSnap.action.candidates.length === 0) && (
+                <>
+                  <button type="button" className="fd-ms-mini-btn" onClick={onStartListening}>
+                    <RotateCcw size={9} /> Retry
                   </button>
-                )}
-              </>
-            )}
-            {voiceSnap.state === "clarifying" && voiceSnap.finalTranscript && selectableOptions.length === 0 && (
-              <button type="button" className="fd-ms-mini-btn approve" onClick={onConfirmClarification}>
-                Confirm
-              </button>
-            )}
+                  {(mappedState === "mic_unavailable" || mappedState === "asr_unavailable") && (
+                    <button type="button" className="fd-ms-mini-btn" onClick={onOpenSettings}>
+                      <Settings size={9} /> Audio
+                    </button>
+                  )}
+                </>
+              )}
+            {voiceSnap.state === "clarifying" &&
+              voiceSnap.finalTranscript &&
+              selectableOptions.length === 0 && (
+                <button
+                  type="button"
+                  className="fd-ms-mini-btn approve"
+                  onClick={onConfirmClarification}
+                >
+                  Confirm
+                </button>
+              )}
             {voiceSnap.ttsError && voiceSnap.canRetryTts && (
               <button type="button" className="fd-ms-mini-btn" onClick={onRetryTts}>
                 Retry Voice
@@ -697,161 +773,245 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
         </section>
       </div>
 
-      {/* Row 2: Planning · Execution */}
-      <div className="fd-ms-row-mid">
-        {/* Stream C — Planning */}
-        <section className={`fd-ms-card ${view.planningActive ? "is-active" : ""}`} aria-label="Planning">
-          <div className="fd-ms-card-head">
-            <span className="fd-ms-card-title">
-              <span className="fd-ms-dot tone-plan" aria-hidden="true" />
-              <ListChecks size={10} />
-              <span>PLANNING</span>
-            </span>
-            <span className="fd-ms-card-state">{view.planningStatus}</span>
+      {/* 3. Prominent Task-Focused Execution Area (Progressive: shows full plan only when active/completed) */}
+      {view.hasFocusedTask ? (
+        <section
+          className={`fd-ms-focus-card ${view.executionActive || view.planningActive ? "is-active" : ""}`}
+          aria-label="Task Execution"
+        >
+          <div className="fd-ms-focus-head">
+            <div className="fd-row-gap" style={{ gap: 6, minWidth: 0 }}>
+              <span className="fd-ms-target-tag">{view.executionTarget}</span>
+              <span className="fd-ms-focus-title" title={view.planningHeadline}>
+                {voiceSnap.activeTask?.goal || voiceSnap.action?.actionLabel || view.executionHeadline}
+              </span>
+            </div>
+            <div className="fd-row-gap" style={{ gap: 6, flexShrink: 0 }}>
+              <span className={`fd-ms-verify-badge tone-${view.verificationBadge.tone}`}>
+                {view.verificationBadge.tone === "ok" && <CheckCircle2 size={10} />}
+                <span>{view.verificationBadge.label}</span>
+              </span>
+              {voiceSnap.activeTask?.created_at_ms && (
+                <span className="fd-ms-task-time">
+                  {formatElapsed(
+                    voiceSnap.activeTask.created_at_ms,
+                    voiceSnap.activeTask.completed_at_ms,
+                  )}
+                </span>
+              )}
+            </div>
           </div>
 
-          {taskSteps.length > 0 ? (
-            <div className="fd-ms-steps-list" role="list" aria-label="Plan steps">
-              {taskSteps.slice(0, 3).map((step, idx) => {
-                const icon =
-                  step.status === "verified"
-                    ? "✓"
-                    : step.status === "running" || step.status === "started" || step.status === "awaiting_client"
-                      ? "◉"
-                      : step.status === "awaiting_approval"
-                        ? "!"
-                        : step.status === "failed" || step.status === "blocked"
-                          ? "✕"
-                          : step.status === "cancelled" || step.status === "superseded"
-                            ? "–"
-                            : `${idx + 1}.`;
-                return (
-                  <div
-                    key={step.step_id}
-                    role="listitem"
-                    className={`fd-ms-step-row st-${step.status}`}
-                    title={step.summary || step.error || step.title}
-                  >
-                    <span className="fd-ms-step-glyph" aria-hidden="true">{icon}</span>
-                    <span className="fd-ms-step-text">{step.title}</span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : legacySteps.length > 0 ? (
-            <div className="fd-ms-steps-list" role="list">
-              {legacySteps.slice(0, 3).map((s, idx) => (
-                <div key={`${s.label}-${idx}`} role="listitem" className={`fd-ms-step-row st-${s.status}`}>
-                  <span className="fd-ms-step-glyph">
-                    {s.status === "done" ? "✓" : s.status === "running" ? "◉" : s.status === "failed" ? "✕" : `${idx + 1}.`}
-                  </span>
-                  <span className="fd-ms-step-text">{s.label}</span>
+          <div className="fd-ms-focus-grid">
+            {/* Left: Plain-English Plan Steps */}
+            <div className="fd-ms-focus-steps">
+              <div className="fd-ms-focus-subhead">
+                <ListChecks size={10} />
+                <span>PLAN</span>
+                {voiceSnap.activeTask && (
+                  <span className="fd-ms-card-state">v{voiceSnap.activeTask.plan_version}</span>
+                )}
+              </div>
+              {taskSteps.length > 0 ? (
+                <div className="fd-ms-steps-list" role="list" aria-label="Plan steps">
+                  {taskSteps.slice(0, 3).map((step, idx) => {
+                    const icon =
+                      step.status === "verified"
+                        ? "✓"
+                        : step.status === "running" ||
+                            step.status === "started" ||
+                            step.status === "awaiting_client"
+                          ? "◉"
+                          : step.status === "awaiting_approval"
+                            ? "!"
+                            : step.status === "failed" || step.status === "blocked"
+                              ? "✕"
+                              : step.status === "cancelled" || step.status === "superseded"
+                                ? "–"
+                                : `${idx + 1}.`;
+                    return (
+                      <div
+                        key={step.step_id}
+                        role="listitem"
+                        className={`fd-ms-step-row st-${step.status}`}
+                        title={step.summary || step.error || step.title}
+                      >
+                        <span className="fd-ms-step-glyph" aria-hidden="true">
+                          {icon}
+                        </span>
+                        <span className="fd-ms-step-text">{step.title}</span>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              ) : legacySteps.length > 0 ? (
+                <div className="fd-ms-steps-list" role="list">
+                  {legacySteps.slice(0, 3).map((s, idx) => (
+                    <div
+                      key={`${s.label}-${idx}`}
+                      role="listitem"
+                      className={`fd-ms-step-row st-${s.status}`}
+                    >
+                      <span className="fd-ms-step-glyph">
+                        {s.status === "done"
+                          ? "✓"
+                          : s.status === "running"
+                            ? "◉"
+                            : s.status === "failed"
+                              ? "✕"
+                              : `${idx + 1}.`}
+                      </span>
+                      <span className="fd-ms-step-text">{s.label}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <span className="fd-ms-card-sub">{view.understandingDetail}</span>
+              )}
             </div>
-          ) : (
-            <p className="fd-ms-card-sub">{view.planningHeadline}</p>
-          )}
 
-          {(awaitingApprovalSteps.length > 0 || hasPosConfirmation) && (
-            <div className="fd-ms-inline-actions" style={{ marginTop: 4 }}>
-              {awaitingApprovalSteps.map((step) => (
-                <React.Fragment key={step.step_id}>
-                  <button
-                    type="button"
-                    className="fd-ms-mini-btn approve"
-                    onClick={() => onApproveCoordinatorStep(step.step_id, true)}
-                  >
-                    Approve
-                  </button>
+            {/* Right: Live Verification Outcome & Inline Controls */}
+            <div className="fd-ms-focus-outcome">
+              <div className="fd-ms-focus-subhead">
+                <Activity size={10} />
+                <span>OUTCOME</span>
+                <span className="fd-ms-card-state">{view.observerStatus}</span>
+              </div>
+              <p
+                className={`fd-ms-card-primary ${view.verificationBadge.tone === "err" ? "is-err" : ""}`}
+                title={view.executionDetail || view.executionHeadline}
+              >
+                {view.executionDetail ||
+                  (view.executionActive
+                    ? `Working in ${view.executionTarget}…`
+                    : view.executionHeadline)}
+              </p>
+
+              <div className="fd-ms-inline-actions" style={{ marginTop: "auto" }}>
+                {awaitingApprovalSteps.map((step) => (
+                  <React.Fragment key={step.step_id}>
+                    <button
+                      type="button"
+                      className="fd-ms-mini-btn approve"
+                      onClick={() => onApproveCoordinatorStep(step.step_id, true)}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      className="fd-ms-mini-btn reject"
+                      onClick={() => onApproveCoordinatorStep(step.step_id, false)}
+                    >
+                      Skip
+                    </button>
+                  </React.Fragment>
+                ))}
+                {hasPosConfirmation && (
+                  <>
+                    <button
+                      type="button"
+                      className="fd-ms-mini-btn approve"
+                      onClick={onApproveConfirmation}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      className="fd-ms-mini-btn reject"
+                      onClick={onRejectConfirmation}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
+                {activeTaskIsLive && onCancelTask && voiceSnap.activeTask && (
                   <button
                     type="button"
                     className="fd-ms-mini-btn reject"
-                    onClick={() => onApproveCoordinatorStep(step.step_id, false)}
+                    onClick={() => onCancelTask(voiceSnap.activeTask!.task_id)}
                   >
-                    Skip
+                    Cancel task
                   </button>
-                </React.Fragment>
-              ))}
-              {hasPosConfirmation && (
-                <>
-                  <button type="button" className="fd-ms-mini-btn approve" onClick={onApproveConfirmation}>
-                    Approve
-                  </button>
-                  <button type="button" className="fd-ms-mini-btn reject" onClick={onRejectConfirmation}>
-                    Cancel
-                  </button>
-                </>
-              )}
+                )}
+              </div>
             </div>
-          )}
-        </section>
-
-        {/* Stream D — Execution */}
-        <section className={`fd-ms-card ${view.executionActive ? "is-active" : ""}`} aria-label="Execution">
-          <div className="fd-ms-card-head">
-            <span className="fd-ms-card-title">
-              <span className="fd-ms-dot tone-exec" aria-hidden="true" />
-              <Play size={10} />
-              <span>EXECUTION</span>
-            </span>
-            <span className="fd-ms-card-state">{view.executionStatus}</span>
           </div>
-          <p className="fd-ms-card-primary" title={view.executionHeadline}>
-            <span className="fd-ms-target-tag">{view.executionTarget}</span>{" "}
-            {view.executionHeadline}
-          </p>
-          <span className="fd-ms-card-sub" title={view.executionDetail}>
-            {view.executionDetail ||
-              (view.executionActive ? `Waiting for ${view.executionTarget}…` : "No operation running")}
+        </section>
+      ) : (
+        <section className="fd-ms-ready-card" aria-label="Voice Ready">
+          <div className="fd-row-gap" style={{ gap: 8, minWidth: 0 }}>
+            <span className="fd-ms-dot tone-audio" aria-hidden="true" />
+            <span className="fd-ms-ready-title">
+              {view.targetAppLabel
+                ? `${view.targetAppLabel} is in context`
+                : "Ready for voice commands"}
+            </span>
+          </div>
+          <span className="fd-ms-card-sub">
+            {view.targetAppLabel === "Spotify"
+              ? "Try “Play Alkaleri”, “Pause”, or “Skip”"
+              : view.targetAppLabel === "Microsoft Word"
+                ? "Try “Write …” or “Save the document”"
+                : view.targetAppLabel === "Google Chrome"
+                  ? "Try “Search for React documentation” or “Summarize this page”"
+                  : "Try “Open Spotify”, “Open Word and write …”, or “Check my PC”"}
           </span>
         </section>
-      </div>
+      )}
 
-      {/* Optional Expandable Technical Diagnostics Bar (off by default, never squeezes cards) */}
+      {/* 4. On-Demand Technical Diagnostics Drawer (off by default, never squeezes workspace) */}
       {showDiagnostics && (
         <div className="fd-ms-diag-bar" aria-label="Technical diagnostics">
           <span>
-            Adapter: <strong>{String(voiceSnap.streams?.execution?.meta?.adapter || voiceSnap.action?.capability || "local")}</strong>
+            Adapter:{" "}
+            <strong>
+              {String(
+                voiceSnap.streams?.execution?.meta?.adapter ||
+                  voiceSnap.action?.capability ||
+                  "local",
+              )}
+            </strong>
           </span>
           <span>
-            Target: <strong>{view.executionTarget}</strong>
-            {view.contextSourceLabel ? ` (${view.contextSourceLabel})` : ""}
+            Voice: <strong>{view.voiceAccentLabel}</strong>
           </span>
           <span>
-            Mic: <strong>{voiceSnap.recoveryState}</strong> · {voiceSnap.framesArriving ? "frames ok" : "no frames"}
+            Mic: <strong>{voiceSnap.recoveryState}</strong> ·{" "}
+            {voiceSnap.framesArriving ? "frames ok" : "standby"}
           </span>
-          {voiceSnap.lastLatencyMs != null && <span>Turn: <strong>{voiceSnap.lastLatencyMs}ms</strong></span>}
+          {voiceSnap.lastLatencyMs != null && (
+            <span>
+              Turn: <strong>{voiceSnap.lastLatencyMs}ms</strong>
+            </span>
+          )}
         </div>
       )}
 
-      {/* Row 3: Stream F — Active Tasks & Observation Timeline */}
-      <section className="fd-ms-timeline" aria-label="Active Tasks and Observer">
-        <div className="fd-ms-timeline-head">
-          <span className="fd-ms-card-title">
-            <span
-              className={`fd-ms-dot ${
-                view.observerStatus === "Verified"
-                  ? "tone-ok"
-                  : view.observerStatus === "Failed"
-                    ? "tone-err"
-                    : "tone-plan"
-              }`}
-              aria-hidden="true"
-            />
-            <Activity size={10} />
-            <span>ACTIVE TASKS & OBSERVER</span>
-          </span>
-          <span className="fd-ms-card-state">
-            {voiceSnap.activeTasks.length > 0
-              ? `${voiceSnap.activeTasks.length} running`
-              : timelineTasks.length > 0
-                ? `${timelineTasks.length} recent`
-                : "Idle"}
-          </span>
-        </div>
+      {/* 5. Persistent Active & Recent Tasks Timeline */}
+      {timelineTasks.length > 0 && (
+        <section className="fd-ms-timeline" aria-label="Active Tasks Timeline">
+          <div className="fd-ms-timeline-head">
+            <span className="fd-ms-card-title">
+              <span
+                className={`fd-ms-dot ${
+                  view.observerStatus === "Verified"
+                    ? "tone-ok"
+                    : view.observerStatus === "Failed"
+                      ? "tone-err"
+                      : "tone-plan"
+                }`}
+                aria-hidden="true"
+              />
+              <Activity size={10} />
+              <span>TASKS</span>
+            </span>
+            <span className="fd-ms-card-state">
+              {voiceSnap.activeTasks.length > 0
+                ? `${voiceSnap.activeTasks.length} running`
+                : `${timelineTasks.length} recent`}
+            </span>
+          </div>
 
-        {timelineTasks.length > 0 ? (
           <div className="fd-ms-task-strip" role="list">
             {timelineTasks.map((t) => {
               const isLive = !TERMINAL_TASK_STATUSES.has(t.status);
@@ -870,7 +1030,11 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                   className={`fd-ms-task-pill tone-${tone}`}
                   title={`${t.goal}${t.findings_summary ? ` — ${t.findings_summary}` : ""}`}
                 >
-                  <span className={`fd-ms-dot tone-${tone === "run" ? "plan" : tone === "muted" ? "dialogue" : tone}`} />
+                  <span
+                    className={`fd-ms-dot tone-${
+                      tone === "run" ? "plan" : tone === "muted" ? "dialogue" : tone
+                    }`}
+                  />
                   <span className="fd-ms-task-goal">
                     {t.parent_task_id ? "↳ " : ""}
                     {t.goal}
@@ -888,7 +1052,9 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                             : t.status}
                   </span>
                   {t.created_at_ms && (
-                    <span className="fd-ms-task-time">{formatElapsed(t.created_at_ms, t.completed_at_ms)}</span>
+                    <span className="fd-ms-task-time">
+                      {formatElapsed(t.created_at_ms, t.completed_at_ms)}
+                    </span>
                   )}
                   {isLive && onCancelTask && (
                     <button
@@ -905,17 +1071,15 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
               );
             })}
           </div>
-        ) : (
-          <span className="fd-ms-card-sub">No active or recent tasks in this session.</span>
-        )}
-      </section>
+        </section>
+      )}
 
-      {/* Footer Interaction Bar */}
+      {/* 6. Footer Interaction Bar */}
       <div className="fd-ms-footer">
         <span className="fd-ms-foot-meta">
           {voiceSnap.wakeActive
-            ? `Wake: “${settings.wakePhrase || "Hey Friday"}” · ${providerLabel}`
-            : `${providerLabel}${voiceSnap.lastLatencyMs != null ? ` · ${voiceSnap.lastLatencyMs}ms` : ""}`}
+            ? `Wake: “${settings.wakePhrase || "Hey Friday"}” · ${view.voiceAccentLabel}`
+            : `${view.voiceAccentLabel}${voiceSnap.lastLatencyMs != null ? ` · ${voiceSnap.lastLatencyMs}ms` : ""}`}
         </span>
         <div className="fd-row-gap" style={{ gap: 6 }}>
           {isListening ? (

@@ -37,8 +37,15 @@ from app_context import (
     ContextualIntentResult,
     ContextualTargetResolver,
     EntityContext,
+    WorkflowContext,
 )
+from capability_registry import CAPABILITY_REGISTRY
 from dialogue_policy import ProactiveDialoguePolicy
+from language_policy import (
+    detect_language_override_request,
+    resolve_response_language,
+    sanitize_spoken_response,
+)
 from phonetic_resolver import ContextualPhoneticResolver, UserAliasStore
 from response_style import ResponseStylePolicy
 from slot_filling import (
@@ -486,6 +493,8 @@ class ConversationState:
     slot_state: ConversationSlotState = field(default_factory=ConversationSlotState)
     app_context: ApplicationContext = field(default_factory=ApplicationContext)
     entity_context: EntityContext = field(default_factory=EntityContext)
+    workflow_context: WorkflowContext = field(default_factory=WorkflowContext)
+    response_language_override: str | None = None
     streams: dict[str, dict[str, Any]] = field(default_factory=_default_stream_states)
     recent_entities: list[str] = field(default_factory=list)
     recent_options: list[str] = field(default_factory=list)
@@ -531,6 +540,8 @@ class ConversationState:
             "slot_state": self.slot_state.to_dict(),
             "app_context": self.app_context.to_dict(),
             "entity_context": self.entity_context.to_dict(),
+            "workflow_context": self.workflow_context.to_dict(),
+            "response_language": self.response_language_override or "en",
             "streams": {k: dict(v) for k, v in self.streams.items()},
             "recent_entities": list(self.recent_entities[-8:]),
             "recent_options": list(self.recent_options[-6:]),
@@ -1276,7 +1287,7 @@ class TaskPlanner:
             steps=[
                 PlanStep(
                     step_id="s-aoi",
-                    title="Analyze request with AOI",
+                    title=f"Answer: {interpreted.raw_transcript[:56]}",
                     capability="bridge.aoi.respond",
                     executor_target="bridge",
                     args={"prompt": interpreted.entities.get("prompt") or interpreted.raw_transcript},
@@ -2219,10 +2230,19 @@ class ConversationCoordinator:
             is_failure=category == "important_warning",
             is_ongoing=category == "progress_update",
         )
+        pref_lang = resolve_response_language(
+            last_user,
+            conversation_override=state.response_language_override,
+            preferred="en",
+        )
         allow_tech = response_style in {"troubleshooting", "diagnostics"}
-        natural_spoken = ResponseStylePolicy.sanitize_for_speech(
-            spoken_override if spoken_override is not None else display_text,
-            allow_technical=allow_tech,
+        natural_spoken = sanitize_spoken_response(
+            ResponseStylePolicy.sanitize_for_speech(
+                spoken_override if spoken_override is not None else display_text,
+                allow_technical=allow_tech,
+            ),
+            preferred_language=pref_lang,
+            preserve_technical=allow_tech,
         )
         dlg = DialogueManager.compose_dialogue(
             category=category,
@@ -2231,6 +2251,7 @@ class ConversationCoordinator:
             priority=priority,
         )
         dlg["response_style"] = response_style
+        dlg["response_language"] = pref_lang
         if technical_detail:
             dlg["technical_detail"] = technical_detail
         # Apply cost-aware response length shaping & sentence-level speech chunking (never trims warnings!)
@@ -2661,9 +2682,62 @@ class ConversationCoordinator:
             else SlotFillingEngine.evaluate("", st.slot_state, is_partial=False)
         )
 
+        # Explicit language override tracking ("Reply in Indonesian" / "Switch back to English")
+        lang_ov = detect_language_override_request(effective_text)
+        if lang_ov:
+            with self._state_lock:
+                st.response_language_override = lang_ov
+
+        # Pending Word content clarification continuation ("What should the report contain?" -> user replies)
+        if st.workflow_context.pending_document_content and effective_text and not re.match(
+            r"^\s*(?:cancel|stop|never\s*mind)\b", effective_text, re.I
+        ):
+            with self._state_lock:
+                topic = st.workflow_context.pending_document_topic or "the document"
+                st.workflow_context.pending_document_content = False
+                st.workflow_context.pending_document_topic = ""
+                st.turns.append(
+                    ConversationTurn(
+                        turn_id=turn_id,
+                        role="user",
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="document_write:clarification_content",
+                        turn_kind="clarification_answer",
+                        confidence=asr_confidence,
+                        client_id=client_id,
+                        surface=surface,
+                    )
+                )
+            self._emit(
+                "conversation.turn_recorded",
+                conversation_id,
+                source=surface,
+                stream_id="dialogue",
+                status="recorded",
+                turn_id=turn_id,
+                payload={"turn_id": turn_id, "role": "user", "text": raw_transcript, "surface": surface},
+            )
+            doc_ctx_res = ContextualIntentResult(
+                matched=True,
+                intent="document_write",
+                entity=topic,
+                document_text=effective_text,
+                explicit_app="Microsoft Word",
+                raw_text=raw_transcript,
+            )
+            return await self._start_contextual_plan(
+                st=st,
+                ctx_res=doc_ctx_res,
+                raw_transcript=raw_transcript,
+                turn_id=turn_id,
+                client_id=client_id,
+                desktop_connected=desktop_connected,
+                t_start=t_start,
+            )
+
         # Context-aware target resolution (6-level precedence) for app launch, media playback,
-        # media controls, pronouns ("their latest album", "skip this", "play it on YouTube"),
-        # search vs playback separation, and volume control.
+        # Word document authoring, browser search/open/summarize, media controls, pronouns,
+        # and volume control.
         if not slot_res.handled:
             active_t = st.active_task()
             active_task_app = active_t.target_app if active_t and active_t.status not in TERMINAL_TASK_STATUSES else None
@@ -2671,6 +2745,7 @@ class ConversationCoordinator:
                 effective_text,
                 app_context=st.app_context,
                 entity_context=st.entity_context,
+                workflow_context=st.workflow_context,
                 active_task_app=active_task_app,
             )
             if ctx_res.matched:
@@ -2692,6 +2767,15 @@ class ConversationCoordinator:
                     )
                     if len(st.turns) > 40:
                         st.turns = st.turns[-40:]
+                self._emit(
+                    "conversation.turn_recorded",
+                    conversation_id,
+                    source=surface,
+                    stream_id="dialogue",
+                    status="recorded",
+                    turn_id=turn_id,
+                    payload={"turn_id": turn_id, "role": "user", "text": raw_transcript, "surface": surface},
+                )
 
                 target_meta = ctx_res.target.to_dict() if ctx_res.target else {}
                 self._update_stream(
@@ -2976,6 +3060,21 @@ class ConversationCoordinator:
             if len(st.turns) > 40:
                 st.turns = st.turns[-40:]
 
+        self._emit(
+            "conversation.turn_recorded",
+            conversation_id,
+            source=surface,
+            stream_id="dialogue",
+            status="recorded",
+            turn_id=turn_id,
+            payload={
+                "turn_id": turn_id,
+                "role": "user",
+                "content": interpreted.raw_transcript,
+                "source": surface,
+                "timestamp_ms": _now_ms(),
+            },
+        )
         self._emit(
             "conversation.intent_detected",
             conversation_id,
@@ -3691,53 +3790,381 @@ class ConversationCoordinator:
                 t_start=t_start,
             )
 
-        # 4. Web / App Search ("Search for Alkaleri lyrics")
+        # 3B. Microsoft Word Document Workflows (Write / Save / Summary-to-Doc / Clarify without restarting)
+        if ctx_res.intent in {"document_write", "document_write_from_summary"}:
+            strat = CAPABILITY_REGISTRY.select_execution_strategy(
+                operation="write_text",
+                target_app="Microsoft Word",
+                client_capabilities=["desktop_local"] if desktop_connected else [],
+            )
+            if not strat.available:
+                dlg = self._emit_dialogue(
+                    st,
+                    category="important_warning",
+                    display_text=strat.limitation_explanation,
+                    turn_id=turn_id,
+                )
+                return self._build_utterance_response(
+                    st,
+                    InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="document_write:limitation",
+                        turn_kind="new_request",
+                        domain="document",
+                    ),
+                    dlg,
+                    turn_id,
+                )
+
+            with self._state_lock:
+                st.app_context.record_requested("Microsoft Word")
+                st.workflow_context.record_document(app="Microsoft Word")
+
+            if ctx_res.needs_content_clarification:
+                # Open Word immediately and ask what should go in the report without losing progress!
+                with self._state_lock:
+                    st.workflow_context.pending_document_content = True
+                    st.workflow_context.pending_document_topic = ctx_res.entity or "the report"
+                task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+                step_open = PlanStep(
+                    step_id="s-word-open",
+                    title="Open Microsoft Word and create document",
+                    capability="local.word.create_doc",
+                    executor_target=exec_target,
+                    args={"action": "ensure_open", "target_app": "Microsoft Word"},
+                    risk_class="reversible_local",
+                    resource_lock_key="app:word",
+                    completion_criteria="word_document_ready",
+                    timeout_s=18.0,
+                )
+                plan = TaskPlan(
+                    task_id=task_id,
+                    conversation_id=conversation_id,
+                    goal="Open Word and prepare document",
+                    required_outcome="Word open and ready for content",
+                    target_app="Microsoft Word",
+                    domain="document",
+                    fast_path=True,
+                    steps=[step_open],
+                    owner_client_id=client_id,
+                )
+                out = await self._register_and_launch_plan(
+                    st=st,
+                    plan=plan,
+                    interpreted=InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="document_write:awaiting_content",
+                        turn_kind="new_request",
+                        domain="document",
+                        entities={"target_app": "Microsoft Word", "topic": ctx_res.entity},
+                    ),
+                    ack_text=ctx_res.clarification_prompt or "Word is open. What should the report contain?",
+                    turn_id=turn_id,
+                    t_start=t_start,
+                )
+                pq = PendingQuestion(
+                    question_id=f"q-{uuid.uuid4().hex[:8]}",
+                    prompt=ctx_res.clarification_prompt or "Word is open. What should the report contain?",
+                    reason="missing_document_content",
+                    original_utterance=raw_transcript,
+                    options=[],
+                )
+                with self._state_lock:
+                    st.pending_question = pq
+                out["pending_question"] = pq.to_dict()
+                out["keep_listening"] = True
+                return out
+
+            text_to_write = ctx_res.document_text
+            task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+            step_write = PlanStep(
+                step_id="s-word-write",
+                title="Write requested text into Microsoft Word",
+                capability="local.word.write_text",
+                executor_target=exec_target,
+                args={
+                    "action": "write_text",
+                    "text": text_to_write,
+                    "target_app": "Microsoft Word",
+                    "adapter": "win32_word_com",
+                },
+                risk_class="reversible_local",
+                resource_lock_key="app:word",
+                completion_criteria="word_text_verified",
+                timeout_s=18.0,
+            )
+            plan = TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=(
+                    "Save summary to Microsoft Word"
+                    if ctx_res.intent == "document_write_from_summary"
+                    else f"Write in Microsoft Word"
+                ),
+                required_outcome="Exact requested text verified in Microsoft Word",
+                target_app="Microsoft Word",
+                domain="document",
+                fast_path=True,
+                steps=[step_write],
+                owner_client_id=client_id,
+            )
+            return await self._register_and_launch_plan(
+                st=st,
+                plan=plan,
+                interpreted=InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent=f"{ctx_res.intent}:word",
+                    turn_kind="new_request",
+                    domain="document",
+                    entities={"target_app": "Microsoft Word", "text_length": len(text_to_write)},
+                    resolved_references=dict(ctx_res.resolved_references),
+                ),
+                ack_text="Writing that into Word now.",
+                turn_id=turn_id,
+                t_start=t_start,
+            )
+
+        if ctx_res.intent == "document_save":
+            task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+            step_save = PlanStep(
+                step_id="s-word-save",
+                title="Save active Microsoft Word document",
+                capability="local.word.save_doc",
+                executor_target=exec_target,
+                args={
+                    "action": "save_doc",
+                    "file_name": ctx_res.document_file_name or "",
+                    "target_app": "Microsoft Word",
+                    "adapter": "win32_word_com",
+                },
+                risk_class="reversible_local",
+                resource_lock_key="app:word",
+                completion_criteria="word_document_saved",
+                timeout_s=15.0,
+            )
+            plan = TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal="Save Word document",
+                required_outcome="Word document saved and verified on disk",
+                target_app="Microsoft Word",
+                domain="document",
+                fast_path=True,
+                steps=[step_save],
+                owner_client_id=client_id,
+            )
+            return await self._register_and_launch_plan(
+                st=st,
+                plan=plan,
+                interpreted=InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent="document_save:word",
+                    turn_kind="new_request",
+                    domain="document",
+                    entities={"target_app": "Microsoft Word", "file_name": ctx_res.document_file_name},
+                ),
+                ack_text="Saving your Word document now.",
+                turn_id=turn_id,
+                t_start=t_start,
+            )
+
+        # 3C. Browser Workflow Follow-ups ("Open the first result", "Summarize this page")
+        if ctx_res.intent == "browser_open_result":
+            results = list(st.workflow_context.browser_search_results)
+            idx = max(0, ctx_res.result_index)
+            if not results or idx >= len(results):
+                dlg = self._emit_dialogue(
+                    st,
+                    category="important_warning",
+                    display_text="I don't have a recent search result list yet. Tell me what to search for first.",
+                    turn_id=turn_id,
+                )
+                return self._build_utterance_response(
+                    st,
+                    InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="browser_open_result:no_results",
+                        turn_kind="new_request",
+                        domain="browser",
+                    ),
+                    dlg,
+                    turn_id,
+                )
+            chosen = results[idx]
+            chosen_url = str(chosen.get("url") or "")
+            chosen_title = str(chosen.get("title") or chosen_url)
+            with self._state_lock:
+                st.workflow_context.record_browser_page(chosen_url, chosen_title)
+            task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+            step_open = PlanStep(
+                step_id="s-browser-open",
+                title=f"Open {chosen_title[:48]} in Chrome",
+                capability="local.open_url",
+                executor_target=exec_target,
+                args={"url": chosen_url, "target_app": "Google Chrome", "title": chosen_title},
+                risk_class="reversible_local",
+                resource_lock_key="app:chrome",
+                completion_criteria="browser_url_opened",
+                timeout_s=10.0,
+            )
+            plan = TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=f"Open {chosen_title[:52]}",
+                required_outcome=f"Opened {chosen_title} in Chrome",
+                target_app="Google Chrome",
+                domain="browser",
+                fast_path=True,
+                steps=[step_open],
+                owner_client_id=client_id,
+            )
+            return await self._register_and_launch_plan(
+                st=st,
+                plan=plan,
+                interpreted=InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent="browser_open_result",
+                    turn_kind="new_request",
+                    domain="browser",
+                    entities={"url": chosen_url, "title": chosen_title, "index": idx},
+                    resolved_references={"result": chosen_title, "url": chosen_url},
+                ),
+                ack_text=f"Opening {chosen_title}.",
+                turn_id=turn_id,
+                t_start=t_start,
+            )
+
+        if ctx_res.intent == "browser_summarize":
+            target_url = st.workflow_context.browser_active_url
+            if not target_url and st.workflow_context.browser_search_results:
+                target_url = str(st.workflow_context.browser_search_results[0].get("url") or "")
+            if not target_url:
+                dlg = self._emit_dialogue(
+                    st,
+                    category="important_warning",
+                    display_text="I don't have an active page from our search yet. Tell me what to search for or open first.",
+                    turn_id=turn_id,
+                )
+                return self._build_utterance_response(
+                    st,
+                    InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="browser_summarize:no_page",
+                        turn_kind="new_request",
+                        domain="browser",
+                    ),
+                    dlg,
+                    turn_id,
+                )
+            task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+            step_read = PlanStep(
+                step_id="s-browser-read",
+                title=f"Read and summarize {st.workflow_context.browser_active_title or target_url[:44]}",
+                capability="bridge.web.read_page",
+                executor_target="bridge",
+                args={
+                    "url": target_url,
+                    "title": st.workflow_context.browser_active_title or "",
+                    "query": st.workflow_context.browser_search_query or "",
+                },
+                risk_class="read_only",
+                completion_criteria="page_summary_extracted",
+                timeout_s=18.0,
+            )
+            plan = TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=f"Summarize {st.workflow_context.browser_active_title or 'current page'}",
+                required_outcome="Concise page summary ready",
+                target_app="Google Chrome",
+                domain="browser",
+                steps=[step_read],
+                owner_client_id=client_id,
+            )
+            return await self._register_and_launch_plan(
+                st=st,
+                plan=plan,
+                interpreted=InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent="browser_summarize",
+                    turn_kind="new_request",
+                    domain="browser",
+                    entities={"url": target_url},
+                    resolved_references={"active_url": target_url},
+                ),
+                ack_text="Reading that page now.",
+                turn_id=turn_id,
+                t_start=t_start,
+            )
+
+        # 4. Web / Chrome / App Search ("Search for React documentation", "Search for Alkaleri lyrics")
         if ctx_res.intent == "search":
             task_id = f"tsk-{uuid.uuid4().hex[:10]}"
             with self._state_lock:
                 st.entity_context.last_search_query = ctx_res.entity
             if app_id == "spotify":
                 uri_info = APP_CAPABILITY_REGISTRY.build_spotify_uri(query=ctx_res.entity, kind="search")
-                step = PlanStep(
-                    step_id="s-search-app",
-                    title=f"Search {ctx_res.entity} in Spotify",
-                    capability="local.app.play_media",
-                    executor_target=exec_target,
-                    args={
-                        "target_app": "Spotify",
-                        "app_id": "spotify",
-                        "uri": uri_info["uri"],
-                        "adapter": uri_info["adapter"],
-                        "entity": ctx_res.entity,
-                        "search_only": True,
-                    },
-                    risk_class="reversible_local",
-                    completion_criteria="app_uri_opened",
-                    timeout_s=10.0,
-                )
+                steps = [
+                    PlanStep(
+                        step_id="s-search-app",
+                        title=f"Search {ctx_res.entity} in Spotify",
+                        capability="local.spotify.play",
+                        executor_target=exec_target,
+                        args={
+                            "target_app": "Spotify",
+                            "app_id": "spotify",
+                            "uri": uri_info["uri"],
+                            "adapter": uri_info["adapter"],
+                            "entity": ctx_res.entity,
+                            "search_only": True,
+                        },
+                        risk_class="reversible_local",
+                        completion_criteria="app_uri_opened",
+                        timeout_s=10.0,
+                    )
+                ]
                 plan_target = "Spotify"
             else:
                 url = APP_CAPABILITY_REGISTRY.build_web_search_url(ctx_res.entity)
-                step = PlanStep(
-                    step_id="s-search-web",
-                    title=f"Search web for {ctx_res.entity}",
-                    capability="local.open_url",
-                    executor_target=exec_target,
-                    args={"url": url, "query": ctx_res.entity, "target_app": "Web Search"},
-                    risk_class="reversible_local",
-                    completion_criteria="search_opened",
-                    timeout_s=10.0,
+                browser_active = (
+                    app_id in {"chrome", "edge", "firefox"}
+                    or (ctx_res.explicit_app and str(ctx_res.explicit_app).lower() in {"google chrome", "chrome", "edge", "firefox"})
+                    or (st.app_context.last_launched_app and st.app_context.last_launched_app.lower() in {"google chrome", "microsoft edge", "mozilla firefox"})
                 )
-                plan_target = "Web Search"
+                plan_target = "Google Chrome" if browser_active else "Web Search"
+                plan_domain = "browser" if browser_active else "search"
+                steps = [
+                    PlanStep(
+                        step_id="s-web-search-index",
+                        title=f"Find top results for {ctx_res.entity}",
+                        capability="bridge.web.search",
+                        executor_target="bridge",
+                        args={"query": ctx_res.entity},
+                        risk_class="read_only",
+                        completion_criteria="search_results_indexed",
+                        timeout_s=12.0,
+                    ),
+                    PlanStep(
+                        step_id="s-search-web",
+                        title=f"Open {ctx_res.entity} search in {plan_target}",
+                        capability="local.open_url",
+                        executor_target=exec_target,
+                        args={"url": url, "query": ctx_res.entity, "target_app": plan_target},
+                        risk_class="reversible_local",
+                        resource_lock_key="app:chrome" if browser_active else None,
+                        completion_criteria="search_opened",
+                        timeout_s=10.0,
+                    ),
+                ]
             plan = TaskPlan(
                 task_id=task_id,
                 conversation_id=conversation_id,
                 goal=f"Search {ctx_res.entity}",
-                required_outcome=f"Search results opened for {ctx_res.entity}",
+                required_outcome=f"Search results ready for {ctx_res.entity}",
                 target_app=plan_target,
-                domain="search",
+                domain=plan_domain if app_id != "spotify" else "search",
                 fast_path=True,
-                steps=[step],
+                steps=steps,
                 owner_client_id=client_id,
             )
             return await self._register_and_launch_plan(
@@ -3747,11 +4174,15 @@ class ConversationCoordinator:
                     raw_transcript=raw_transcript,
                     interpreted_intent=f"search:{ctx_res.entity}",
                     turn_kind="new_request",
-                    domain="search",
+                    domain=plan_domain if app_id != "spotify" else "search",
                     entities={"query": ctx_res.entity, "target_app": plan_target},
                     resolved_references=dict(ctx_res.resolved_references),
                 ),
-                ack_text=f"Searching for {ctx_res.entity}.",
+                ack_text=(
+                    f"Searching for {ctx_res.entity} in {plan_target}."
+                    if plan_target != "Web Search"
+                    else f"Searching for {ctx_res.entity}."
+                ),
                 turn_id=turn_id,
                 t_start=t_start,
             )
@@ -3760,6 +4191,37 @@ class ConversationCoordinator:
         eff_target = target_app or "Spotify"
         eff_app_id = app_id or APP_CAPABILITY_REGISTRY.normalize_app_id(eff_target) or "spotify"
         parent_tid: str | None = None
+
+        # Deterministic Capability Registry check: Spotify MUST NEVER silently fall back to a browser!
+        if eff_app_id == "spotify":
+            strategy = CAPABILITY_REGISTRY.select_execution_strategy(
+                operation="play_media",
+                target_app=eff_target,
+                client_capabilities=["desktop_local"] if desktop_connected else [],
+                registered_protocols=st.app_context.registered_protocols,
+            )
+            if not strategy.available and not desktop_connected:
+                dlg = self._emit_dialogue(
+                    st,
+                    category="important_warning",
+                    display_text=(
+                        f"I can't control {eff_target} directly right now because the Friday Desktop companion isn't connected. "
+                        f"I won't open a browser behind your back — reconnect Friday Desktop, or tell me if you'd like YouTube instead."
+                    ),
+                    turn_id=turn_id,
+                )
+                return self._build_utterance_response(
+                    st,
+                    InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="media_playback:blocked_desktop_offline",
+                        turn_kind="new_request",
+                        domain="media_playback",
+                        entities={"entity": ctx_res.entity, "target_app": eff_target, "blocked_reason": strategy.reason},
+                    ),
+                    dlg,
+                    turn_id,
+                )
 
         with self._state_lock:
             # Coordinate conflicting operations against the same media app (or explicit target switch)
@@ -3796,44 +4258,63 @@ class ConversationCoordinator:
 
         task_id = f"tsk-{uuid.uuid4().hex[:10]}"
         kind = "album" if ctx_res.album_request else "playlist" if ctx_res.playlist_request else "track"
-        steps: list[PlanStep] = [
-            PlanStep(
-                step_id="s-media-resolve",
-                title=f"Resolve {ctx_res.entity} for {eff_target}",
-                capability="bridge.media.resolve_uri",
-                executor_target="bridge",
-                args={
-                    "query": ctx_res.entity,
-                    "artist": ctx_res.artist,
-                    "track": ctx_res.track,
-                    "kind": kind,
-                    "target_app": eff_target,
-                    "app_id": eff_app_id,
-                    "context_source": ctx_res.target.context_source if ctx_res.target else "conversation_context",
-                },
-                risk_class="read_only",
-                completion_criteria="media_uri_resolved",
-                timeout_s=7.0,
-            ),
-            PlanStep(
-                step_id="s-media-play",
-                title=f"Play in {eff_target}",
-                capability="local.app.play_media" if eff_app_id == "spotify" else "local.open_url",
-                executor_target=exec_target,
-                depends_on=["s-media-resolve"],
-                args={
-                    "target_app": eff_target,
-                    "app_id": eff_app_id,
-                    "entity": ctx_res.entity,
-                    "kind": kind,
-                    "adapter": "spotify_uri" if eff_app_id == "spotify" else "browser_url",
-                },
-                risk_class="reversible_local",
-                resource_lock_key=f"app:{eff_app_id}",
-                completion_criteria="playback_or_app_open_verified",
-                timeout_s=10.0,
-            ),
-        ]
+        play_deps = ["s-media-resolve"]
+        steps: list[PlanStep] = []
+        if ctx_res.ensure_launch_app and eff_app_id == "spotify":
+            steps.append(
+                PlanStep(
+                    step_id="s-launch-app",
+                    title=f"Open {eff_target}",
+                    capability="local.launch_app",
+                    executor_target=exec_target,
+                    args={"target": eff_target},
+                    risk_class="reversible_local",
+                    resource_lock_key=f"app:{eff_app_id}",
+                    completion_criteria="app_launch_verified",
+                    timeout_s=10.0,
+                )
+            )
+            play_deps.insert(0, "s-launch-app")
+        steps.extend(
+            [
+                PlanStep(
+                    step_id="s-media-resolve",
+                    title=f"Resolve {ctx_res.entity} for {eff_target}",
+                    capability="bridge.media.resolve_uri",
+                    executor_target="bridge",
+                    args={
+                        "query": ctx_res.entity,
+                        "artist": ctx_res.artist,
+                        "track": ctx_res.track,
+                        "kind": kind,
+                        "target_app": eff_target,
+                        "app_id": eff_app_id,
+                        "context_source": ctx_res.target.context_source if ctx_res.target else "conversation_context",
+                    },
+                    risk_class="read_only",
+                    completion_criteria="media_uri_resolved",
+                    timeout_s=7.0,
+                ),
+                PlanStep(
+                    step_id="s-media-play",
+                    title=f"Play in {eff_target}",
+                    capability="local.app.play_media" if eff_app_id == "spotify" else "local.open_url",
+                    executor_target=exec_target,
+                    depends_on=play_deps,
+                    args={
+                        "target_app": eff_target,
+                        "app_id": eff_app_id,
+                        "entity": ctx_res.entity,
+                        "kind": kind,
+                        "adapter": "spotify_uri" if eff_app_id == "spotify" else "browser_url",
+                    },
+                    risk_class="reversible_local",
+                    resource_lock_key=f"app:{eff_app_id}",
+                    completion_criteria="playback_or_app_open_verified",
+                    timeout_s=12.0,
+                ),
+            ]
+        )
 
         plan = TaskPlan(
             task_id=task_id,
@@ -4352,7 +4833,7 @@ class ConversationCoordinator:
             if len(task.execution_ledger) > 40:
                 task.execution_ledger = task.execution_ledger[-40:]
             task.updated_at_ms = now
-            # Persist verified application launches immediately into ApplicationContext!
+            # Persist verified application launches & Word document state immediately!
             if verified and step.capability == "local.launch_app":
                 launched_target = str(evidence.get("app") or step.args.get("target") or "").strip()
                 if launched_target:
@@ -4364,6 +4845,24 @@ class ConversationCoordinator:
                         now_ms=now,
                     )
                     task.target_app = canonical
+                    if APP_CAPABILITY_REGISTRY.normalize_app_id(canonical) == "word":
+                        st.workflow_context.active_document_app = "Microsoft Word"
+            if verified and step.capability in {"local.word.create_doc", "local.word.write_text", "local.word.save_doc"}:
+                st.app_context.record_launched(
+                    "Microsoft Word",
+                    task_id=task.task_id,
+                    verified=True,
+                    source=source,
+                    now_ms=now,
+                )
+                doc_name = str(evidence.get("doc_name") or step.args.get("filename") or "").strip() or None
+                doc_path = str(evidence.get("doc_path") or "").strip() or None
+                st.workflow_context.record_document(
+                    app="Microsoft Word",
+                    name=doc_name,
+                    path=doc_path,
+                    saved=step.capability == "local.word.save_doc" or bool(evidence.get("saved")),
+                )
 
         self._update_stream(
             st,
@@ -4688,10 +5187,74 @@ class ConversationCoordinator:
                 )
                 disp, spoken, tech_detail = fmt.display_text, fmt.spoken_text, f"Target: {task.target_app or 'Media'} · {s0.summary}"
                 task.findings_summary = disp
-            elif task.domain == "search":
-                s0 = task.steps[0]
-                q = str(s0.args.get("query") or s0.args.get("entity") or "that")
+            elif task.domain == "document":
+                doc_step = (
+                    task.get_step("s-word-save")
+                    or task.get_step("s-word-write")
+                    or task.get_step("s-word-create")
+                    or task.steps[-1]
+                )
+                dev = (doc_step.verification_evidence if doc_step else None) or {}
+                doc_name = str(dev.get("doc_name") or st.workflow_context.active_document_name or "the document")
+                doc_path = str(dev.get("doc_path") or "")
                 if task.status == "verified":
+                    if doc_step and doc_step.capability == "local.word.save_doc":
+                        disp = f"Saved {doc_name}." if not doc_path else f"Saved {doc_name} to Documents."
+                    elif doc_step and doc_step.capability == "local.word.write_text":
+                        disp = f"Done. I've written that into {doc_name} in Microsoft Word."
+                    else:
+                        disp = doc_step.summary if doc_step and doc_step.summary else f"Updated {doc_name} in Microsoft Word."
+                    spoken = disp
+                    tech_detail = f"Word COM verified · {doc_path or doc_name}"
+                else:
+                    raw_err = (doc_step.error if doc_step else None) or (doc_step.summary if doc_step else None) or ""
+                    if "dialog" in raw_err.lower() or "busy" in raw_err.lower():
+                        disp = "Microsoft Word has a dialog open right now. Close it and ask me again."
+                    elif "not installed" in raw_err.lower() or "progid" in raw_err.lower():
+                        disp = "Microsoft Word automation isn't available on this PC right now."
+                    else:
+                        disp = f"I couldn't complete the Microsoft Word step ({raw_err or 'verification failed'})."
+                    spoken = disp
+                    tech_detail = raw_err or "Word automation failed"
+                task.findings_summary = disp
+            elif task.domain == "browser":
+                read_step = task.get_step("s-browser-read")
+                open_step = task.get_step("s-browser-open")
+                idx_step = task.get_step("s-web-search-index")
+                web_step = task.get_step("s-search-web")
+                if read_step:
+                    if read_step.status == "verified" and read_step.summary:
+                        disp = read_step.summary
+                        spoken = read_step.summary[:300]
+                    else:
+                        disp = read_step.error or "I couldn't read that page right now."
+                        spoken = disp
+                    tech_detail = str((read_step.verification_evidence or {}).get("url") or "")
+                elif open_step:
+                    title = str(open_step.args.get("title") or open_step.args.get("url") or "that page")
+                    disp = f"Opened {title} in Chrome." if task.status == "verified" else f"I couldn't open {title} in Chrome."
+                    spoken = disp
+                    tech_detail = str(open_step.args.get("url") or "")
+                else:
+                    q = str((web_step.args.get("query") if web_step else "") or task.goal)
+                    iev = (idx_step.verification_evidence if idx_step else None) or {}
+                    hits = iev.get("results") if isinstance(iev.get("results"), list) else []
+                    top_title = str(hits[0].get("title") or "") if hits else ""
+                    if task.status in {"verified", "partially_completed"}:
+                        disp = (
+                            f"Pulled up {q} in Chrome. Top result is {top_title}."
+                            if top_title
+                            else f"Pulled up {q} in Chrome."
+                        )
+                    else:
+                        disp = f"I couldn't open Chrome search for {q}."
+                    spoken = disp
+                    tech_detail = f"Chrome · {len(hits)} indexed result(s)"
+                task.findings_summary = disp
+            elif task.domain == "search":
+                s_web = task.get_step("s-search-web") or task.get_step("s-search-app") or task.steps[0]
+                q = str(s_web.args.get("query") or s_web.args.get("entity") or "that")
+                if task.status in {"verified", "partially_completed"}:
                     if task.target_app and task.target_app != "Web Search":
                         disp = f"Searched for {q} in {task.target_app}."
                     else:
@@ -4699,7 +5262,7 @@ class ConversationCoordinator:
                 else:
                     disp = f"I couldn't open search results for {q}."
                 spoken = disp
-                tech_detail = s0.summary or s0.error or ""
+                tech_detail = s_web.summary or s_web.error or ""
                 task.findings_summary = disp
             elif task.domain == "music":
                 search_step = task.get_step("s-music-search")
@@ -5061,7 +5624,100 @@ class ConversationCoordinator:
                 },
             }
 
-        if cap in {"local.app.play_media", "local.media_control", "local.open_url", "local.launch_app", "local.volume"}:
+        if cap == "bridge.web.search":
+            query = str(step.args.get("query") or "").strip()
+            results: list[dict[str, str]] = []
+            try:
+                if self.web_intel is not None and hasattr(self.web_intel, "search"):
+                    raw_hits = await self.web_intel.search(query, max_results=5)
+                    items = raw_hits.get("results") if isinstance(raw_hits, dict) else raw_hits
+                    for h in (items or [])[:5]:
+                        if isinstance(h, dict) and h.get("url"):
+                            results.append({
+                                "title": str(h.get("title") or h.get("url"))[:120],
+                                "url": str(h.get("url")),
+                                "snippet": str(h.get("snippet") or h.get("description") or "")[:240],
+                            })
+            except Exception as exc:
+                _LOG.debug("bridge.web.search fallback query=%s err=%s", query, exc)
+            if not results and query:
+                # Deterministic known official documentation shortcuts + DuckDuckGo Instant Answer fallback
+                q_low = query.lower()
+                known_docs = {
+                    "react": ("React Documentation", "https://react.dev/learn", "Official React documentation and interactive guides."),
+                    "laravel": ("Laravel Documentation", "https://laravel.com/docs", "Official Laravel PHP framework documentation."),
+                    "typescript": ("TypeScript Documentation", "https://www.typescriptlang.org/docs/", "Official TypeScript handbook and reference."),
+                    "tailwind": ("Tailwind CSS Documentation", "https://tailwindcss.com/docs", "Official Tailwind CSS utility-first documentation."),
+                }
+                for kw, (title, url, snip) in known_docs.items():
+                    if kw in q_low and any(w in q_low for w in ("doc", "docs", "documentation", "guide", "reference")):
+                        results.append({"title": title, "url": url, "snippet": snip})
+                        break
+            with self._state_lock:
+                st_ref = self._conversations.get(task.conversation_id)
+                if st_ref is not None:
+                    st_ref.workflow_context.record_browser_search(query, results)
+            top_title = results[0]["title"] if results else query
+            return {
+                "ok": True,
+                "summary": f"Found {len(results)} result(s) for {query} (top: {top_title})." if results else f"Opened search for {query}.",
+                "evidence": {"query": query, "results": results, "result_count": len(results)},
+            }
+
+        if cap == "bridge.web.read_page":
+            url = str(step.args.get("url") or "").strip()
+            title = str(step.args.get("title") or "").strip()
+            summary_text = ""
+            try:
+                if self.web_intel is not None and hasattr(self.web_intel, "fetch_page"):
+                    page = await self.web_intel.fetch_page(url)
+                    if isinstance(page, dict):
+                        title = title or str(page.get("title") or "").strip()
+                        raw_txt = str(page.get("text") or page.get("content") or page.get("snippet") or "").strip()
+                        if raw_txt:
+                            summary_text = " ".join(raw_txt.split())[:420]
+            except Exception as exc:
+                _LOG.debug("bridge.web.read_page web_intel err=%s", exc)
+            if not summary_text:
+                with self._state_lock:
+                    st_ref = self._conversations.get(task.conversation_id)
+                    if st_ref is not None:
+                        for r in st_ref.workflow_context.browser_search_results:
+                            if r.get("url") == url and r.get("snippet"):
+                                summary_text = r["snippet"]
+                                title = title or r.get("title", "")
+                                break
+            if not summary_text:
+                return {
+                    "ok": False,
+                    "error": f"I couldn't read the page content at {url}.",
+                    "evidence": {"url": url, "extracted": False},
+                }
+            final_summary = f"{title}: {summary_text}" if title and not summary_text.startswith(title) else summary_text
+            with self._state_lock:
+                st_ref = self._conversations.get(task.conversation_id)
+                if st_ref is not None:
+                    st_ref.workflow_context.record_page_summary(final_summary, url)
+            return {
+                "ok": True,
+                "summary": final_summary,
+                "evidence": {"url": url, "title": title, "summary": final_summary, "extracted": True},
+            }
+
+        if cap in {
+            "local.app.play_media",
+            "local.spotify.play",
+            "local.media_control",
+            "local.open_url",
+            "local.launch_app",
+            "local.volume",
+            "local.word.create_doc",
+            "local.word.write_text",
+            "local.word.read_content",
+            "local.word.save_doc",
+            "local.desktop.focus_window",
+            "local.desktop.type_text",
+        }:
             return {
                 "ok": False,
                 "error": f"Desktop companion is required to execute {cap}.",

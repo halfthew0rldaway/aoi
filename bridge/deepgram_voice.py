@@ -41,6 +41,8 @@ _LOG = logging.getLogger("aoi.voice.deepgram")
 
 DEEPGRAM_LISTEN_WS_URL = "wss://api.deepgram.com/v1/listen"
 DEEPGRAM_LISTEN_HTTP_URL = "https://api.deepgram.com/v1/listen"
+DEEPGRAM_SPEAK_V1_WS_URL = "wss://api.deepgram.com/v1/speak"
+DEEPGRAM_SPEAK_V1_HTTP_URL = "https://api.deepgram.com/v1/speak"
 DEEPGRAM_SPEAK_V2_WS_URL = "wss://api.deepgram.com/v2/speak"
 DEEPGRAM_SPEAK_V2_HTTP_URL = "https://api.deepgram.com/v2/speak"
 
@@ -78,6 +80,32 @@ DEEPGRAM_TTS_VOICES: dict[str, dict[str, str]] = {
         "gender": "female",
         "characteristic": "Warm Expressive",
         "label": "Friday · Deepgram Sienna (American English)",
+    },
+    "pandora": {
+        "voice_key": "pandora",
+        "voice_id": "deepgram:pandora",
+        "voice_name": "Pandora",
+        "tts_provider": "deepgram_pandora",
+        "model": "aura-2-pandora-en",
+        "endpoint": "/v1/speak",
+        "language": "en-GB",
+        "accent": "British English",
+        "gender": "female",
+        "characteristic": "Smooth, Calm, Melodic",
+        "label": "Friday · Deepgram Pandora (British English)",
+    },
+    "draco": {
+        "voice_key": "draco",
+        "voice_id": "deepgram:draco",
+        "voice_name": "Draco",
+        "tts_provider": "deepgram_draco",
+        "model": "aura-2-draco-en",
+        "endpoint": "/v1/speak",
+        "language": "en-GB",
+        "accent": "British English",
+        "gender": "male",
+        "characteristic": "Warm, Approachable",
+        "label": "Friday · Deepgram Draco (British English)",
     },
 }
 
@@ -130,7 +158,10 @@ def get_deepgram_project_id() -> str:
 
 
 def resolve_deepgram_tts_voice(voice_hint: str | None = None) -> dict[str, str]:
-    """Resolve requested Deepgram Flux TTS voice (`jess` or `sienna`, default configured Jess)."""
+    """Resolve requested Deepgram TTS voice (`jess` default American, `sienna` American, `pandora`/`draco` British).
+
+    Never silently swaps the configured `jess` voice to another voice; exposes exact actual locale/accent.
+    """
     with _RUNTIME_LOCK:
         override_voice = str(_RUNTIME_OVERRIDES.get("deepgram_voice") or "").strip().lower()
     env = _read_env_map()
@@ -139,8 +170,9 @@ def resolve_deepgram_tts_voice(voice_hint: str | None = None) -> dict[str, str]:
         or override_voice
         or env.get("FRIDAY_DEEPGRAM_TTS_VOICE", "jess").strip().lower()
     )
-    if "sienna" in raw:
-        return dict(DEEPGRAM_TTS_VOICES["sienna"])
+    for key in ("pandora", "draco", "sienna", "jess"):
+        if key in raw:
+            return dict(DEEPGRAM_TTS_VOICES[key])
     return dict(DEEPGRAM_TTS_VOICES["jess"])
 
 
@@ -222,7 +254,16 @@ def get_voice_provider_status() -> dict[str, Any]:
         "deepgram_tts_model": dg_voice["model"],
         "deepgram_tts_voice_id": dg_voice["voice_id"],
         "deepgram_tts_voice_name": dg_voice["voice_name"],
+        "deepgram_tts_language": dg_voice["language"],
+        "deepgram_tts_accent": dg_voice["accent"],
         "deepgram_tts_endpoint": dg_voice["endpoint"],
+        "requested_tts_accent": env.get("FRIDAY_TTS_REQUESTED_ACCENT", "British English (en-GB)"),
+        "voice_accent_matches_british": dg_voice["language"].lower() == "en-gb",
+        "supported_british_alternatives": [
+            v for v in DEEPGRAM_TTS_VOICES.values() if v["language"].lower() == "en-gb"
+        ],
+        "preferred_response_language": env.get("FRIDAY_RESPONSE_LANGUAGE", "en").strip() or "en",
+        "input_language_mode": env.get("FRIDAY_INPUT_LANGUAGE", "auto").strip() or "auto",
         "available_deepgram_voices": list(DEEPGRAM_TTS_VOICES.values()),
         "stt_fallback_policy": get_deepgram_stt_fallback_policy(),
         "tts_fallback_policy": get_deepgram_tts_fallback_policy(),
@@ -779,8 +820,10 @@ async def stream_deepgram_flux_pcm(
         raise RuntimeError("DEEPGRAM_API_KEY is not configured for Deepgram Flux TTS.")
 
     t0 = time.perf_counter()
+    is_v1_speak = voice_spec.get("endpoint") == "/v1/speak"
+    ws_base = DEEPGRAM_SPEAK_V1_WS_URL if is_v1_speak else DEEPGRAM_SPEAK_V2_WS_URL
     ws_url = (
-        f"{DEEPGRAM_SPEAK_V2_WS_URL}?model={urllib.parse.quote(model_name)}"
+        f"{ws_base}?model={urllib.parse.quote(model_name)}"
         f"&encoding=linear16&sample_rate={DEEPGRAM_TTS_SAMPLE_RATE}"
     )
 
@@ -788,7 +831,7 @@ async def stream_deepgram_flux_pcm(
     dg_request_id = ""
     ttfa_ms: float | None = None
     first_chunk: bytes | None = None
-    transport = "websocket_v2"
+    transport = "websocket_v1" if is_v1_speak else "websocket_v2"
     ws_error: Exception | None = None
 
     try:
@@ -849,12 +892,12 @@ async def stream_deepgram_flux_pcm(
                 elif mtype in {"Error", "Warning"}:
                     if mtype == "Error":
                         raise RuntimeError(str(obj.get("description") or obj.get("message") or "Deepgram Flux WS error"))
-                elif mtype == "SpeechMetadata":
+                elif mtype in {"SpeechMetadata", "Flushed"}:
                     break
     except asyncio.CancelledError:
         if ws_conn is not None:
             try:
-                await ws_conn.send(json.dumps({"type": "Interrupt"}))
+                await ws_conn.send(json.dumps({"type": "Clear" if is_v1_speak else "Interrupt"}))
                 await ws_conn.close()
             except Exception:
                 pass
@@ -931,13 +974,13 @@ async def stream_deepgram_flux_pcm(
                         except json.JSONDecodeError:
                             continue
                         mtype = obj.get("type")
-                        if mtype == "SpeechMetadata":
+                        if mtype in {"SpeechMetadata", "Flushed"}:
                             provider_audio_ms = int(obj.get("audio_duration_ms") or 0) or None
                             billable_chars = int(obj.get("billable_character_count") or billable_chars)
                             input_chars = int(obj.get("input_character_count") or input_chars)
                             completed_cleanly = True
                             break
-                        if mtype == "SpeechInterrupted":
+                        if mtype in {"SpeechInterrupted", "Cleared"}:
                             md = obj.get("metadata") or {}
                             provider_audio_ms = int(md.get("audio_duration_ms") or 0) or None
                             billable_chars = int(md.get("billable_character_count") or billable_chars)
@@ -953,13 +996,13 @@ async def stream_deepgram_flux_pcm(
             finally:
                 if interrupted:
                     try:
-                        await ws_conn.send(json.dumps({"type": "Interrupt"}))
+                        await ws_conn.send(json.dumps({"type": "Clear" if is_v1_speak else "Interrupt"}))
                         # Briefly collect SpeechInterrupted metadata (<=120ms) without delaying cancellation
                         try:
                             fin_raw = await asyncio.wait_for(ws_conn.recv(), timeout=0.12)
                             if isinstance(fin_raw, str):
                                 fin_obj = json.loads(fin_raw)
-                                if fin_obj.get("type") == "SpeechInterrupted":
+                                if fin_obj.get("type") in {"SpeechInterrupted", "Cleared"}:
                                     md = fin_obj.get("metadata") or {}
                                     if md.get("billable_character_count") is not None:
                                         billable_chars = int(md["billable_character_count"])
@@ -1001,13 +1044,14 @@ async def stream_deepgram_flux_pcm(
 
         return _ws_pcm_gen(), meta
 
-    # Same-provider Deepgram HTTP `/v2/speak` streaming fallback (NEVER Gemini!)
+    # Same-provider Deepgram HTTP streaming fallback (NEVER Gemini!)
     if ev_cancel.is_set():
         raise asyncio.CancelledError("cancelled_before_http_fallback")
 
-    transport = "http_v2_stream"
+    transport = "http_v1_stream" if is_v1_speak else "http_v2_stream"
+    http_base = DEEPGRAM_SPEAK_V1_HTTP_URL if is_v1_speak else DEEPGRAM_SPEAK_V2_HTTP_URL
     http_url = (
-        f"{DEEPGRAM_SPEAK_V2_HTTP_URL}?model={urllib.parse.quote(model_name)}"
+        f"{http_base}?model={urllib.parse.quote(model_name)}"
         f"&encoding=linear16&sample_rate={DEEPGRAM_TTS_SAMPLE_RATE}&container=none"
     )
     client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=25.0, write=10.0, pool=10.0))

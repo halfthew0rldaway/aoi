@@ -17,7 +17,10 @@ import type {
   FridayVoiceControls,
   VoiceLanguage,
 } from "@/components/chat/useFridayVoice";
-import { useConversationSync } from "@/components/chat/useConversationSync";
+import {
+  useConversationSync,
+  type ConversationSyncHandle,
+} from "@/components/chat/useConversationSync";
 import { Badge } from "@/components/ui/badge";
 import {
   OrbComposing,
@@ -32,6 +35,7 @@ import { cn } from "@/lib/utils";
 export interface VoiceSessionOverlayProps {
   open: boolean;
   voice: FridayVoiceControls;
+  convSync?: ConversationSyncHandle;
   isStreaming: boolean;
   handsFree: boolean;
   onToggleHandsFree: () => void;
@@ -47,6 +51,7 @@ export interface VoiceSessionOverlayProps {
 export function VoiceSessionOverlay({
   open,
   voice,
+  convSync: sharedConvSync,
   isStreaming,
   handsFree,
   onToggleHandsFree,
@@ -60,8 +65,8 @@ export function VoiceSessionOverlay({
 }: VoiceSessionOverlayProps) {
   const reducedMotion = usePrefersReducedMotion();
   const [fallbackDraft, setFallbackDraft] = React.useState("");
-  const convSync = useConversationSync({
-    enabled: open,
+  const localConvSync = useConversationSync({
+    enabled: open && !sharedConvSync,
     onSpokenDialogue: (dlg) => {
       if (voice.autoSpeak && dlg.spoken_text) {
         if (dlg.preempt_progress) {
@@ -73,6 +78,7 @@ export function VoiceSessionOverlay({
       }
     },
   });
+  const convSync = sharedConvSync ?? localConvSync;
 
   React.useEffect(() => {
     if (!open) return;

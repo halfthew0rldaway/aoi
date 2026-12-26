@@ -1733,22 +1733,40 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
               </div>
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Active Voice Provider</div>
+                  <div className="fd-sw-row-title">Active Voice &amp; Accent</div>
                   <div className="fd-sw-row-sub">
-                    {(daemonHealth?.voiceProvider || voiceDiag?.voice_provider || "deepgram") === "deepgram"
-                      ? `Deepgram Nova-3 STT · ${voiceDiag?.deepgram_tts_model || "flux-jess-en"} TTS · Gemini voice: disabled_temporarily`
-                      : "Google Gemini TTS · Aoede (en-GB) · No silent fallback"}
+                    {(() => {
+                      const activeProv = daemonHealth?.voiceProvider || voiceDiag?.voice_provider || "deepgram";
+                      const activeTts = (daemonHealth?.ttsProvider || voiceDiag?.tts_provider || "deepgram_jess").toLowerCase();
+                      if (activeProv !== "deepgram") {
+                        return "Google Gemini TTS · Aoede (British English · en-GB)";
+                      }
+                      if (activeTts.includes("pandora")) {
+                        return "Deepgram Aura-2 · Pandora (British English · en-GB, female) · Gemini voice: paused";
+                      }
+                      if (activeTts.includes("draco")) {
+                        return "Deepgram Aura-2 · Draco (British English · en-GB, male) · Gemini voice: paused";
+                      }
+                      if (activeTts.includes("sienna")) {
+                        return "Deepgram Flux · Sienna (American English · en-US) — pick Pandora for British English";
+                      }
+                      return "Deepgram Flux · Jess (American English · en-US) — pick Pandora for British English";
+                    })()}
                   </div>
                 </div>
                 <Segmented
-                  value={
-                    (daemonHealth?.ttsProvider || voiceDiag?.tts_provider || "deepgram_jess").includes("sienna")
-                      ? "sienna"
-                      : "jess"
-                  }
+                  value={(() => {
+                    const activeTts = (daemonHealth?.ttsProvider || voiceDiag?.tts_provider || "deepgram_jess").toLowerCase();
+                    if (activeTts.includes("pandora")) return "pandora";
+                    if (activeTts.includes("draco")) return "draco";
+                    if (activeTts.includes("sienna")) return "sienna";
+                    return "jess";
+                  })()}
                   options={[
                     { value: "jess", label: "Jess (US)" },
                     { value: "sienna", label: "Sienna (US)" },
+                    { value: "pandora", label: "Pandora (UK)" },
+                    { value: "draco", label: "Draco (UK)" },
                   ]}
                   onChange={(v) => {
                     setVoiceDiagBusy(true);
@@ -1764,8 +1782,17 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
               </div>
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Recognition language</div>
-                  <div className="fd-sw-row-sub">Speech recognition locale (Deepgram Nova-3 streaming default: en-US)</div>
+                  <div className="fd-sw-row-title">Response language</div>
+                  <div className="fd-sw-row-sub">
+                    English default — stays English even with Indonesian location or quoted text unless you ask to switch
+                  </div>
+                </div>
+                <span className="fd-ms-meta-pill">English (default)</span>
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Input recognition locale</div>
+                  <div className="fd-sw-row-sub">Speech recognition locale (independent from Friday&apos;s English response language)</div>
                 </div>
                 <Segmented
                   value={settings.voiceLang || "en-GB"}

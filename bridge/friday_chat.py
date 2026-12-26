@@ -3953,7 +3953,7 @@ async def stream_friday_chat(
 
     # Client Surface Awareness + Tiered Desktop Context (AOI Web vs Friday Desktop Notch / Mascot)
     _surface = str(client_surface or "web").strip().lower()
-    if _surface in {"desktop_notch", "friday_notch"}:
+    if _surface in {"desktop_notch", "friday_notch", "desktop_voice"}:
         system_prompt += (
             "\n\n[CLIENT SURFACE: FRIDAY DESKTOP — WINDOWS DYNAMIC ISLAND NOTCH]\n"
             f"Bleu is messaging you from Friday Desktop (Windows Dynamic Island notch{f', device={device_id}' if device_id else ''}). "
@@ -3991,6 +3991,19 @@ async def stream_friday_chat(
             "\n\n[CLIENT SURFACE: AOI WEB]\n"
             "Bleu is messaging you from the full AOI Web workspace."
         )
+
+    if voice_mode or _surface in {"desktop_notch", "friday_notch", "desktop_voice"}:
+        try:
+            from language_policy import build_voice_language_directive, resolve_response_language
+
+            _lang_decision = resolve_response_language(effective_user_query)
+            system_prompt += f"\n\n[VOICE LANGUAGE POLICY]\n{build_voice_language_directive(_lang_decision)}"
+        except Exception:
+            system_prompt += (
+                "\n\n[VOICE LANGUAGE POLICY]\n"
+                "Respond in clear, natural English by default even if OS locale, location names, "
+                "or quoted text are Indonesian, unless the user explicitly asks you to switch languages."
+            )
 
     try:
         from desktop_context import get_desktop_context_hub

@@ -198,7 +198,7 @@ const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
 ]);
 
 const COORDINATOR_NEW_REQUEST_RE =
-  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous\s+(?:song|track|one))\s*[.!?]*$)/i;
+  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:open|launch|start)\s+spotify\s+and\s+(?:play|put\s+on)\s+.+|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:the\s+|this\s+)?(?:document|file|summary)\b|^\s*(?:please\s+|now\s+)?(?:open|click)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd)\s+(?:result|link)\b|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous\s+(?:song|track|one))\s*[.!?]*$)/i;
 
 const ACTIVE_TASK_FOLLOWUP_RE =
   /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result|their\s+latest|lower\s+the\s+volume|turn\s+(?:up|down)\s+the\s+volume)\b/i;
@@ -421,13 +421,27 @@ export class DesktopConversationClient {
 
   /**
    * Decide whether this utterance belongs to the Friday 3.0 Coordinator
-   * (active task follow-up/replan/interim-question/approval OR multi-step investigation).
+   * (active task follow-up/replan/interim-question/approval, contextual Word/Chrome/Spotify
+   * workflow follow-ups, OR multi-step investigation).
    */
   public shouldHandle(text: string): boolean {
     const clean = (text || "").trim();
     if (!clean) return false;
     if (this.slotState?.awaiting_continuation || this.slotState?.active_domain === "music") {
       return true;
+    }
+    // Contextual Word follow-up ("Write A B C D E F G", "Save it") when Microsoft Word is active!
+    const activeApp = (this.appContext?.last_launched_app || this.appContext?.task_bound_app || "").toLowerCase();
+    if (!this.appContext?.expired && activeApp.includes("word")) {
+      if (/^(?:please\s+|now\s+)?(?:write|type|insert|put|add|save)\b/i.test(clean)) {
+        return true;
+      }
+    }
+    // Contextual Chrome/Browser follow-up ("Search for React documentation", "Open the first result")
+    if (!this.appContext?.expired && (activeApp.includes("chrome") || activeApp.includes("edge") || activeApp.includes("firefox"))) {
+      if (/^(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up|open\s+(?:the\s+)?(?:first|second|third)|summarize)\b/i.test(clean)) {
+        return true;
+      }
     }
     if (this.hasLiveTask() || this.hasPendingApproval()) {
       if (ACTIVE_TASK_FOLLOWUP_RE.test(clean)) return true;
@@ -1020,6 +1034,7 @@ export class DesktopConversationClient {
             evidence: { app: target, status: r.status, launched: r.ok !== false },
           };
         }
+        case "local.spotify.play":
         case "local.app.play_media": {
           const targetApp = String(step.args?.target_app || "Spotify");
           const entity = String(step.args?.entity || step.args?.query || "");
@@ -1029,54 +1044,112 @@ export class DesktopConversationClient {
               (entity ? `spotify:search:${encodeURIComponent(entity)}` : "spotify:"),
           );
           const adapter = String(step.args?.adapter || "spotify_uri");
-          const res = await desktopBridge.localOpenAppUri(uri);
-          if (res.ok === false) {
+          const searchOnly = Boolean(step.args?.search_only);
+          const res = await desktopBridge.localSpotifyPlay({
+            uri,
+            query: directTitle || entity,
+            autoTriggerPlay: !searchOnly,
+          });
+          if (!res.ok) {
             return {
               ok: false,
               summary: res.message || `Could not open ${targetApp}.`,
               error: res.message || `${targetApp} is not available`,
               evidence: {
                 target_app: targetApp,
-                uri,
+                uri: res.uri || uri,
                 adapter,
                 status: res.status,
-                opened_in_app: false,
+                opened_in_app: res.openedInApp,
                 playback_confirmed: false,
               },
             };
           }
-          // Honestly inspect Windows GSMTC after giving the app a brief beat to receive the protocol URI
-          await new Promise((r) => setTimeout(r, 450));
-          let playbackConfirmed = false;
-          let activeTitle = "";
-          try {
-            const media = await desktopBridge.getNativeMedia();
-            if (media && media.available) {
-              activeTitle = media.title || "";
-              const qLow = (directTitle || entity).toLowerCase();
-              const titleMatches = Boolean(
-                qLow &&
-                  (activeTitle.toLowerCase().includes(qLow.split(" ")[0] || "") ||
-                    (media.artist || "").toLowerCase().includes(qLow.split(" ")[0] || "")),
-              );
-              playbackConfirmed = Boolean(media.playing && (titleMatches || step.args?.direct_entity));
-            }
-          } catch {
-            // Keep honest playbackConfirmed = false
-          }
           return {
             ok: true,
-            summary: playbackConfirmed
-              ? `Playing ${directTitle || entity} on ${targetApp}.`
+            summary: res.playbackVerified
+              ? `Playing ${res.observedTitle || directTitle || entity} on ${targetApp}.`
               : `Opened ${directTitle || entity} in ${targetApp}.`,
             evidence: {
               target_app: targetApp,
-              uri,
+              uri: res.uri || uri,
               adapter,
+              status: res.status,
               direct_match_title: directTitle,
-              opened_in_app: true,
-              playback_confirmed: playbackConfirmed,
-              observed_media_title: activeTitle || null,
+              opened_in_app: res.openedInApp,
+              playback_confirmed: res.playbackVerified,
+              observed_media_title: res.observedTitle || null,
+              observed_artist: res.observedArtist || null,
+            },
+          };
+        }
+        case "local.word.create_doc":
+        case "local.word.write_text":
+        case "local.word.read_content":
+        case "local.word.save_doc": {
+          const action =
+            step.capability === "local.word.create_doc"
+              ? "create_doc"
+              : step.capability === "local.word.write_text"
+                ? "write_text"
+                : step.capability === "local.word.read_content"
+                  ? "read_content"
+                  : "save_doc";
+          const rawFileName =
+            typeof step.args?.file_name === "string"
+              ? step.args.file_name
+              : typeof step.args?.filename === "string"
+                ? step.args.filename
+                : undefined;
+          const res = await desktopBridge.localWordAction({
+            action,
+            text: typeof step.args?.text === "string" ? step.args.text : undefined,
+            fileName: rawFileName || undefined,
+            replace: Boolean(step.args?.replace),
+          });
+          return {
+            ok: Boolean(res.ok && res.verified),
+            summary: res.message || (res.ok ? `Microsoft Word ${action} verified.` : `Microsoft Word ${action} failed.`),
+            error: res.ok && res.verified ? undefined : res.blocker || res.message || `word_${action}_failed`,
+            evidence: {
+              adapter: "word_com",
+              action: res.action,
+              status: res.status,
+              verified: res.verified,
+              doc_name: res.documentName || null,
+              doc_path: res.filePath || null,
+              preview: res.contentPreview || null,
+              saved: action === "save_doc" && res.ok && res.verified,
+            },
+          };
+        }
+        case "local.desktop.focus_window": {
+          const target = String(step.args?.target || step.args?.target_app || "");
+          const res = await desktopBridge.localDesktopFocusWindow(target);
+          return {
+            ok: res.ok,
+            summary: res.message,
+            error: res.ok ? undefined : res.message,
+            evidence: {
+              adapter: "win32_window",
+              target,
+              window_title: res.targetWindow || null,
+              verified: res.verified,
+            },
+          };
+        }
+        case "local.desktop.type_text": {
+          const text = String(step.args?.text || "");
+          const target = typeof step.args?.target === "string" ? step.args.target : undefined;
+          const res = await desktopBridge.localDesktopTypeText(text, target);
+          return {
+            ok: res.ok,
+            summary: res.message,
+            error: res.ok ? undefined : res.message,
+            evidence: {
+              adapter: "win32_sendinput",
+              target_window: res.targetWindow || null,
+              verified: res.verified,
             },
           };
         }

@@ -401,7 +401,7 @@ export function FridayChatView({
   });
 
   const convSync = useConversationSync({
-    enabled: !isJsdomEnv && !voiceOpen,
+    enabled: !isJsdomEnv,
     onSpokenDialogue: (dlg) => {
       if (voice.autoSpeak && dlg.spoken_text) {
         if (dlg.preempt_progress) {
@@ -409,6 +409,31 @@ export function FridayChatView({
         }
         voice.speak(dlg.spoken_text, undefined, { responseId: dlg.response_id });
       }
+    },
+    onTurnRecorded: (turn) => {
+      // Mirror Notch/desktop-originated turns into the active Web thread with strict turn_id deduplication
+      if (turn.source === "aoi_web") return;
+      const msgId = `coord-turn-${turn.turn_id}`;
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== activeThreadId) return t;
+          if (t.messages.some((m) => m.id === msgId)) return t;
+          return {
+            ...t,
+            updatedAt: Math.max(t.updatedAt, turn.timestamp_ms || Date.now()),
+            messages: [
+              ...t.messages,
+              {
+                id: msgId,
+                role: turn.role,
+                content: turn.content,
+                createdAt: turn.timestamp_ms || Date.now(),
+                status: "done" as const,
+              },
+            ],
+          };
+        }),
+      );
     },
   });
   const convSyncRef = React.useRef(convSync);
@@ -2514,10 +2539,11 @@ export function FridayChatView({
         onArtifactCreated={handleConvertedArtifact}
       />
 
-      {/* Full-Screen GPT-Style Voice Session Overlay */}
+      {/* Full-Screen GPT-Style Voice Session Overlay (reuses single shared convSync SSE!) */}
       <VoiceSessionOverlay
         open={voiceOpen}
         voice={voice}
+        convSync={convSync}
         isStreaming={isStreaming}
         handsFree={handsFree}
         onToggleHandsFree={() => setHandsFree((p) => !p)}

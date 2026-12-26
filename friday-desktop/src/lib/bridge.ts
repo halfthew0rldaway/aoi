@@ -1123,6 +1123,98 @@ export const desktopBridge = {
     }),
   localListRegisteredProtocols: () =>
     invokeSafe<string[]>("local_list_registered_protocols", undefined, []),
+  localWordAction: (params: {
+    action: "ensure_open" | "create_doc" | "write_text" | "read_content" | "save_doc";
+    text?: string;
+    fileName?: string;
+    replace?: boolean;
+  }) =>
+    invokeSafe<{
+      ok: boolean;
+      action: string;
+      verified: boolean;
+      status: string;
+      message: string;
+      documentName?: string | null;
+      filePath?: string | null;
+      contentPreview?: string | null;
+      blocker?: string | null;
+      totalMs: number;
+    }>("local_word_action", {
+      action: params.action,
+      text: params.text ?? null,
+      fileName: params.fileName ?? null,
+      replace: params.replace ?? false,
+    }, {
+      ok: false,
+      action: params.action,
+      verified: false,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      documentName: null,
+      filePath: null,
+      contentPreview: null,
+      blocker: "runtime_unavailable",
+      totalMs: 0,
+    }),
+  localSpotifyPlay: (params: { query: string; uri?: string; autoTriggerPlay?: boolean }) =>
+    invokeSafe<{
+      ok: boolean;
+      openedInApp: boolean;
+      playbackVerified: boolean;
+      status: string;
+      message: string;
+      uri: string;
+      observedTitle?: string | null;
+      observedArtist?: string | null;
+      totalMs: number;
+    }>("local_spotify_play", {
+      query: params.query,
+      uri: params.uri ?? null,
+      autoTriggerPlay: params.autoTriggerPlay ?? true,
+    }, {
+      ok: false,
+      openedInApp: false,
+      playbackVerified: false,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      uri: params.uri || `spotify:search:${params.query}`,
+      observedTitle: null,
+      observedArtist: null,
+      totalMs: 0,
+    }),
+  localDesktopFocusWindow: (appQuery: string) =>
+    invokeSafe<{
+      ok: boolean;
+      verified: boolean;
+      status: string;
+      message: string;
+      targetWindow?: string | null;
+      totalMs: number;
+    }>("local_desktop_focus_window", { appQuery }, {
+      ok: false,
+      verified: false,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      targetWindow: null,
+      totalMs: 0,
+    }),
+  localDesktopTypeText: (text: string, targetApp?: string) =>
+    invokeSafe<{
+      ok: boolean;
+      verified: boolean;
+      status: string;
+      message: string;
+      targetWindow?: string | null;
+      totalMs: number;
+    }>("local_desktop_type_text", { text, targetApp: targetApp ?? null }, {
+      ok: false,
+      verified: false,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      targetWindow: null,
+      totalMs: 0,
+    }),
   localOpenFolder: (folder: string) =>
     invokeSafe<{
       ok: boolean;

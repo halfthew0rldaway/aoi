@@ -33,6 +33,11 @@ IntentCategory = Literal[
     "media_play",
     "media_control",
     "search",
+    "browser_open_result",
+    "browser_summarize",
+    "document_write",
+    "document_write_from_summary",
+    "document_save",
     "app_navigation",
     "volume_control",
     "playlist_select",
@@ -229,6 +234,20 @@ DEFAULT_APP_CAPABILITIES: dict[str, AppCapabilityProfile] = {
         supported_operations=("app_launch",),
         media_playback=False,
         execution_adapter="local_launch",
+    ),
+    "word": AppCapabilityProfile(
+        app_id="word",
+        display_name="Microsoft Word",
+        aliases=("word", "microsoft word", "ms word", "winword", "winword.exe"),
+        launch_mechanism="shell_execute",
+        supported_operations=(
+            "app_launch",
+            "document_write",
+            "document_write_from_summary",
+            "document_save",
+        ),
+        media_playback=False,
+        execution_adapter="win32_word_com",
     ),
 }
 
@@ -581,6 +600,83 @@ class EntityContext:
         }
 
 
+@dataclass
+class WorkflowContext:
+    """Persistent multi-turn workflow state across Word, Chrome/Browser, and chained tasks.
+
+    Completing an individual task never wipes this context so follow-ups like
+    'Open the first result', 'Summarize this page', 'Save the summary to a document',
+    or 'What was the Laravel documentation about?' work seamlessly across turns and
+    stay isolated from concurrent Spotify/media context.
+    """
+
+    active_document_app: str | None = None
+    active_document_name: str | None = None
+    active_document_path: str | None = None
+    active_document_saved: bool = False
+    pending_document_content: bool = False
+    pending_document_topic: str = ""
+    browser_search_query: str | None = None
+    browser_search_results: list[dict[str, str]] = field(default_factory=list)
+    browser_active_url: str | None = None
+    browser_active_title: str | None = None
+    last_page_summary: str | None = None
+    last_page_source_url: str | None = None
+    last_task_output: str | None = None
+    updated_at_ms: int = field(default_factory=_now_ms)
+
+    def record_browser_search(self, query: str, results: list[dict[str, str]]) -> None:
+        self.browser_search_query = query.strip()
+        self.browser_search_results = list(results[:8])
+        self.updated_at_ms = _now_ms()
+
+    def record_browser_page(self, url: str, title: str = "") -> None:
+        self.browser_active_url = url.strip()
+        if title.strip():
+            self.browser_active_title = title.strip()
+        self.updated_at_ms = _now_ms()
+
+    def record_page_summary(self, summary: str, url: str = "") -> None:
+        self.last_page_summary = summary.strip()
+        if url.strip():
+            self.last_page_source_url = url.strip()
+        self.last_task_output = summary.strip()
+        self.updated_at_ms = _now_ms()
+
+    def record_document(
+        self,
+        *,
+        app: str = "Microsoft Word",
+        name: str | None = None,
+        path: str | None = None,
+        saved: bool | None = None,
+    ) -> None:
+        self.active_document_app = app
+        if name:
+            self.active_document_name = name
+        if path:
+            self.active_document_path = path
+        if saved is not None:
+            self.active_document_saved = saved
+        self.updated_at_ms = _now_ms()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "active_document_app": self.active_document_app,
+            "active_document_name": self.active_document_name,
+            "active_document_path": self.active_document_path,
+            "active_document_saved": self.active_document_saved,
+            "pending_document_content": self.pending_document_content,
+            "pending_document_topic": self.pending_document_topic,
+            "browser_search_query": self.browser_search_query,
+            "browser_result_count": len(self.browser_search_results),
+            "browser_active_url": self.browser_active_url,
+            "browser_active_title": self.browser_active_title,
+            "has_page_summary": bool(self.last_page_summary),
+            "updated_at_ms": self.updated_at_ms,
+        }
+
+
 # ── Contextual Target Resolution & Follow-up Intent Parser ────────────────────
 
 @dataclass
@@ -618,6 +714,11 @@ class ContextualIntentResult:
     media_action: str = ""  # "next" | "previous" | "pause" | "resume" | "play_pause"
     volume_action: dict[str, Any] = field(default_factory=dict)
     explicit_app: str | None = None
+    ensure_launch_app: str | None = None
+    document_text: str = ""
+    document_file_name: str = ""
+    result_index: int = 0
+    needs_content_clarification: bool = False
     target: TargetResolution | None = None
     resolved_references: dict[str, str] = field(default_factory=dict)
     needs_clarification: bool = False
@@ -628,7 +729,35 @@ class ContextualIntentResult:
 
 
 _EXPLICIT_APP_CLAUSE_RE = re.compile(
-    r"\b(?:on|in|using|via|with|through|to)\s+(spotify|youtube\s+music|youtube|yt|google\s+chrome|chrome|edge|firefox|discord|vs\s*code|visual\s+studio\s+code|vlc|steam|notion)\b",
+    r"\b(?:on|in|using|via|with|through|to)\s+(spotify|youtube\s+music|youtube|yt|google\s+chrome|chrome|edge|firefox|discord|vs\s*code|visual\s+studio\s+code|vlc|steam|notion|microsoft\s+word|ms\s+word|word)\b",
+    re.IGNORECASE,
+)
+_COMPOUND_SPOTIFY_PLAY_RE = re.compile(
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:open|launch|start)\s+(spotify|youtube\s+music|youtube)\s+(?:and|,?\s*then)\s+(?:play|put\s+on|listen\s+to)\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_COMPOUND_WORD_WRITE_RE = re.compile(
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:open|launch|start)\s+(?:microsoft\s+|ms\s+)?word\s+(?:and|,?\s*then)\s+(?:write|type|insert|create)\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_SAVE_SUMMARY_DOC_RE = re.compile(
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:(?:save|put|write|copy)\s+(?:the|that|this)\s+summary\s+(?:to|in|into)\s+(?:a\s+)?(?:word\s+)?document|create\s+a\s+(?:word\s+)?document\s+with\s+(?:the|that|this)\s+summary)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_DOC_WRITE_RE = re.compile(
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:write|type|insert)\s+(.+?)(?:\s+(?:in|into|on)\s+(?:microsoft\s+|ms\s+)?(?:word|the\s+document|it))?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_DOC_SAVE_RE = re.compile(
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*save\s+(?:the\s+document|this\s+document|it|word|the\s+file)(?:\s+as\s+(.+?))?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_BROWSER_OPEN_RESULT_RE = re.compile(
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*open\s+(?:the\s+)?(first|1st|second|2nd|third|3rd|fourth|4th|top)\s+(?:search\s+)?(?:result|link|one)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_BROWSER_SUMMARIZE_RE = re.compile(
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:summarize\s+(?:this|that|the)\s+(?:page|article|site|tab|documentation|docs)|what\s+(?:was|is)\s+(?:this\s+page|the\s+.+?\s+documentation|that\s+page)\s+about)\s*[.!?]*$",
     re.IGNORECASE,
 )
 _SWITCH_TARGET_RE = re.compile(
@@ -822,12 +951,197 @@ class ContextualTargetResolver:
         *,
         app_context: ApplicationContext,
         entity_context: EntityContext,
+        workflow_context: WorkflowContext | None = None,
         active_task_app: str | None = None,
         now_ms: int | None = None,
     ) -> ContextualIntentResult:
         txt = (clean_text or "").strip()
         if not txt:
             return ContextualIntentResult(matched=False, intent="general_question", raw_text=txt)
+
+        # 0A. Compound "Open Spotify and play Alkaleri"
+        m_cplay = _COMPOUND_SPOTIFY_PLAY_RE.match(txt)
+        if m_cplay:
+            app_raw = m_cplay.group(1).strip()
+            media_raw = m_cplay.group(2).strip(" .,!?")
+            target = cls.resolve_target(
+                intent="media_play",
+                explicit_app=app_raw,
+                app_context=app_context,
+                active_task_app=active_task_app,
+                now_ms=now_ms,
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="media_play",
+                entity=media_raw,
+                artist=media_raw,
+                explicit_app=target.target_app or app_raw,
+                ensure_launch_app=target.target_app or app_raw,
+                target=target,
+                raw_text=txt,
+            )
+
+        # 0B. Compound "Open Microsoft Word and write A B C D E F G" or "Open Word and write the report"
+        m_cword = _COMPOUND_WORD_WRITE_RE.match(txt)
+        if m_cword:
+            body = m_cword.group(1).strip(" .,!?")
+            q_match = re.search(r"""["“']([^"”']{1,600})["”']""", body)
+            literal_text = q_match.group(1).strip() if q_match else body
+            vague_doc = literal_text.lower() in {
+                "the report", "a report", "report", "a document", "the document", "a note", "my notes", "a letter",
+            }
+            prof = APP_CAPABILITY_REGISTRY.get("word")
+            target = TargetResolution(
+                target_app="Microsoft Word",
+                app_id="word",
+                context_source="explicit_utterance",
+                confidence=0.98,
+                capability_profile=prof,
+                explicit_override=True,
+                reason="Explicit Microsoft Word workflow",
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="document_write",
+                entity=literal_text,
+                document_text="" if vague_doc else literal_text,
+                ensure_launch_app="Microsoft Word",
+                explicit_app="Microsoft Word",
+                needs_content_clarification=vague_doc,
+                clarification_prompt=f"Word is open. What should {literal_text} contain?" if vague_doc else "",
+                target=target,
+                raw_text=txt,
+            )
+
+        # 0C. "Save the summary to a document" / "Create a document with that summary"
+        if _SAVE_SUMMARY_DOC_RE.match(txt):
+            summary_txt = (workflow_context.last_page_summary if workflow_context else None) or (
+                workflow_context.last_task_output if workflow_context else None
+            ) or ""
+            prof = APP_CAPABILITY_REGISTRY.get("word")
+            target = TargetResolution(
+                target_app="Microsoft Word",
+                app_id="word",
+                context_source="conversation_context",
+                confidence=0.95,
+                capability_profile=prof,
+                reason="Save workflow summary to Microsoft Word",
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="document_write_from_summary",
+                entity=summary_txt[:80],
+                document_text=summary_txt,
+                ensure_launch_app="Microsoft Word",
+                target=target,
+                resolved_references={"summary_source": workflow_context.last_page_source_url or "previous_summary"} if workflow_context else {},
+                needs_clarification=not bool(summary_txt),
+                clarification_prompt="I don't have a page summary yet. Which page or text would you like me to put in Word?" if not summary_txt else "",
+                raw_text=txt,
+            )
+
+        # 0D. Browser follow-ups: "Open the first result" & "Summarize this page"
+        m_res = _BROWSER_OPEN_RESULT_RE.match(txt)
+        if m_res:
+            ord_tok = m_res.group(1).lower()
+            idx_map = {"first": 0, "1st": 0, "top": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "fourth": 3, "4th": 3}
+            res_idx = idx_map.get(ord_tok, 0)
+            prof = APP_CAPABILITY_REGISTRY.get("chrome")
+            target = TargetResolution(
+                target_app="Google Chrome",
+                app_id="chrome",
+                context_source="conversation_context",
+                confidence=0.94,
+                capability_profile=prof,
+                reason="Browser search workflow continuation",
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="browser_open_result",
+                result_index=res_idx,
+                target=target,
+                resolved_references={"search_query": (workflow_context.browser_search_query or "") if workflow_context else ""},
+                raw_text=txt,
+            )
+
+        if _BROWSER_SUMMARIZE_RE.match(txt):
+            prof = APP_CAPABILITY_REGISTRY.get("chrome")
+            target = TargetResolution(
+                target_app="Google Chrome",
+                app_id="chrome",
+                context_source="conversation_context",
+                confidence=0.93,
+                capability_profile=prof,
+                reason="Active browser page inspection",
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="browser_summarize",
+                entity=(workflow_context.browser_active_url or workflow_context.browser_search_query or "") if workflow_context else "",
+                target=target,
+                resolved_references={"active_url": (workflow_context.browser_active_url or "") if workflow_context else ""},
+                raw_text=txt,
+            )
+
+        # 0E. Document save ("Save the document" / "Save it as React Notes")
+        m_save = _DOC_SAVE_RE.match(txt)
+        if m_save and (
+            re.search(r"\b(?:document|word|file)\b", txt, re.I)
+            or (workflow_context and workflow_context.active_document_app)
+            or (app_context.last_launched_app and "word" in app_context.last_launched_app.lower())
+            or (app_context.foreground_app and "word" in app_context.foreground_app.lower())
+        ):
+            fname = (m_save.group(1) or "").strip(" \"'.,!?")
+            prof = APP_CAPABILITY_REGISTRY.get("word")
+            target = TargetResolution(
+                target_app="Microsoft Word",
+                app_id="word",
+                context_source="previous_app_launch" if app_context.last_launched_app else "conversation_context",
+                confidence=0.95,
+                capability_profile=prof,
+                reason="Active Microsoft Word document context",
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="document_save",
+                document_file_name=fname,
+                target=target,
+                raw_text=txt,
+            )
+
+        # 0F. Document write ("Write A B C D E F G" after "Open Microsoft Word", or 'Write "Selamat pagi" in Word')
+        m_write = _DOC_WRITE_RE.match(txt)
+        if m_write:
+            has_word_explicit = bool(re.search(r"\b(?:microsoft\s+word|ms\s+word|word|the\s+document)\b", txt, re.I))
+            word_ctx_active = bool(
+                (workflow_context and workflow_context.active_document_app)
+                or (app_context.last_launched_app and "word" in app_context.last_launched_app.lower())
+                or (app_context.foreground_app and "word" in app_context.foreground_app.lower())
+                or (active_task_app and "word" in active_task_app.lower())
+            )
+            if has_word_explicit or word_ctx_active:
+                q_match = re.search(r"""["“']([^"”']{1,600})["”']""", txt)
+                body = q_match.group(1).strip() if q_match else m_write.group(1).strip(" .,!?")
+                prof = APP_CAPABILITY_REGISTRY.get("word")
+                target = TargetResolution(
+                    target_app="Microsoft Word",
+                    app_id="word",
+                    context_source="explicit_utterance" if has_word_explicit else "previous_app_launch",
+                    confidence=0.96,
+                    capability_profile=prof,
+                    explicit_override=has_word_explicit,
+                    reason="Microsoft Word document writing",
+                )
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="document_write",
+                    entity=body[:80],
+                    document_text=body,
+                    explicit_app="Microsoft Word" if has_word_explicit else None,
+                    target=target,
+                    raw_text=txt,
+                )
 
         # 1. Explicit target-switch correction ("Wait, use YouTube instead", "Actually, play it on YouTube")
         m_sw = _SWITCH_TARGET_RE.match(txt)

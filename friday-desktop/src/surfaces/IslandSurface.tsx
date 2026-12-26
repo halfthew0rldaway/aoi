@@ -888,7 +888,8 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     let prevBusy = false;
     const unsub = ctrl.subscribe((snap) => {
       setVoiceSnap(snap);
-      const isBusy = snap.state !== "idle";
+      const isBusy =
+        snap.state !== "idle" || snap.voiceSessionActive || snap.activeTasks.length > 0;
       if (isBusy !== prevBusy) {
         prevBusy = isBusy;
         void desktopBridge.setOverlayTransientActivity(isBusy);
@@ -921,7 +922,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     };
   }, []);
 
-  const voiceBusy = voiceSnap.state !== "idle";
+  const voiceBusy =
+    voiceSnap.state !== "idle" ||
+    voiceSnap.voiceSessionActive ||
+    voiceSnap.activeTasks.length > 0;
 
   const handleVoiceMicClick = () => {
     const ctrl = voiceCtrlRef.current;
@@ -3701,9 +3705,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 onUpdateSettings({ ...settings, voiceGlobalMute: nextMuted });
               }}
               onOpenChat={() => {
-                voiceCtrlRef.current?.interrupt(false);
+                voiceCtrlRef.current?.stopSpeakingOnly("open_chat");
                 setIslandState((s) => transitionIslandState(s, { type: "OPEN_CHAT" }));
               }}
+              onEndSession={() => voiceCtrlRef.current?.endVoiceSession(false)}
               onEmergencyCancel={() => voiceCtrlRef.current?.emergencyCancel("ui_stop")}
               onStartListening={handleVoiceMicClick}
               onStopListening={() => voiceCtrlRef.current?.stopListening()}

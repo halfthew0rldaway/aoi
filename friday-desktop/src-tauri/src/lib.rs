@@ -4,6 +4,7 @@ mod aoi_client;
 mod app_identity;
 mod canonical_state;
 mod clipboard;
+mod desktop_automation;
 mod device_monitor;
 mod gpu_resource_manager;
 mod local_actions;
@@ -2250,6 +2251,155 @@ fn local_list_registered_protocols(state: State<'_, AppState>) -> Vec<String> {
 }
 
 #[tauri::command]
+async fn local_word_action(
+    action: String,
+    text: Option<String>,
+    file_name: Option<String>,
+    replace: Option<bool>,
+) -> desktop_automation::WordActionResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop_automation::execute_word_action(
+            &action,
+            text.as_deref(),
+            file_name.as_deref(),
+            replace.unwrap_or(false),
+        )
+    })
+    .await
+    .unwrap_or_else(|e| desktop_automation::WordActionResult {
+        ok: false,
+        action: "unknown".to_string(),
+        verified: false,
+        status: "failed".to_string(),
+        message: format!("Word automation worker failed: {e}"),
+        document_name: None,
+        file_path: None,
+        content_preview: None,
+        blocker: Some("worker_panic".to_string()),
+        total_ms: 0,
+    })
+}
+
+#[tauri::command]
+async fn local_spotify_play(
+    state: State<'_, AppState>,
+    query: String,
+    uri: Option<String>,
+    auto_trigger_play: Option<bool>,
+) -> Result<desktop_automation::SpotifyPlayResult, String> {
+    let t0 = std::time::Instant::now();
+    let target_uri = uri
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| format!("spotify:search:{}", query.trim()));
+    let valid_uri = match desktop_automation::validate_spotify_uri(&target_uri) {
+        Ok(v) => v,
+        Err(err) => {
+            return Ok(desktop_automation::SpotifyPlayResult {
+                ok: false,
+                opened_in_app: false,
+                playback_verified: false,
+                status: "failed".to_string(),
+                message: err,
+                uri: target_uri,
+                observed_title: None,
+                observed_artist: None,
+                total_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
+    };
+    let open_res = state.local_actions.open_app_uri(&valid_uri);
+    if !open_res.ok {
+        return Ok(desktop_automation::SpotifyPlayResult {
+            ok: false,
+            opened_in_app: false,
+            playback_verified: false,
+            status: open_res.status,
+            message: open_res.message,
+            uri: valid_uri,
+            observed_title: None,
+            observed_artist: None,
+            total_ms: t0.elapsed().as_millis() as u64,
+        });
+    }
+
+    let trigger = auto_trigger_play.unwrap_or(true);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        desktop_automation::trigger_spotify_uia_play(trigger)
+    })
+    .await;
+
+    // Honestly verify playback state via Windows GSMTC after giving Spotify a beat
+    tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+    let media = win_native::query_native_media_state(Some("Spotify"));
+    let q_first = query
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let title_low = media.title.to_ascii_lowercase();
+    let artist_low = media.artist.to_ascii_lowercase();
+    let matches_query = !q_first.is_empty()
+        && (title_low.contains(&q_first) || artist_low.contains(&q_first));
+    let playback_verified = media.available
+        && media.playing
+        && (matches_query || valid_uri.starts_with("spotify:track:") || valid_uri.starts_with("spotify:artist:"));
+
+    let clean_q = query.trim();
+    Ok(desktop_automation::SpotifyPlayResult {
+        ok: true,
+        opened_in_app: true,
+        playback_verified,
+        status: if playback_verified {
+            "playing_verified".to_string()
+        } else {
+            "opened_in_app".to_string()
+        },
+        message: if playback_verified {
+            format!("Playing {clean_q} on Spotify.")
+        } else {
+            format!("Opened {clean_q} in Spotify.")
+        },
+        uri: valid_uri,
+        observed_title: if media.title.is_empty() { None } else { Some(media.title) },
+        observed_artist: if media.artist.is_empty() { None } else { Some(media.artist) },
+        total_ms: t0.elapsed().as_millis() as u64,
+    })
+}
+
+#[tauri::command]
+async fn local_desktop_focus_window(app_query: String) -> desktop_automation::DesktopAutoResult {
+    tauri::async_runtime::spawn_blocking(move || desktop_automation::focus_application_window(&app_query))
+        .await
+        .unwrap_or_else(|e| desktop_automation::DesktopAutoResult {
+            ok: false,
+            verified: false,
+            status: "failed".to_string(),
+            message: format!("Focus worker failed: {e}"),
+            target_window: None,
+            total_ms: 0,
+        })
+}
+
+#[tauri::command]
+async fn local_desktop_type_text(
+    text: String,
+    target_app: Option<String>,
+) -> desktop_automation::DesktopAutoResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop_automation::send_unicode_text(&text, target_app.as_deref())
+    })
+    .await
+    .unwrap_or_else(|e| desktop_automation::DesktopAutoResult {
+        ok: false,
+        verified: false,
+        status: "failed".to_string(),
+        message: format!("Input worker failed: {e}"),
+        target_window: None,
+        total_ms: 0,
+    })
+}
+
+#[tauri::command]
 fn local_open_folder(state: State<'_, AppState>, folder: String) -> ActionExecutionResult {
     state.local_actions.open_folder(&folder)
 }
@@ -3863,6 +4013,10 @@ pub fn run() {
             local_open_url,
             local_open_app_uri,
             local_list_registered_protocols,
+            local_word_action,
+            local_spotify_play,
+            local_desktop_focus_window,
+            local_desktop_type_text,
             local_open_folder,
             local_list_apps,
             local_refresh_apps,

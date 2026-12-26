@@ -18,10 +18,20 @@ export interface CoordinatorDialogueEvent {
   preempt_progress?: boolean;
 }
 
+export interface SyncedConversationTurn {
+  turn_id: string;
+  role: "user" | "assistant";
+  content: string;
+  source?: string;
+  conversation_id: string;
+  timestamp_ms: number;
+}
+
 export interface SyncEventGuardState {
   lastSeq: number;
   lastRevision: number;
   seenResponseIds: Set<string>;
+  seenTurnIds?: Set<string>;
 }
 
 /**
@@ -69,6 +79,7 @@ export interface UseConversationSyncOptions {
   enabled: boolean;
   conversationId?: string;
   onSpokenDialogue?: (dialogue: CoordinatorDialogueEvent) => void;
+  onTurnRecorded?: (turn: SyncedConversationTurn) => void;
 }
 
 export interface ConversationSyncHandle {
@@ -101,7 +112,7 @@ const TERMINAL_STATUSES = new Set(["verified", "failed", "cancelled", "supersede
 export function useConversationSync(
   options: UseConversationSyncOptions,
 ): ConversationSyncHandle {
-  const { enabled, conversationId, onSpokenDialogue } = options;
+  const { enabled, conversationId, onSpokenDialogue, onTurnRecorded } = options;
   const webClientId = React.useMemo(
     () => `aoi-web-${Math.random().toString(36).slice(2, 8)}`,
     [],
@@ -113,9 +124,12 @@ export function useConversationSync(
     lastSeq: 0,
     lastRevision: 0,
     seenResponseIds: new Set<string>(),
+    seenTurnIds: new Set<string>(),
   });
   const onSpokenRef = React.useRef(onSpokenDialogue);
   onSpokenRef.current = onSpokenDialogue;
+  const onTurnRef = React.useRef(onTurnRecorded);
+  onTurnRef.current = onTurnRecorded;
 
   React.useEffect(() => {
     if (!enabled || typeof window === "undefined") return;
@@ -189,16 +203,22 @@ export function useConversationSync(
           if (!acceptCoordinatorEvent(guardRef.current, parsed.seq ?? 0, parsed.revision)) return;
           if (parsed.payload?.task) {
             const nextTask = parsed.payload.task;
-            setSnapshot((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    revision: parsed.revision ?? prev.revision,
-                    active_task_id: nextTask.task_id,
-                    active_task: nextTask,
-                  }
-                : prev,
-            );
+            setSnapshot((prev) => {
+              if (!prev) return prev;
+              const mergedRecent = [
+                ...(prev.recent_tasks || []).filter((t) => t.task_id !== nextTask.task_id),
+                nextTask,
+              ].slice(-8);
+              const mergedActive = mergedRecent.filter((t) => !TERMINAL_STATUSES.has(t.status));
+              return {
+                ...prev,
+                revision: parsed.revision ?? prev.revision,
+                active_task_id: nextTask.task_id,
+                active_task: nextTask,
+                active_tasks: mergedActive,
+                recent_tasks: mergedRecent,
+              };
+            });
           } else {
             void refreshSnapshot(parsed.conversation_id || conversationId);
           }
@@ -247,6 +267,46 @@ export function useConversationSync(
           handleTaskEvent(ev);
         });
       }
+
+      source.addEventListener("conversation.turn_recorded", (ev: MessageEvent) => {
+        if (disposed) return;
+        try {
+          const parsed = JSON.parse(String(ev.data)) as {
+            seq?: number;
+            revision?: number;
+            conversation_id?: string;
+            source?: string;
+            payload?: {
+              turn_id?: string;
+              role?: "user" | "assistant";
+              content?: string;
+              text?: string;
+              source?: string;
+              timestamp_ms?: number;
+            };
+          };
+          if (!acceptCoordinatorEvent(guardRef.current, parsed.seq ?? 0, parsed.revision)) return;
+          const p = parsed.payload;
+          const turnId = String(p?.turn_id || "").trim();
+          const content = String(p?.content || p?.text || "").trim();
+          if (!turnId || !content) return;
+          const seenTurns = guardRef.current.seenTurnIds ?? (guardRef.current.seenTurnIds = new Set<string>());
+          if (seenTurns.has(turnId)) return;
+          seenTurns.add(turnId);
+          if (seenTurns.size > 160) {
+            const oldest = seenTurns.values().next().value;
+            if (oldest) seenTurns.delete(oldest);
+          }
+          onTurnRef.current?.({
+            turn_id: turnId,
+            role: p?.role === "assistant" ? "assistant" : "user",
+            content,
+            source: p?.source || parsed.source || "coordinator",
+            conversation_id: parsed.conversation_id || conversationId || "default",
+            timestamp_ms: Number(p?.timestamp_ms || Date.now()),
+          });
+        } catch {}
+      });
 
       source.addEventListener("dialogue.response_ready", (ev: MessageEvent) => {
         if (disposed) return;
