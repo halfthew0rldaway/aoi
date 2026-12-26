@@ -1086,11 +1086,12 @@ export class DesktopConversationClient {
         case "local.launch_app": {
           const target = String(step.args?.target || "");
           const r = await desktopBridge.localLaunchApp(target);
+          const alreadyOpen = ["already_running", "focused", "reused"].includes(String(r.status || "").toLowerCase());
           return {
             ok: r.ok !== false,
-            summary: r.ok !== false ? `${target} is open.` : r.message || `Failed to open ${target}`,
+            summary: r.ok !== false ? (alreadyOpen ? `${target} is already open.` : `${target} is open.`) : r.message || `Failed to open ${target}`,
             error: r.ok === false ? r.message : undefined,
-            evidence: { app: target, status: r.status, launched: r.ok !== false },
+            evidence: { app: target, status: r.status, launched: r.ok !== false, already_open: alreadyOpen },
           };
         }
         case "local.spotify.play":

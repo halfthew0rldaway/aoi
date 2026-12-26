@@ -108,48 +108,73 @@ class PlaywrightSession:
     and subresource requests to loopback/private/link-local hosts are aborted before connecting.
     """
 
-    def __init__(self, *, headless: bool = True, timeout_ms: int = 15000) -> None:
+    def __init__(self, *, headless: bool = True, timeout_ms: int = 15000, idle_ttl_s: float = 60.0) -> None:
         self._headless = headless
         self._timeout_ms = timeout_ms
+        self._idle_ttl_s = max(5.0, idle_ttl_s)
         self._pw_cm: Any = None
+        self._pw: Any = None
         self._browser: Any = None
         self._owns_browser = True
         self._adapter = "playwright_chrome"
+        self._last_used_at: float = 0.0
 
-    async def __aenter__(self) -> "PlaywrightSession":
+    def is_expired(self) -> bool:
+        return self._last_used_at > 0.0 and (time.monotonic() - self._last_used_at) > self._idle_ttl_s
+
+    def is_healthy(self) -> bool:
+        if self._browser is None:
+            return False
+        try:
+            return bool(self._browser.is_connected()) and not self.is_expired()
+        except Exception:
+            return False
+
+    async def _connect_browser(self) -> None:
         from playwright.async_api import async_playwright
 
         status = probe_playwright_status()
         if not status["playwright_installed"]:
             raise RuntimeError("Playwright package is not installed in this environment.")
-        self._pw_cm = async_playwright()
-        p = await self._pw_cm.__aenter__()
+        if self._pw is None:
+            self._pw_cm = async_playwright()
+            self._pw = await self._pw_cm.__aenter__()
         cdp_url = (os.getenv("PLAYWRIGHT_CDP_URL") or "").strip()
         if cdp_url:
-            self._browser = await p.chromium.connect_over_cdp(cdp_url, timeout=self._timeout_ms)
+            self._browser = await self._pw.chromium.connect_over_cdp(cdp_url, timeout=self._timeout_ms)
             self._owns_browser = False
             self._adapter = "playwright_cdp"
         elif status["system_chrome_found"]:
-            self._browser = await p.chromium.launch(channel="chrome", headless=self._headless)
+            self._browser = await self._pw.chromium.launch(channel="chrome", headless=self._headless)
             self._owns_browser = True
             self._adapter = "playwright_chrome"
         else:
-            self._browser = await p.chromium.launch(headless=self._headless)
+            self._browser = await self._pw.chromium.launch(headless=self._headless)
             self._owns_browser = True
             self._adapter = "playwright_chromium"
+        self._last_used_at = time.monotonic()
+
+    async def __aenter__(self) -> "PlaywrightSession":
+        await self._connect_browser()
         return self
 
-    async def __aexit__(self, *_exc: object) -> None:
+    async def _close_browser_only(self) -> None:
         if self._browser is not None and self._owns_browser:
             try:
                 await self._browser.close()
             except Exception:
                 pass
+        self._browser = None
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self._close_browser_only()
         if self._pw_cm is not None:
             try:
                 await self._pw_cm.__aexit__(None, None, None)
             except Exception:
                 pass
+        self._pw_cm = None
+        self._pw = None
 
     async def navigate_and_extract(self, url: str, *, max_chars: int = 3000) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -162,6 +187,13 @@ class PlaywrightSession:
                 "error": reason_or_url,
                 "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
             }
+        # One-shot recovery if browser disconnected or expired between calls
+        recovered = False
+        if not self.is_healthy():
+            await self._close_browser_only()
+            await self._connect_browser()
+            recovered = True
+
         ctx = await self._browser.new_context()
         page = await ctx.new_page()
         blocked_redirect: list[str] = []
@@ -180,7 +212,23 @@ class PlaywrightSession:
                 await route.continue_()
 
             await page.route("**/*", _ssrf_route_guard)
-            await page.goto(reason_or_url, wait_until="domcontentloaded", timeout=self._timeout_ms)
+            try:
+                await page.goto(reason_or_url, wait_until="domcontentloaded", timeout=self._timeout_ms)
+            except Exception as nav_exc:
+                err_name = type(nav_exc).__name__
+                is_timeout = "timeout" in err_name.lower() or "timeout" in str(nav_exc).lower()
+                return {
+                    "ok": False,
+                    "adapter": self._adapter,
+                    "status": "page_timeout" if is_timeout else "navigation_failed",
+                    "error": (
+                        "That page took too long to load. Try again or check your connection."
+                        if is_timeout
+                        else f"{err_name}: {str(nav_exc)[:180]}"
+                    ),
+                    "recovered_session": recovered,
+                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                }
             final_url = page.url
             final_ok, final_why = _is_safe_http_url(final_url)
             if blocked_redirect or not final_ok:
@@ -189,6 +237,7 @@ class PlaywrightSession:
                     "adapter": self._adapter,
                     "status": "blocked_ssrf_redirect",
                     "error": blocked_redirect[0] if blocked_redirect else final_why,
+                    "recovered_session": recovered,
                     "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                 }
             title = await page.title()
@@ -198,6 +247,7 @@ class PlaywrightSession:
             links = await page.evaluate(
                 "() => Array.from(document.querySelectorAll('a[href]')).slice(0, 12).map(a => ({text: (a.innerText||'').trim().slice(0,80), href: a.href}))"
             )
+            self._last_used_at = time.monotonic()
             return {
                 "ok": True,
                 "adapter": self._adapter,
@@ -206,6 +256,7 @@ class PlaywrightSession:
                 "title": title,
                 "content_preview": str(body_text or "")[:max_chars],
                 "links": links,
+                "recovered_session": recovered,
                 "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
             }
         finally:

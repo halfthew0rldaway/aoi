@@ -246,6 +246,25 @@ def _friendly_app_label(exe: str) -> str:
     return mapping.get(exe.lower(), exe.capitalize() if exe else "window")
 
 
+def _friendly_monitor_phrase(mon: str) -> str:
+    low = (mon or "").strip().lower()
+    mapping = {
+        "primary": "your primary display",
+        "main": "your primary display",
+        "second": "your second monitor",
+        "secondary": "your second monitor",
+        "other": "your other monitor",
+        "third": "your third monitor",
+        "left": "your left monitor",
+        "right": "your right monitor",
+        "above": "your upper monitor",
+        "below": "your lower monitor",
+        "portrait": "your portrait monitor",
+        "landscape": "your landscape monitor",
+    }
+    return mapping.get(low, mon or "your display")
+
+
 def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCommandIntent | None:
     """Fast deterministic parser for multi-monitor & native Win32 window commands.
 
@@ -262,7 +281,7 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
         return WindowCommandIntent(
             action="list_monitors",
             human_label="Inspect connected displays",
-            progress_text="Checking connected displays and DPI layout…",
+            progress_text=f"Checking your connected displays…",
         )
 
     # 2. What's running/open on a specific display ("what is open on display 2", "show the right monitor")
@@ -276,7 +295,7 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             action="list_windows",
             target_monitor=mon,
             human_label=f"Inspect {mon}",
-            progress_text=f"Checking windows on {mon}…",
+            progress_text=f"Checking what's open on {_friendly_monitor_phrase(mon)}…",
         )
 
     # 3. Snap left/right/top/bottom half ("put Word on the left half of my main display", "snap Chrome left")
@@ -295,7 +314,7 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             target_monitor=mon,
             snap=f"{snap_side}_half",
             human_label=f"Snap {friendly} {snap_side} on {mon}",
-            progress_text=f"Snapping {friendly} to {snap_side} half of {mon}…",
+            progress_text=f"Snapping {friendly} to the {snap_side} half of {_friendly_monitor_phrase(mon)}…",
         )
 
     # 4. Move window to monitor ("move Spotify to my second monitor", "move this window to the right monitor")
@@ -309,7 +328,7 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             target_app=app,
             target_monitor=mon,
             human_label=f"Move {friendly} to {mon}",
-            progress_text=f"Moving {friendly} to {mon} and verifying bounds…",
+            progress_text=f"Moving {friendly} to {_friendly_monitor_phrase(mon)}…",
         )
 
     # 5. Maximize / minimize / restore
@@ -338,7 +357,7 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             action="restore_previous",
             target_app=app,
             human_label=f"Restore {friendly} position",
-            progress_text=f"Restoring {friendly} to its previous monitor and bounds…",
+            progress_text=f"Restoring {friendly} to its previous position…",
         )
     if re.match(r"^(?:please\s+)?restore\b", low) and "tab" not in low and "backup" not in low:
         app = _extract_app_name(low, active_app)

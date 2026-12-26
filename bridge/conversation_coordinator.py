@@ -4957,7 +4957,7 @@ class ConversationCoordinator:
                     args={"target": "Spotify"},
                     risk_class="reversible_local",
                     status="verified",
-                    summary="Spotify already open (reused).",
+                    summary="Spotify is already open.",
                     verification_evidence={"app": "Spotify", "reused": True},
                     completed_at_ms=_now_ms(),
                 )
@@ -5737,7 +5737,11 @@ class ConversationCoordinator:
                 doc_path = str(dev.get("doc_path") or "")
                 if task.status == "verified":
                     if doc_step and doc_step.capability == "local.word.save_doc":
-                        disp = f"Saved {doc_name}." if not doc_path else f"Saved {doc_name} to Documents."
+                        disp = (
+                            "Document saved and verified."
+                            if doc_name in {"the document", "Friday Document.docx", ""}
+                            else f"{doc_name} is saved and verified."
+                        )
                     elif doc_step and doc_step.capability == "local.word.write_text":
                         disp = f"Done. I've written that into {doc_name} in Microsoft Word."
                     else:

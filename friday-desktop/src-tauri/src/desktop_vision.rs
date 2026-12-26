@@ -894,4 +894,47 @@ mod tests {
         let after = svc.capture_frame(Some("monitor"), Some("primary"), None, true);
         assert!(!after.ok && after.blocked_reason.as_deref() == Some("not_authorized"));
     }
+
+    #[test]
+    #[ignore]
+    fn live_sustained_capture_soak() {
+        let svc = DesktopVisionService::new();
+        svc.configure(true, "observe", "monitor", "primary", Some(960));
+        let targets = [
+            ("monitor", "primary"),
+            ("monitor", "second"),
+            ("all", "all"),
+            ("window", "chrome"),
+            ("window", "spotify"),
+        ];
+        let mut total_ms = 0u64;
+        let mut max_frame_ms = 0u64;
+        let mut delta_skips = 0u32;
+        let mut ok_frames = 0u32;
+        for cycle in 0..4u32 {
+            for (kind, target) in targets {
+                let force = cycle == 0;
+                let f = svc.capture_frame(Some(kind), Some(target), Some(960), force);
+                assert!(f.ok, "Soak frame failed on cycle {cycle} {kind}:{target}: {:?}", f.error);
+                let frame_ms = f.capture_ms + f.encode_ms;
+                total_ms += frame_ms;
+                if frame_ms > max_frame_ms { max_frame_ms = frame_ms; }
+                if !f.changed { delta_skips += 1; }
+                ok_frames += 1;
+            }
+        }
+        // Stop + restart cycle
+        let stopped = svc.stop();
+        assert!(!stopped.authorized && stopped.mode == "idle");
+        let restarted = svc.configure(true, "observe", "monitor", "primary", Some(960));
+        assert!(restarted.authorized);
+        let after_restart = svc.capture_frame(Some("monitor"), Some("primary"), Some(960), true);
+        assert!(after_restart.ok && after_restart.data_base64.is_some());
+        let _ = svc.stop();
+        println!(
+            "SOAK_DONE frames={ok_frames} avg_ms={:.1} max_ms={max_frame_ms} delta_skips={delta_skips} restart_ok={}",
+            (total_ms as f64) / (ok_frames.max(1) as f64),
+            after_restart.ok
+        );
+    }
 }
