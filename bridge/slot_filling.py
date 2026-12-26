@@ -413,9 +413,143 @@ class SlotFillingEngine:
                     slots["track"] = head
 
 
+import asyncio
+
 _MUSIC_CACHE_TTL_S = 120.0
 _MUSIC_CACHE_MAX = 64
 _MUSIC_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_MUSIC_CACHE_STATS = {"hits": 0, "misses": 0, "evictions": 0}
+_MUSIC_HTTP_CLIENTS: dict[int, httpx.AsyncClient] = {}
+
+MUSIC_PLAYBACK_STATES: tuple[str, ...] = (
+    "searching",
+    "candidates_ready",
+    "awaiting_selection",
+    "resolving_spotify_item",
+    "playback_dispatched",
+    "playing",
+    "playback_verified",
+    "failed",
+)
+
+_STOPWORDS = frozenset({"the", "a", "an", "my", "on", "in", "to", "for", "of", "by", "and", "song", "track", "music", "play", "spotify"})
+
+
+def clear_music_cache() -> None:
+    """Clear bounded music metadata cache and reset stats (used in tests/invalidation)."""
+    _MUSIC_CACHE.clear()
+    _MUSIC_CACHE_STATS["hits"] = 0
+    _MUSIC_CACHE_STATS["misses"] = 0
+    _MUSIC_CACHE_STATS["evictions"] = 0
+
+
+def get_music_cache_stats() -> dict[str, int]:
+    return {
+        "entries": len(_MUSIC_CACHE),
+        "max_entries": _MUSIC_CACHE_MAX,
+        "ttl_s": int(_MUSIC_CACHE_TTL_S),
+        **_MUSIC_CACHE_STATS,
+    }
+
+
+def _normalize_music_cache_key(
+    term: str,
+    artist: str,
+    duration_min_sec: int | None,
+    duration_max_sec: int | None,
+    limit: int,
+) -> str:
+    norm_term = " ".join(term.lower().split())
+    norm_artist = " ".join(artist.lower().split())
+    return f"{norm_term}|a={norm_artist}|d={duration_min_sec}:{duration_max_sec}|l={limit}"
+
+
+async def init_music_http_client(timeout_s: float = 5.0) -> httpx.AsyncClient:
+    """Return a shared lifecycle-managed AsyncClient bound to the current running event loop."""
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    client = _MUSIC_HTTP_CLIENTS.get(loop_id)
+    if client is None or getattr(client, "is_closed", True):
+        # Avoid passing httpx.Limits to minimal test doubles monkeypatched onto httpx.AsyncClient.
+        if httpx.AsyncClient.__module__.startswith("httpx"):
+            client = httpx.AsyncClient(
+                timeout=timeout_s,
+                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4, keepalive_expiry=60.0),
+            )
+        else:
+            client = httpx.AsyncClient(timeout=timeout_s)
+        if hasattr(client, "is_closed") and hasattr(client, "aclose"):
+            _MUSIC_HTTP_CLIENTS[loop_id] = client
+    return client
+
+
+async def close_music_http_client() -> None:
+    """Cleanly close shared HTTP client(s) owned by the current loop (called from FastAPI lifespan)."""
+    try:
+        loop_id = id(asyncio.get_running_loop())
+        client = _MUSIC_HTTP_CLIENTS.pop(loop_id, None)
+        if client is not None and not getattr(client, "is_closed", False) and hasattr(client, "aclose"):
+            await client.aclose()
+    except RuntimeError:
+        for lid in list(_MUSIC_HTTP_CLIENTS):
+            c = _MUSIC_HTTP_CLIENTS.pop(lid, None)
+            if c is not None and not getattr(c, "is_closed", False) and hasattr(c, "aclose"):
+                try:
+                    await c.aclose()
+                except Exception:
+                    pass
+
+
+def classify_music_playback_state(
+    *,
+    candidates: list[dict[str, Any]] | None = None,
+    explicit_selection: bool = False,
+    spotify_uri: str | None = None,
+    dispatched: bool = False,
+    playing: bool = False,
+    playback_verified: bool = False,
+    failed: bool = False,
+) -> str:
+    """
+    Map verified evidence onto the canonical 8-state music playback lifecycle.
+    Catalog results (iTunes/Deezer) can NEVER yield `playback_verified` or `playing`.
+    """
+    if failed:
+        return "failed"
+    if playback_verified and playing:
+        return "playback_verified"
+    if playing:
+        return "playing"
+    if dispatched:
+        return "playback_dispatched"
+    if spotify_uri and spotify_uri.lower().startswith("spotify:") and explicit_selection:
+        return "resolving_spotify_item"
+    cands = candidates or []
+    if cands:
+        if len(cands) > 1 and not explicit_selection:
+            return "awaiting_selection"
+        return "candidates_ready"
+    return "searching"
+
+
+def spotify_media_matches_query(query: str, title: str, artist: str) -> bool:
+    """Return True only when meaningful non-stopword query tokens match GSMTC title/artist.
+
+    Requires all meaningful tokens for short queries (<= 4 tokens) so artist-only matches
+    like 'Taylor Swift Red' vs 'Cruel Summer' by 'Taylor Swift' are rejected.
+    """
+    raw_tokens = [
+        tok for tok in re.findall(r"[a-z0-9]+", (query or "").lower())
+        if len(tok) >= 2 and tok not in _STOPWORDS
+    ]
+    if not raw_tokens:
+        return False
+    unique_tokens = list(dict.fromkeys(raw_tokens))
+    hay = f"{title or ''} {artist or ''}".lower()
+    hay_tokens = set(re.findall(r"[a-z0-9]+", hay))
+    matched = sum(1 for tok in unique_tokens if tok in hay_tokens or tok in hay)
+    required = len(unique_tokens) if len(unique_tokens) <= 4 else max(3, int((len(unique_tokens) * 3 + 3) // 4))
+    return matched >= required
 
 
 async def search_music_candidates(
@@ -430,41 +564,55 @@ async def search_music_candidates(
     """
     Search genuine track metadata via the free public iTunes Search API (no API key).
     Never invents track titles; gracefully returns ok=False when offline/unreachable.
-    Uses a small 120s in-memory TTL cache to avoid repeated TLS/DNS round trips.
+    Uses a lifecycle-managed HTTP client and a bounded 120s in-memory TTL cache.
     """
     term = " ".join(part.strip() for part in (artist, track_hint) if part and part.strip()).strip()
     if not term:
-        return {"ok": False, "error": "missing_music_query", "candidates": []}
+        return {"ok": False, "error": "missing_music_query", "candidates": [], "playback_state": "failed"}
 
-    cache_key = f"{term.lower()}|{duration_min_sec}|{duration_max_sec}|{limit}"
+    eff_limit = max(1, min(10, int(limit)))
+    cache_key = _normalize_music_cache_key(term, artist, duration_min_sec, duration_max_sec, eff_limit)
     now_mono = time.monotonic()
     cached = _MUSIC_CACHE.get(cache_key)
     if cached is not None and (now_mono - cached[0]) <= _MUSIC_CACHE_TTL_S:
+        _MUSIC_CACHE_STATS["hits"] += 1
         out = dict(cached[1])
         out["cache_hit"] = True
         return out
+    _MUSIC_CACHE_STATS["misses"] += 1
 
     url = "https://itunes.apple.com/search"
     has_duration_filter = duration_min_sec is not None or duration_max_sec is not None
+    fetch_limit = 200 if has_duration_filter else max(12, min(50, eff_limit * 3))
     params: dict[str, str] = {
         "term": term,
         "entity": "song",
-        "limit": "200" if has_duration_filter else "50",
+        "limit": str(fetch_limit),
     }
     if artist.strip() and not track_hint.strip():
         params["attribute"] = "artistTerm"
     try:
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
-            resp = await client.get(url, params=params)
+        client = await init_music_http_client(timeout_s=timeout_s)
+        resp = await client.get(url, params=params, timeout=timeout_s)
         if resp.status_code != 200:
-            return {"ok": False, "error": f"music_catalog_http_{resp.status_code}", "candidates": []}
+            return {
+                "ok": False,
+                "error": f"music_catalog_http_{resp.status_code}",
+                "candidates": [],
+                "playback_state": "failed",
+            }
         data = resp.json()
         raw_results = data.get("results") if isinstance(data, dict) else []
     except Exception as exc:
         _LOG.debug("music_catalog_search_failed term=%s err=%s", term, exc)
-        return {"ok": False, "error": f"music_catalog_unavailable: {type(exc).__name__}", "candidates": []}
+        return {
+            "ok": False,
+            "error": f"music_catalog_unavailable: {type(exc).__name__}",
+            "candidates": [],
+            "playback_state": "failed",
+        }
 
-    artist_low = artist.strip().lower()
+    artist_low = " ".join(artist.lower().split())
     seen_titles: set[str] = set()
     matches: list[dict[str, Any]] = []
     for item in raw_results or []:
@@ -494,9 +642,10 @@ async def search_music_candidates(
                 "duration_sec": dur_sec,
                 "duration_label": _format_duration(dur_sec),
                 "source": "itunes_catalog",
+                "is_spotify_id": False,
             }
         )
-        if len(matches) >= max(1, min(10, limit)):
+        if len(matches) >= eff_limit:
             break
 
     result_payload = {
@@ -505,9 +654,14 @@ async def search_music_candidates(
         "count": len(matches),
         "candidates": matches,
         "source": "itunes_catalog",
+        "playback_state": classify_music_playback_state(candidates=matches, failed=(len(matches) == 0))
+        if matches
+        else "failed",
+        "cache_hit": False,
     }
     if len(_MUSIC_CACHE) >= _MUSIC_CACHE_MAX:
         oldest_key = min(_MUSIC_CACHE, key=lambda k: _MUSIC_CACHE[k][0])
         _MUSIC_CACHE.pop(oldest_key, None)
+        _MUSIC_CACHE_STATS["evictions"] += 1
     _MUSIC_CACHE[cache_key] = (time.monotonic(), dict(result_payload))
     return result_payload

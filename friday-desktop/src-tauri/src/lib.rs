@@ -2310,6 +2310,26 @@ async fn local_spotify_play(
             });
         }
     };
+    // Idempotency guard: avoid restarting or pausing if the requested track is already playing.
+    let pre_media = win_native::query_native_media_state(Some("Spotify"));
+    if pre_media.available
+        && pre_media.playing
+        && desktop_automation::matches_spotify_media(query.trim(), &pre_media.title, &pre_media.artist)
+    {
+        let clean_q = query.trim();
+        return Ok(desktop_automation::SpotifyPlayResult {
+            ok: true,
+            opened_in_app: true,
+            playback_verified: true,
+            status: "already_playing_verified".to_string(),
+            message: format!("{} is already playing on Spotify.", if pre_media.title.is_empty() { clean_q } else { pre_media.title.as_str() }),
+            uri: valid_uri,
+            observed_title: if pre_media.title.is_empty() { None } else { Some(pre_media.title) },
+            observed_artist: if pre_media.artist.is_empty() { None } else { Some(pre_media.artist) },
+            total_ms: t0.elapsed().as_millis() as u64,
+        });
+    }
+
     let open_res = state.local_actions.open_app_uri(&valid_uri);
     if !open_res.ok {
         return Ok(desktop_automation::SpotifyPlayResult {
@@ -2331,21 +2351,22 @@ async fn local_spotify_play(
     })
     .await;
 
-    // Honestly verify playback state via Windows GSMTC after giving Spotify a beat
-    tokio::time::sleep(std::time::Duration::from_millis(550)).await;
-    let media = win_native::query_native_media_state(Some("Spotify"));
-    let q_first = query
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let title_low = media.title.to_ascii_lowercase();
-    let artist_low = media.artist.to_ascii_lowercase();
-    let matches_query = !q_first.is_empty()
-        && (title_low.contains(&q_first) || artist_low.contains(&q_first));
-    let playback_verified = media.available
-        && media.playing
-        && (matches_query || valid_uri.starts_with("spotify:track:") || valid_uri.starts_with("spotify:artist:"));
+    // Bounded GSMTC verification polling (up to 3 checks over ~1.35s) to handle delayed Spotify acks.
+    let mut media = pre_media;
+    let mut playback_verified = false;
+    for _ in 0..3 {
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+        media = win_native::query_native_media_state(Some("Spotify"));
+        let matches_track = desktop_automation::matches_spotify_media(
+            query.trim(),
+            &media.title,
+            &media.artist,
+        );
+        if media.available && media.playing && matches_track {
+            playback_verified = true;
+            break;
+        }
+    }
 
     let clean_q = query.trim();
     Ok(desktop_automation::SpotifyPlayResult {
@@ -2354,13 +2375,17 @@ async fn local_spotify_play(
         playback_verified,
         status: if playback_verified {
             "playing_verified".to_string()
+        } else if media.available && media.playing {
+            "playing_unmatched".to_string()
         } else {
-            "opened_in_app".to_string()
+            "playback_dispatched".to_string()
         },
         message: if playback_verified {
             format!("Playing {clean_q} on Spotify.")
+        } else if media.available && media.playing {
+            format!("Opened {clean_q} in Spotify, but playback is still on {}.", media.title)
         } else {
-            format!("Opened {clean_q} in Spotify.")
+            format!("Opened {clean_q} in Spotify — playback not yet confirmed.")
         },
         uri: valid_uri,
         observed_title: if media.title.is_empty() { None } else { Some(media.title) },

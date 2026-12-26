@@ -592,6 +592,36 @@ pub fn send_unicode_text(text: &str, target_app: Option<&str>) -> DesktopAutoRes
     }
 }
 
+/// Return true only when meaningful non-stopword query tokens match GSMTC title or artist.
+/// Prevents false-positive verification from generic leading tokens ("the", "a") or blind URI skips.
+pub fn matches_spotify_media(query: &str, title: &str, artist: &str) -> bool {
+    const STOPWORDS: &[&str] = &[
+        "the", "a", "an", "my", "on", "in", "to", "for", "of", "by", "and",
+        "song", "track", "music", "play", "spotify",
+    ];
+    let mut query_tokens: Vec<String> = Vec::new();
+    for tok in query
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 2 && !STOPWORDS.contains(t))
+    {
+        if !query_tokens.iter().any(|existing| existing == tok) {
+            query_tokens.push(tok.to_string());
+        }
+    }
+    if query_tokens.is_empty() {
+        return false;
+    }
+    let hay = format!("{} {}", title, artist).to_ascii_lowercase();
+    let matched = query_tokens.iter().filter(|tok| hay.contains(tok.as_str())).count();
+    let required = if query_tokens.len() <= 4 {
+        query_tokens.len()
+    } else {
+        ((query_tokens.len() * 3 + 3) / 4).max(3)
+    };
+    matched >= required
+}
+
 /// Activate Spotify window and optionally invoke a visible Play button via Windows UI Automation.
 /// Zero hardcoded screen coordinates; works across monitors and DPI scaling.
 pub fn trigger_spotify_uia_play(auto_trigger_play: bool) -> (bool, String) {
@@ -663,5 +693,14 @@ mod tests {
         let p = resolve_safe_word_save_path(Some("React Summary"));
         assert!(p.file_name().unwrap().to_string_lossy().ends_with(".docx"));
         assert!(Path::new(&p).to_string_lossy().contains("React Summary.docx"));
+    }
+
+    #[test]
+    fn matches_spotify_media_rejects_stopwords_and_wrong_tracks() {
+        assert!(matches_spotify_media("Taylor Swift Red", "Red (Taylor's Version)", "Taylor Swift"));
+        assert!(matches_spotify_media("The Black Dog", "The Black Dog", "Taylor Swift"));
+        assert!(!matches_spotify_media("The Black Dog", "The Alchemy", "Taylor Swift"));
+        assert!(!matches_spotify_media("Taylor Swift Red", "Cruel Summer", "Taylor Swift"));
+        assert!(!matches_spotify_media("play the song", "Red", "Taylor Swift"));
     }
 }

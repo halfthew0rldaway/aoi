@@ -187,6 +187,12 @@ def create_app(
                 t.cancel()
             ctx.intel_engine.toggle_auto_scheduler(False)
             ctx.vector_engine.close()
+            try:
+                from slot_filling import close_music_http_client
+
+                await close_music_http_client()
+            except Exception:
+                pass
 
     app = FastAPI(title="AOI Bridge", version="0.1.0", lifespan=_lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=500)

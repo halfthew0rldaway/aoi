@@ -41,6 +41,7 @@ from app_context import (
 )
 from capability_registry import CAPABILITY_REGISTRY
 from desktop_execution import parse_window_or_monitor_command
+from hybrid_computer_use import HybridExecutionController, InputOwnershipManager
 from device_routing import (
     DeviceRecord,
     ExecutionTargetDecision,
@@ -60,7 +61,9 @@ from response_style import ResponseStylePolicy
 from slot_filling import (
     ConversationSlotState,
     SlotFillingEngine,
+    classify_music_playback_state,
     search_music_candidates,
+    spotify_media_matches_query,
 )
 from voice_engine import PLAYBACK_COORDINATOR, cancel_active_tts
 from voice_policy import ResponseLengthPolicyEngine, is_casual_checkin
@@ -1481,6 +1484,38 @@ class ExecutionObserver:
             evidence = {k: v for k, v in observation.items() if k not in {"ok", "summary", "error"}}
         if not evidence and not observation.get("summary"):
             return False, "No verification evidence returned", {}
+        if step.capability == "local.spotify.play":
+            is_search_only = bool(step.args.get("search_only"))
+            obs_playing = bool(evidence.get("playing") or observation.get("playing") or evidence.get("playback_verified"))
+            obs_title = str(evidence.get("observed_title") or evidence.get("observedTitle") or "").strip()
+            obs_artist = str(evidence.get("observed_artist") or evidence.get("observedArtist") or "").strip()
+            req_query = str(step.args.get("entity") or step.args.get("query") or "").strip()
+            raw_verified = bool(evidence.get("playback_verified") or evidence.get("playbackVerified"))
+            matched = (
+                spotify_media_matches_query(req_query, obs_title, obs_artist)
+                if (req_query and (obs_title or obs_artist))
+                else raw_verified
+            )
+            if not is_search_only:
+                if raw_verified and obs_playing and matched:
+                    evidence["playback_state"] = "playback_verified"
+                    evidence["playback_verified"] = True
+                elif obs_playing and not matched and req_query:
+                    evidence["playback_state"] = "playing"
+                    evidence["playback_verified"] = False
+                    summary = f"Spotify is playing {obs_title or 'another track'} — could not confirm it matched {req_query}."
+                    return False, summary, evidence
+                elif evidence.get("opened_in_app") or evidence.get("openedInApp"):
+                    evidence["playback_state"] = "playback_dispatched"
+                    evidence["playback_verified"] = False
+                    summary = str(observation.get("summary") or f"Opened {req_query or 'request'} in Spotify — playback not yet confirmed.")
+                    return False, summary, evidence
+                else:
+                    evidence["playback_state"] = "failed"
+                    evidence["playback_verified"] = False
+                    return False, str(observation.get("summary") or "Spotify did not confirm playback."), evidence
+            else:
+                evidence["playback_state"] = "candidates_ready"
         summary = str(observation.get("summary") or f"{step.title} verified.").strip()
         return True, summary, evidence
 
@@ -1851,6 +1886,8 @@ class ConversationCoordinator:
         alias_path = os.environ.get("FRIDAY_VOICE_ALIASES_PATH")
         self.alias_store = UserAliasStore(alias_path if alias_path else None)
         self.phonetic_resolver = ContextualPhoneticResolver(self.alias_store)
+        self.input_ownership = InputOwnershipManager()
+        self.hybrid_cu = HybridExecutionController(ownership=self.input_ownership)
         self.metrics = CoordinatorMetrics()
         self._stream_health: dict[str, dict[str, Any]] = {
             name: {"stream": name, "status": "healthy", "last_event_ms": None, "error_count": 0, "last_error": None}
@@ -2087,15 +2124,19 @@ class ConversationCoordinator:
                     expired.append((task.task_id, step.step_id))
                     task_touched = True
                 if task_touched:
-                    # Unblock any downstream steps depending on the timed-out step as blocked
-                    for step in task.steps:
-                        if step.status == "planned" and any(
-                            (task.get_step(dep) is not None and task.get_step(dep).status in {"failed", "blocked", "cancelled"})  # type: ignore[union-attr]
-                            for dep in step.depends_on
-                        ):
-                            step.status = "blocked"
-                            step.error = "prerequisite_timed_out"
-                            step.completed_at_ms = now
+                    # Fixed-point propagation so multi-hop downstream steps (A -> B -> C) never stall
+                    progressed = True
+                    while progressed:
+                        progressed = False
+                        for step in task.steps:
+                            if step.status == "planned" and any(
+                                (task.get_step(dep) is not None and task.get_step(dep).status in {"failed", "blocked", "cancelled"})  # type: ignore[union-attr]
+                                for dep in step.depends_on
+                            ):
+                                step.status = "blocked"
+                                step.error = "prerequisite_timed_out"
+                                step.completed_at_ms = now
+                                progressed = True
                     statuses = [s.status for s in task.steps]
                     if all(s in TERMINAL_STEP_STATUSES for s in statuses):
                         verified_cnt = sum(1 for s in statuses if s == "verified")
@@ -2107,6 +2148,11 @@ class ConversationCoordinator:
                         task.updated_at_ms = now
                         changed_tasks.append(task)
         for task in changed_tasks:
+            self.input_ownership.interrupt(
+                device_id=task.target_device_id or "local",
+                task_id=task.task_id,
+                reason="timed_out_waiting_for_device",
+            )
             self._persist_task_checkpoint(task)
             self._update_stream(
                 st,
@@ -3989,6 +4035,9 @@ class ConversationCoordinator:
         if interpreted.turn_kind == "resume_previous":
             restored = st.active_task() or self._load_latest_checkpoint(conversation_id) or self._load_latest_checkpoint(None)
             if restored is not None:
+                is_terminal = restored.status in TERMINAL_TASK_STATUSES or all(
+                    s.status in TERMINAL_STEP_STATUSES for s in restored.steps
+                )
                 with self._state_lock:
                     st.tasks[restored.task_id] = restored
                     if restored.task_id not in st.task_order:
@@ -3997,20 +4046,27 @@ class ConversationCoordinator:
                     st.active_topic = restored.goal[:80]
                 disp, spoken, _ = ExecutionObserver.synthesize_findings(
                     restored,
-                    interim=restored.status not in TERMINAL_TASK_STATUSES,
+                    interim=not is_terminal,
                 )
-                msg = f"Picking up where we left off on \"{restored.goal}\". {disp}"
+                # Never silently resurrect terminal failed/cancelled steps into execution;
+                # return findings read-only and require an explicit new request to re-run.
+                if is_terminal:
+                    msg = f"Last checkpoint for \"{restored.goal}\" ended as '{restored.status}' — not re-running automatically. {disp}"
+                    spoken_msg = f"That last task already ended. {spoken}"
+                else:
+                    msg = f"Picking up where we left off on \"{restored.goal}\". {disp}"
+                    spoken_msg = f"Picking up where we left off. {spoken}"
                 dlg = self._emit_dialogue(
                     st,
                     category="conversational_answer",
                     display_text=msg,
-                    spoken_override=f"Picking up where we left off. {spoken}",
+                    spoken_override=spoken_msg,
                     turn_id=turn_id,
                     task_id=restored.task_id,
                     priority="interactive",
                 )
                 self._record_ack_latency(t_start)
-                return self._build_utterance_response(st, interpreted, dlg, turn_id)
+                return {**self._build_utterance_response(st, interpreted, dlg, turn_id), "auto_resumed_execution": not is_terminal}
             dlg = self._emit_dialogue(
                 st,
                 category="conversational_answer",
@@ -5312,6 +5368,11 @@ class ConversationCoordinator:
             task.status = "cancelled"
             task.completed_at_ms = _now_ms()
             task.updated_at_ms = task.completed_at_ms
+        self.input_ownership.interrupt(
+            device_id=task.target_device_id or "local",
+            task_id=task.task_id,
+            reason=reason,
+        )
         self._persist_task_checkpoint(task)
         self._update_stream(
             st,
@@ -6220,26 +6281,47 @@ class ConversationCoordinator:
 
         if cap == "local.music.verify":
             pref = str(step.args.get("playback_preference") or "song")
+            explicit_sel = bool(step.args.get("explicit_selection"))
             s_search = task.get_step("s-music-search")
             ev = (s_search.verification_evidence if s_search else None) or {}
             cands = ev.get("candidates") if isinstance(ev.get("candidates"), list) else []
             if cands:
                 c0 = cands[0]
+                pb_state = classify_music_playback_state(
+                    candidates=cands,
+                    explicit_selection=explicit_sel,
+                    playback_verified=False,
+                )
+                if pb_state == "awaiting_selection":
+                    options = ", ".join(
+                        f"{c.get('track_name', '?')}" for c in cands[:3]
+                    )
+                    summary = f"Found {len(cands)} matches ({options}). Which one should I play in Spotify?"
+                else:
+                    summary = f"Ready to play {c0.get('track_name', 'that track')} in Spotify."
                 return {
                     "ok": True,
-                    "summary": f"Ready to play {c0.get('track_name', 'that track')} in Spotify.",
+                    "summary": summary,
                     "evidence": {
                         "playback_verified": False,
-                        "reason": "candidates_ready_for_selection",
+                        "playback_state": pb_state,
+                        "reason": "awaiting_selection" if pb_state == "awaiting_selection" else "candidates_ready_for_selection",
                         "top_candidate": c0,
+                        "candidates": cands[:5],
                         "candidate_count": len(cands),
                         "preference": pref,
+                        "spotify_uri_resolved": False,
                     },
                 }
             return {
                 "ok": True,
                 "summary": f"No exact {pref} match was returned to auto-play in Spotify.",
-                "evidence": {"playback_verified": False, "reason": "no_candidates", "preference": pref},
+                "evidence": {
+                    "playback_verified": False,
+                    "playback_state": "failed",
+                    "reason": "no_candidates",
+                    "preference": pref,
+                },
             }
 
         if cap == "bridge.media.resolve_uri":
@@ -6280,6 +6362,8 @@ class ConversationCoordinator:
                         "direct_entity": bool(uri_info.get("direct_entity")),
                         "direct_match_title": direct_title or query,
                         "query": query,
+                        "playback_state": "resolving_spotify_item",
+                        "playback_verified": False,
                     },
                 }
             # Explicit YouTube / browser target
