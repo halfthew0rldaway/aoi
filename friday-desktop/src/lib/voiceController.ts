@@ -649,7 +649,7 @@ export class FridayVoiceController {
     const hasLive = activeList.length > 0 || running || awaiting;
     this.emit({
       state: nextState,
-      voiceSessionActive: hasLive ? true : this.snapshot.voiceSessionActive,
+      voiceSessionActive: hasLive ? true : false,
       conversationId: this.conversationClient.getConversationId(),
       activeTask: task,
       activeTasks: activeList,
@@ -667,6 +667,9 @@ export class FridayVoiceController {
         steps: this.mapCoordinatorSteps(task),
       },
     });
+    if (!hasLive && !this.ttsPlaying && !this.activeReqId) {
+      this.scheduleReturnToIdle(verified ? 1200 : 2200, this.generation);
+    }
   }
 
   private handleCoordinatorDialogue(
@@ -845,9 +848,7 @@ export class FridayVoiceController {
 
   private scheduleReturnToIdle(delayMs: number, gen: number): void {
     this.clearIdleReturnTimer();
-    const effectiveDelay = this.snapshot.voiceSessionActive
-      ? Math.max(delayMs, 15000)
-      : delayMs;
+    const effectiveDelay = delayMs;
     this.idleReturnTimer = globalThis.setTimeout(() => {
       this.idleReturnTimer = null;
       if (gen !== this.generation) return;

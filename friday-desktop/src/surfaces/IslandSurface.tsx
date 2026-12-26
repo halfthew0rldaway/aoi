@@ -924,7 +924,6 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
 
   const voiceBusy =
     voiceSnap.state !== "idle" ||
-    voiceSnap.voiceSessionActive ||
     voiceSnap.activeTasks.length > 0;
 
   const handleVoiceMicClick = () => {
@@ -2846,11 +2845,38 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                       ? "Listening…"
                       : voiceSnap.state === "speech_detected"
                         ? "Hearing you…"
-                        : voiceSnap.state === "transcribing"
-                          ? "Transcribing…"
-                          : voiceSnap.state === "speaking"
-                            ? "Friday speaking"
-                            : "Processing…")}
+                        : voiceSnap.state === "wake_detected"
+                          ? "Hey Friday"
+                          : voiceSnap.state === "initializing_mic"
+                            ? "Starting mic…"
+                            : voiceSnap.state === "connecting_provider"
+                              ? "Connecting voice…"
+                              : voiceSnap.state === "provider_disconnected"
+                                ? "Voice offline"
+                                : voiceSnap.state === "transcribing"
+                            ? "Transcribing…"
+                            : voiceSnap.state === "understanding"
+                              ? "Understanding…"
+                              : voiceSnap.state === "thinking"
+                                ? "Planning…"
+                                : voiceSnap.state === "executing"
+                                  ? voiceSnap.activeTask?.target_app
+                                    ? `Working on ${voiceSnap.activeTask.target_app}…`
+                                    : "Running task…"
+                                  : voiceSnap.state === "speaking"
+                                    ? "Friday speaking"
+                                    : voiceSnap.state === "awaiting_confirmation" ||
+                                        voiceSnap.state === "clarifying"
+                                      ? "Need your reply"
+                                      : voiceSnap.state === "completed"
+                                        ? "Done"
+                                        : voiceSnap.state === "cancelled"
+                                          ? "Cancelled"
+                                          : voiceSnap.state === "error"
+                                            ? "Couldn't finish"
+                                            : voiceSnap.activeTask?.target_app
+                                              ? `${voiceSnap.activeTask.target_app} active`
+                                              : "Ready")}
                 </span>
               </div>
             ) : hudVolume ? (
