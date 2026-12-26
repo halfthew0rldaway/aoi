@@ -26,6 +26,13 @@ class ConversationUtteranceRequest(BaseModel):
     foreground_app: str | None = Field(default=None, max_length=120)
     running_apps: list[str] = Field(default_factory=list)
     registered_protocols: list[str] = Field(default_factory=list)
+    origin_device_id: str | None = Field(default=None, max_length=96)
+    device_name: str = Field(default="", max_length=64)
+    operating_system: str | None = Field(default=None, max_length=32)
+    architecture: str = Field(default="", max_length=32)
+    hostname: str = Field(default="", max_length=64)
+    client_type: str = Field(default="", max_length=48)
+    target_device_id: str | None = Field(default=None, max_length=96)
 
 
 class AppContextSyncRequest(BaseModel):
@@ -36,6 +43,8 @@ class AppContextSyncRequest(BaseModel):
     running_apps: list[str] = Field(default_factory=list)
     registered_protocols: list[str] = Field(default_factory=list)
     source: str = Field(default="desktop_notch", max_length=64)
+    origin_device_id: str | None = Field(default=None, max_length=96)
+    operating_system: str | None = Field(default=None, max_length=32)
 
 
 class PronunciationAliasRequest(BaseModel):
@@ -65,6 +74,7 @@ class ConversationObservationRequest(BaseModel):
     error: str | None = Field(default=None, max_length=500)
     evidence: dict[str, Any] = Field(default_factory=dict)
     source: str = Field(default="desktop_notch", max_length=64)
+    device_id: str | None = Field(default=None, max_length=96)
 
 
 class ConversationApprovalRequest(BaseModel):
@@ -194,6 +204,13 @@ def build_router(ctx: AppContext) -> APIRouter:
             foreground_app=body.foreground_app,
             running_apps=body.running_apps,
             registered_protocols=body.registered_protocols,
+            origin_device_id=body.origin_device_id,
+            device_name=body.device_name,
+            operating_system=body.operating_system,
+            architecture=body.architecture,
+            hostname=body.hostname,
+            client_type=body.client_type,
+            target_device_id=body.target_device_id,
         )
 
     @router.post("/{conversation_id}/context/app")
@@ -210,6 +227,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             running_apps=body.running_apps,
             registered_protocols=body.registered_protocols,
             source=body.source,
+            device_id=body.device_id,
         )
 
     @router.get("/aliases")
@@ -263,6 +281,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 "evidence": body.evidence,
             },
             source=body.source,
+            device_id=body.device_id,
         )
         if not res.get("ok"):
             raise HTTPException(status_code=404, detail=res.get("error") or "observation_rejected")

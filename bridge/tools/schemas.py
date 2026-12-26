@@ -67,8 +67,11 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "control_fedora",
             "description": (
-                "Run an allowlisted command on Bleu's Fedora laptop: Glass remote desktop (status/start/stop/restart & exact :8443 link), "
-                "launch full work workspace, trigger kulon-sync, media playerctl, volume wpctl, top processes, battery, or screen lock."
+                "Run an allowlisted command strictly on Bleu's Fedora Linux laptop (Glass remote desktop :8443, "
+                "Fedora workspace, kulon-sync, Linux playerctl/wpctl/loginctl, top processes, battery). "
+                "ONLY call when Bleu explicitly asks to target the Fedora laptop or when the request originates "
+                "from Fedora Linux. NEVER use for Windows Desktop or Friday Notch requests — use desktop_action "
+                "or control_desktop_pc instead."
             ),
             "parameters": {
                 "type": "object",

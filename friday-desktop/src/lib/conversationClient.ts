@@ -127,6 +127,21 @@ export interface CoordinatorTaskPlan {
   steps: CoordinatorPlanStep[];
   findings_summary: string;
   recommended_next_step: string;
+  owner_client_id?: string;
+  origin_device_id?: string;
+  origin_device_name?: string;
+  target_device_id?: string;
+  target_device_name?: string;
+  target_os?: string;
+  execution_scope?: "local_desktop" | "remote_device" | "bridge" | string;
+  requested_capability?: string;
+  selected_adapter?: string;
+  routing_reason?: string;
+  inherited_from_context?: boolean;
+  explicit_device_override?: boolean;
+  dispatch_status?: string;
+  execution_device_confirmed?: string;
+  device_routing?: Record<string, unknown>;
   created_at_ms?: number;
   updated_at_ms: number;
   completed_at_ms?: number | null;
@@ -246,6 +261,31 @@ export class DesktopConversationClient {
   private lastRevision = 0;
   private lastSeq = 0;
   private lastPartialSentAt = 0;
+  private deviceIdentity: {
+    deviceId: string;
+    deviceName: string;
+    operatingSystem: string;
+    architecture: string;
+    hostname: string;
+    clientType: string;
+  } | null = null;
+
+  private async ensureDeviceIdentity() {
+    if (this.deviceIdentity) return this.deviceIdentity;
+    try {
+      this.deviceIdentity = await desktopBridge.getDeviceIdentity();
+    } catch {
+      this.deviceIdentity = {
+        deviceId: "windows-desktop",
+        deviceName: "Windows Desktop",
+        operatingSystem: "windows",
+        architecture: "x86_64",
+        hostname: "windows-desktop",
+        clientType: "friday_notch",
+      };
+    }
+    return this.deviceIdentity;
+  }
 
   constructor(clientId: string, conversationId: string, callbacks: ConversationClientCallbacks) {
     this.clientId = clientId;
@@ -468,6 +508,7 @@ export class DesktopConversationClient {
       return this.runOfflineFallback(rawTranscript);
     }
     try {
+      const dev = await this.ensureDeviceIdentity();
       const res = await desktopBridge.aoiPost<CoordinatorUtteranceResult>(
         "/api/conversation/utterance",
         {
@@ -476,6 +517,12 @@ export class DesktopConversationClient {
           client_id: this.clientId,
           surface: "desktop_notch",
           client_capabilities: ["desktop_local"],
+          origin_device_id: dev.deviceId,
+          device_name: dev.deviceName,
+          operating_system: dev.operatingSystem,
+          architecture: dev.architecture,
+          hostname: dev.hostname,
+          client_type: dev.clientType,
           recent_options: opts?.recentOptions ?? [],
           asr_confidence: opts?.asrConfidence ?? 0.92,
           asr_alternatives: opts?.asrAlternatives ?? [],
@@ -806,6 +853,17 @@ export class DesktopConversationClient {
         const key = `${taskId}:${step.step_id}`;
         try {
           if (this.cancelledTasks.has(taskId)) continue;
+          const dev = await this.ensureDeviceIdentity();
+          const pinnedTarget = String(
+            step.args?.target_device_id || this.tasksById.get(taskId)?.target_device_id || "",
+          ).trim();
+          if (
+            pinnedTarget &&
+            pinnedTarget.toLowerCase() !== dev.deviceId.toLowerCase() &&
+            pinnedTarget.toLowerCase() === "fedora"
+          ) {
+            continue;
+          }
           const obs = await this.executeNativeStep(step);
           if (this.cancelledTasks.has(taskId)) continue;
           const postRes = await desktopBridge.aoiPost<{
@@ -820,6 +878,7 @@ export class DesktopConversationClient {
               error: obs.error ?? null,
               evidence: obs.evidence,
               source: "desktop_notch",
+              device_id: dev.deviceId,
             },
           );
           if (postRes?.task) {

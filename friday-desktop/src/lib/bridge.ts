@@ -1318,6 +1318,22 @@ export const desktopBridge = {
     desktopBridge.listen<NetworkHealthSnapshot>("network-health-changed", cb),
   listenSystemHealthEvent: (cb: (ev: SystemHealthEvent) => void) =>
     desktopBridge.listen<SystemHealthEvent>("system-health-event", cb),
+  getDeviceIdentity: () =>
+    invokeSafe<{
+      deviceId: string;
+      deviceName: string;
+      operatingSystem: "windows" | "linux" | "macos" | string;
+      architecture: string;
+      hostname: string;
+      clientType: string;
+    }>("get_device_identity", undefined, {
+      deviceId: "windows-desktop",
+      deviceName: "Windows Desktop",
+      operatingSystem: "windows",
+      architecture: "x86_64",
+      hostname: "windows-desktop",
+      clientType: "friday_notch",
+    }),
   aoiGet: <T = Record<string, unknown>>(path: string) => invokeSafe<T>("aoi_get", { path }),
   aoiPost: <T = Record<string, unknown>>(path: string, payload: Record<string, unknown>) =>
     invokeSafe<T>("aoi_post", { path, payload }),

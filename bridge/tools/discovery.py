@@ -65,6 +65,7 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "check_all_devices_health": "devices",
     "control_fedora": "devices",
     "control_desktop_pc": "devices",
+    "desktop_action": "devices",
     "set_tactical_protocol": "operations",
     "run_friday_doctor": "operations",
     "run_sentinel_scan": "operations",
@@ -148,6 +149,7 @@ def discover_tools(
     already_loaded: set[str] | None = None,
     external_schemas: list[dict[str, Any]] | None = None,
     max_results: int = 6,
+    origin_os: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Match authorized AOI and OpenClaw tools by domain + token score without bypassing permission gates."""
     loaded = set(already_loaded or ())
@@ -162,6 +164,9 @@ def discover_tools(
         fn = schema.get("function") or {}
         name = str(fn.get("name") or "")
         if not name or name == "discover_capabilities":
+            continue
+        # Never surface control_fedora into a Windows turn unless the user explicitly asked for Fedora
+        if name == "control_fedora" and (origin_os or "").lower() == "windows" and "fedora" not in q_tokens:
             continue
         meta = schema.get("_aoi_meta") if isinstance(schema.get("_aoi_meta"), dict) else {}
         provider = str(meta.get("provider") or "aoi_native")

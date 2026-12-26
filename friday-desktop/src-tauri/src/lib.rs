@@ -2400,6 +2400,37 @@ async fn local_desktop_type_text(
 }
 
 #[tauri::command]
+fn get_device_identity() -> serde_json::Value {
+    let hostname = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "windows-desktop".to_string());
+    let os_name = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        std::env::consts::OS
+    };
+    let display_name = if os_name == "windows" {
+        "Windows Desktop"
+    } else if os_name == "linux" {
+        "Linux Workstation"
+    } else {
+        "Desktop"
+    };
+    serde_json::json!({
+        "deviceId": hostname,
+        "deviceName": display_name,
+        "operatingSystem": os_name,
+        "architecture": std::env::consts::ARCH,
+        "hostname": hostname,
+        "clientType": "friday_notch",
+    })
+}
+
+#[tauri::command]
 fn local_open_folder(state: State<'_, AppState>, folder: String) -> ActionExecutionResult {
     state.local_actions.open_folder(&folder)
 }
@@ -4017,6 +4048,7 @@ pub fn run() {
             local_spotify_play,
             local_desktop_focus_window,
             local_desktop_type_text,
+            get_device_identity,
             local_open_folder,
             local_list_apps,
             local_refresh_apps,

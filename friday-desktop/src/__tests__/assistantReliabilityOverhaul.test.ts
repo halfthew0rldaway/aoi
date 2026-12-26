@@ -268,5 +268,75 @@ describe("FRIDAY Assistant Reliability & Experience Overhaul", () => {
     expect(wordView.hasFocusedTask).toBe(true);
     expect(wordView.verificationBadge).toEqual({ label: "Verified", tone: "ok" });
     expect(wordView.voiceAccentLabel).toBe("Deepgram Pandora · en-GB (British)");
+    expect(wordView.executionDeviceLabel).toBe("Windows Desktop");
+    expect(wordView.executionScopeLabel).toBe("Local");
+  });
+
+  it("5. surfaces remote execution device label honestly and rejects fedora observations on Windows client", async () => {
+    const remoteSnap: VoiceSnapshot = {
+      ...createInitialVoiceSnapshot(),
+      state: "executing",
+      voiceSessionActive: true,
+      activeTask: {
+        task_id: "tsk-fed-1",
+        conversation_id: "desktop-voice",
+        goal: "Check battery on Fedora laptop",
+        required_outcome: "Battery reported",
+        target_app: "Fedora Laptop",
+        target_device_id: "fedora",
+        target_device_name: "Fedora Laptop",
+        target_os: "linux",
+        execution_scope: "remote_device",
+        explicit_device_override: true,
+        routing_reason: "Explicit user instruction targeting Fedora Laptop",
+        domain: "remote_device",
+        plan_version: 1,
+        status: "running",
+        no_modify_constraint: false,
+        steps: [
+          {
+            step_id: "s-fed",
+            title: "Run on Fedora Laptop",
+            capability: "remote.fedora.execute",
+            executor_target: "desktop_local",
+            args: { target_device_id: "fedora" },
+            depends_on: [],
+            risk_class: "reversible_local",
+            requires_approval: false,
+            status: "awaiting_client",
+            summary: "",
+          },
+        ],
+        findings_summary: "",
+        recommended_next_step: "",
+        updated_at_ms: Date.now(),
+      },
+    };
+    const remView = deriveMultiStreamView(remoteSnap, "executing_action");
+    expect(remView.executionDeviceLabel).toBe("Fedora Laptop");
+    expect(remView.executionScopeLabel).toBe("Remote execution");
+    expect(remView.routingReasonLabel).toContain("Explicit");
+
+    // Windows DesktopConversationClient MUST NOT execute a step pinned to fedora
+    const client = new DesktopConversationClient("desk-win", "conv-1", {
+      onTaskUpdated: () => {},
+      onDialogue: () => {},
+    });
+    const launchSpy = vi.spyOn(desktopBridge, "localLaunchApp");
+    await client.executeClientStepsInParallel("tsk-fed-1", [
+      {
+        step_id: "s-fed-guard",
+        title: "Open app on Fedora",
+        capability: "local.launch_app",
+        executor_target: "desktop_local",
+        args: { target: "Firefox", target_device_id: "fedora" },
+        depends_on: [],
+        risk_class: "reversible_local",
+        requires_approval: false,
+        status: "awaiting_client",
+        summary: "",
+      },
+    ]);
+    expect(launchSpy).not.toHaveBeenCalled();
   });
 });

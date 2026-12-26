@@ -186,6 +186,9 @@ export interface DerivedStreamView {
   executionStatus: string;
   executionActive: boolean;
   executionTarget: string;
+  executionDeviceLabel: string;
+  executionScopeLabel: string;
+  routingReasonLabel: string;
   executionHeadline: string;
   executionDetail: string;
   dialogueStatus: string;
@@ -401,6 +404,22 @@ export function deriveMultiStreamView(
                   ? { label: "Cancelled", tone: "muted" }
                   : { label: "Ready", tone: "muted" };
 
+  const executionDeviceLabel =
+    activeTask?.target_device_name ||
+    (typeof stExec?.meta?.target_device_name === "string" ? stExec.meta.target_device_name : "") ||
+    (activeTask?.target_os === "linux" ? "Fedora Laptop" : "Windows Desktop");
+  const isRemoteExec =
+    activeTask?.execution_scope === "remote_device" ||
+    stExec?.meta?.execution_scope === "remote_device";
+  const executionScopeLabel = isRemoteExec ? "Remote execution" : "Local";
+  const routingReasonLabel =
+    activeTask?.routing_reason ||
+    (activeTask?.explicit_device_override
+      ? "Explicit override"
+      : activeTask?.inherited_from_context
+        ? "Inherited affinity"
+        : "Originating-device affinity");
+
   return {
     audioStatus,
     audioActive: micHealthy && (isListening || isWake),
@@ -418,6 +437,9 @@ export function deriveMultiStreamView(
     executionStatus,
     executionActive,
     executionTarget,
+    executionDeviceLabel,
+    executionScopeLabel,
+    routingReasonLabel,
     executionHeadline,
     executionDetail,
     dialogueStatus,
@@ -781,12 +803,30 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
         >
           <div className="fd-ms-focus-head">
             <div className="fd-row-gap" style={{ gap: 6, minWidth: 0 }}>
-              <span className="fd-ms-target-tag">{view.executionTarget}</span>
+              {view.executionTarget.toLowerCase() !== view.executionDeviceLabel.toLowerCase() && (
+                <span className="fd-ms-target-tag">{view.executionTarget}</span>
+              )}
+              <span
+                className="fd-ms-device-tag"
+                title={`Execution device: ${view.executionDeviceLabel} (${view.executionScopeLabel} · ${view.routingReasonLabel})`}
+              >
+                {view.executionDeviceLabel}
+                {view.executionScopeLabel === "Remote execution" ? " · Remote" : ""}
+              </span>
               <span className="fd-ms-focus-title" title={view.planningHeadline}>
                 {voiceSnap.activeTask?.goal || voiceSnap.action?.actionLabel || view.executionHeadline}
               </span>
             </div>
             <div className="fd-row-gap" style={{ gap: 6, flexShrink: 0 }}>
+              {activeTaskIsLive && onCancelTask && voiceSnap.activeTask && (
+                <button
+                  type="button"
+                  className="fd-ms-mini-btn reject"
+                  onClick={() => onCancelTask(voiceSnap.activeTask!.task_id)}
+                >
+                  Cancel
+                </button>
+              )}
               <span className={`fd-ms-verify-badge tone-${view.verificationBadge.tone}`}>
                 {view.verificationBadge.tone === "ok" && <CheckCircle2 size={10} />}
                 <span>{view.verificationBadge.label}</span>
@@ -924,15 +964,6 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                     </button>
                   </>
                 )}
-                {activeTaskIsLive && onCancelTask && voiceSnap.activeTask && (
-                  <button
-                    type="button"
-                    className="fd-ms-mini-btn reject"
-                    onClick={() => onCancelTask(voiceSnap.activeTask!.task_id)}
-                  >
-                    Cancel task
-                  </button>
-                )}
               </div>
             </div>
           </div>
@@ -963,27 +994,32 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
       {showDiagnostics && (
         <div className="fd-ms-diag-bar" aria-label="Technical diagnostics">
           <span>
+            Target:{" "}
+            <strong>
+              {view.executionDeviceLabel}
+              {voiceSnap.activeTask?.origin_device_name &&
+              voiceSnap.activeTask.origin_device_name !== view.executionDeviceLabel
+                ? ` ← ${voiceSnap.activeTask.origin_device_name}`
+                : ""}
+            </strong>
+          </span>
+          <span>
             Adapter:{" "}
             <strong>
               {String(
-                voiceSnap.streams?.execution?.meta?.adapter ||
+                voiceSnap.activeTask?.selected_adapter ||
+                  voiceSnap.streams?.execution?.meta?.adapter ||
                   voiceSnap.action?.capability ||
                   "local",
               )}
             </strong>
           </span>
           <span>
-            Voice: <strong>{view.voiceAccentLabel}</strong>
+            Reason: <strong>{view.routingReasonLabel}</strong>
           </span>
           <span>
-            Mic: <strong>{voiceSnap.recoveryState}</strong> ·{" "}
-            {voiceSnap.framesArriving ? "frames ok" : "standby"}
+            Mic: <strong>{voiceSnap.recoveryState}</strong>
           </span>
-          {voiceSnap.lastLatencyMs != null && (
-            <span>
-              Turn: <strong>{voiceSnap.lastLatencyMs}ms</strong>
-            </span>
-          )}
         </div>
       )}
 

@@ -14,7 +14,7 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -639,6 +639,7 @@ Write-Output 'NO_PLAY_BTN'
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn sanitize_word_filename_prevents_traversal_and_adds_docx() {

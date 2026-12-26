@@ -83,6 +83,7 @@ class DesktopContextHub:
             "capabilities": [],
             "permissions": {},
             "modules": {},
+            "devices": {},
             "water": {
                 "date": _today_wib(),
                 "intakeMl": 0,
@@ -249,6 +250,21 @@ class DesktopContextHub:
             self._state["capabilities"] = clean_caps
             self._state["permissions"] = {str(k)[:48]: bool(v) for k, v in perms.items()}
             self._state["modules"] = safe_mods
+            dev_map = self._state.setdefault("devices", {})
+            raw_os = str(payload.get("operatingSystem") or payload.get("operating_system") or "").strip().lower()
+            if not raw_os:
+                raw_os = "linux" if "fedora" in device_id.lower() or "linux" in iface.lower() else "windows"
+            dev_map[device_id] = {
+                "device_id": device_id,
+                "device_name": str(payload.get("deviceName") or payload.get("device_name") or ("Fedora Laptop" if "fedora" in device_id.lower() else "Windows Desktop"))[:64],
+                "operating_system": raw_os,
+                "architecture": str(payload.get("architecture") or "")[:32],
+                "hostname": str(payload.get("hostname") or device_id)[:64],
+                "client_type": iface,
+                "connection_status": "connected",
+                "available_capabilities": clean_caps,
+                "last_seen_ts": now,
+            }
 
             # Reconcile canonical water record via LWW (never let stale heartbeat clobber newer web/desktop write!)
             if isinstance(safe_mods.get("water"), dict):
@@ -292,6 +308,18 @@ class DesktopContextHub:
             channel_live = len(self._subscribers) > 0
             connected = channel_live or (age is not None and age <= DESKTOP_ONLINE_TTL_SEC)
             sync_status = "live" if connected else ("stale" if (age is not None and age <= DESKTOP_STALE_WARN_SEC) else "offline")
+            dev_map = self._state.get("devices") or {}
+            devices_list = []
+            for d_id, d_info in dev_map.items():
+                d_age = max(0.0, now - float(d_info.get("last_seen_ts") or 0.0))
+                devices_list.append({
+                    **d_info,
+                    "connection_status": (
+                        "connected"
+                        if d_age <= DESKTOP_ONLINE_TTL_SEC
+                        else ("stale" if d_age <= DESKTOP_STALE_WARN_SEC else "offline")
+                    ),
+                })
             return {
                 "connected": connected,
                 "commandChannelConnected": channel_live,
@@ -301,6 +329,7 @@ class DesktopContextHub:
                 "staleSec": round(age, 1) if age is not None else None,
                 "deviceId": self._state.get("device_id"),
                 "interfaceType": self._state.get("interface_type"),
+                "devices": devices_list,
                 "capabilities": list(self._state.get("capabilities") or []) if connected else [],
                 "permissions": dict(self._state.get("permissions") or {}) if connected else {},
                 "modules": dict(self._state.get("modules") or {}) if connected else {},

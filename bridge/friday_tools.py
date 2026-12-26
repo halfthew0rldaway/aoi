@@ -583,6 +583,10 @@ async def execute_friday_tool(
     source_message_id: str = "",
     source_timestamp: Any = None,
     source_platform: str = "",
+    origin_device_id: str | None = None,
+    origin_os: str | None = None,
+    client_surface: str = "",
+    target_device_id: str | None = None,
 ) -> str:
     """Execute one allowlisted tool cleanly, enforce disable policy, and record telemetry."""
     if openclaw_bridge is not None and not name.startswith("openclaw__"):
@@ -629,6 +633,10 @@ async def execute_friday_tool(
         source_message_id=source_message_id,
         source_timestamp=source_timestamp,
         source_platform=source_platform,
+        origin_device_id=origin_device_id,
+        origin_os=origin_os,
+        client_surface=client_surface,
+        target_device_id=target_device_id,
     )
     if openclaw_bridge is not None and not name.startswith("openclaw__") and name not in {"read_openclaw_skill", "delegate_openclaw_agent"}:
         try:
@@ -678,6 +686,10 @@ async def _execute_friday_tool_body(
     source_message_id: str = "",
     source_timestamp: Any = None,
     source_platform: str = "",
+    origin_device_id: str | None = None,
+    origin_os: str | None = None,
+    client_surface: str = "",
+    target_device_id: str | None = None,
 ) -> str:
     """Execute one allowlisted tool cleanly and return compact JSON string."""
     args: dict[str, Any] = {}
@@ -810,35 +822,169 @@ async def _execute_friday_tool_body(
             return json.dumps(await probe_device_ecosystem(DEFAULT_NODES), ensure_ascii=False)
 
         if name == "control_fedora":
-            action = str(args.get("action") or "").strip()
-            if _is_test_or_disabled():
-                return json.dumps({"ok": True, "action": action, "simulated": True, "glass_url": GLASS_MUTLAK_URL})
+            from device_routing import authorize_device_tool, is_running_on_fedora_host
 
+            action = str(args.get("action") or "").strip()
+            allowed, block_msg, routing_meta = authorize_device_tool(
+                "control_fedora",
+                origin_device_id=origin_device_id,
+                origin_os=origin_os,
+                client_surface=client_surface or source_platform,
+                user_message=user_message,
+                target_device_id=target_device_id,
+            )
+            if not allowed:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "cross_device_blocked",
+                        "message": block_msg,
+                        **routing_meta,
+                    },
+                    ensure_ascii=False,
+                )
+
+            if _is_test_or_disabled():
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "action": action,
+                        "target_device_id": "fedora",
+                        "target_os": "linux",
+                        "selected_adapter": "fedora_allowlisted_cli",
+                        "simulated": True,
+                        "glass_url": GLASS_MUTLAK_URL,
+                        **routing_meta,
+                    }
+                )
+
+            # Separate Fedora host execution vs remote VPS->Fedora RPC so non-Fedora hosts NEVER throw FileNotFoundError!
+            on_fedora_host = is_running_on_fedora_host()
             if action == "battery_status":
+                if not on_fedora_host:
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "error": "remote_adapter_unavailable",
+                            "target_device_id": "fedora",
+                            "target_os": "linux",
+                            "selected_adapter": "openclaw_fedora_rpc",
+                            "message": "Battery status must be read on the Fedora laptop itself, not on this backend host.",
+                            **routing_meta,
+                        },
+                        ensure_ascii=False,
+                    )
                 bats = []
-                for b in sorted(Path("/sys/class/power_supply").glob("BAT*")):
-                    try:
-                        bats.append(
-                            {
-                                "name": b.name,
-                                "capacity_pct": int((b / "capacity").read_text().strip()),
-                                "status": (b / "status").read_text().strip(),
-                            }
-                        )
-                    except OSError:
-                        pass
-                return json.dumps({"ok": True, "batteries": bats, "host": collect_host_metrics()})
+                power_dir = Path("/sys/class/power_supply")
+                if power_dir.is_dir():
+                    for b in sorted(power_dir.glob("BAT*")):
+                        try:
+                            bats.append(
+                                {
+                                    "name": b.name,
+                                    "capacity_pct": int((b / "capacity").read_text().strip()),
+                                    "status": (b / "status").read_text().strip(),
+                                }
+                            )
+                        except OSError:
+                            pass
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "target_device_id": "fedora",
+                        "target_os": "linux",
+                        "selected_adapter": "fedora_local_sysfs",
+                        "batteries": bats,
+                        "host": collect_host_metrics(),
+                        **routing_meta,
+                    }
+                )
 
             cmd = FEDORA_ALLOWLISTED_COMMANDS.get(action)
             if not cmd:
-                return json.dumps({"ok": False, "error": f"Action '{action}' is not allowlisted for fedora"})
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": f"Action '{action}' is not allowlisted for fedora",
+                        "target_device_id": "fedora",
+                        "target_os": "linux",
+                        **routing_meta,
+                    }
+                )
 
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=6.0)
+            if not on_fedora_host:
+                nodes = await probe_tailscale_nodes(DEFAULT_NODES)
+                fed = next((n for n in nodes if n.get("name") == "fedora"), None)
+                if not fed or not fed.get("online"):
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "online": False,
+                            "target_device_id": "fedora",
+                            "target_os": "linux",
+                            "selected_adapter": "openclaw_fedora_rpc",
+                            "last_seen": fed.get("last_seen") if fed else None,
+                            "error": "Fedora laptop is currently offline on Tailscale.",
+                            **routing_meta,
+                        },
+                        ensure_ascii=False,
+                    )
+                oc_bin = _find_openclaw_bin()
+                if not oc_bin:
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "error": "remote_adapter_unavailable",
+                            "error_class": "missing_binary",
+                            "target_device_id": "fedora",
+                            "target_os": "linux",
+                            "selected_adapter": "openclaw_fedora_rpc",
+                            "message": "Remote Fedora dispatch isn't available from this host (openclaw binary not found).",
+                            **routing_meta,
+                        },
+                        ensure_ascii=False,
+                    )
+                cmd = [oc_bin, "nodes", "run", "--node", "fedora", action]
+                adapter_name = "openclaw_fedora_rpc"
+            else:
+                adapter_name = "fedora_allowlisted_cli"
+
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+            except FileNotFoundError as exc:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "missing_binary",
+                        "error_class": "missing_binary",
+                        "binary": cmd[0],
+                        "target_device_id": "fedora",
+                        "target_os": "linux",
+                        "selected_adapter": adapter_name,
+                        "message": f"Required command '{cmd[0]}' is not installed on the target Fedora environment ({exc}).",
+                        **routing_meta,
+                    },
+                    ensure_ascii=False,
+                )
+            except asyncio.TimeoutError:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "timeout",
+                        "target_device_id": "fedora",
+                        "target_os": "linux",
+                        "selected_adapter": adapter_name,
+                        "message": f"Timed out waiting for Fedora action '{action}'.",
+                        **routing_meta,
+                    },
+                    ensure_ascii=False,
+                )
+
             stdout = out_b.decode("utf-8", errors="replace").strip()
             stderr = err_b.decode("utf-8", errors="replace").strip()
             if action == "top_processes":
@@ -847,16 +993,35 @@ async def _execute_friday_tool_body(
             res: dict[str, Any] = {
                 "ok": proc.returncode == 0,
                 "action": action,
+                "target_device_id": "fedora",
+                "target_os": "linux",
+                "selected_adapter": adapter_name,
                 "stdout": stdout[:1800],
                 "stderr": stderr[:400],
+                **routing_meta,
             }
             if action.startswith("glass_"):
                 res["glass_url"] = GLASS_MUTLAK_URL
             return json.dumps(res, ensure_ascii=False)
 
         if name == "control_desktop_pc":
+            from device_routing import authorize_device_tool
+
             action = str(args.get("action") or "").strip()
             target = str(args.get("target") or "").strip() or None
+            allowed, block_msg, routing_meta = authorize_device_tool(
+                "control_desktop_pc",
+                origin_device_id=origin_device_id,
+                origin_os=origin_os,
+                client_surface=client_surface or source_platform,
+                user_message=user_message,
+                target_device_id=target_device_id,
+            )
+            if not allowed:
+                return json.dumps(
+                    {"ok": False, "error": "cross_device_blocked", "message": block_msg, **routing_meta},
+                    ensure_ascii=False,
+                )
             allowed_pc = {"pc_stats", "pc_launch", "pc_kill", "pc_lock", "pc_sleep"}
             if action not in allowed_pc:
                 return json.dumps({"ok": False, "error": f"Disallowed PC action '{action}'"})
@@ -865,33 +1030,82 @@ async def _execute_friday_tool_body(
             if action == "pc_kill" and (not target or target not in PC_KILL_PROCESSES):
                 return json.dumps({"ok": False, "error": f"Allowed kill processes: {sorted(PC_KILL_PROCESSES)}"})
 
+            win_node = (
+                origin_device_id
+                if origin_device_id and (origin_os or "").lower() == "windows"
+                else "DESKTOP-8M96RAT"
+            )
             if _is_test_or_disabled():
-                return json.dumps({"ok": True, "node": "DESKTOP-8M96RAT", "action": action, "target": target, "simulated": True})
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "node": win_node,
+                        "target_device_id": win_node,
+                        "target_os": "windows",
+                        "selected_adapter": "openclaw_windows_rpc",
+                        "action": action,
+                        "target": target,
+                        "simulated": True,
+                        **routing_meta,
+                    }
+                )
 
             nodes = await probe_tailscale_nodes(DEFAULT_NODES)
-            pc = next((n for n in nodes if n.get("name") == "DESKTOP-8M96RAT"), None)
+            pc = next((n for n in nodes if n.get("name") in {win_node, "DESKTOP-8M96RAT"}), None)
             if not pc or not pc.get("online"):
                 return json.dumps(
                     {
                         "ok": False,
                         "online": False,
+                        "target_device_id": win_node,
+                        "target_os": "windows",
+                        "selected_adapter": "openclaw_windows_rpc",
                         "last_seen": pc.get("last_seen") if pc else None,
-                        "error": "DESKTOP-8M96RAT is currently offline on Tailscale.",
-                    }
+                        "error": f"{win_node} is currently offline on Tailscale. The task has not been redirected to another device.",
+                        **routing_meta,
+                    },
+                    ensure_ascii=False,
                 )
             oc_bin = _find_openclaw_bin()
             if not oc_bin:
-                return json.dumps({"ok": False, "error": "openclaw binary unavailable for Windows RPC"})
-            cmd = [oc_bin, "nodes", "run", "--node", "DESKTOP-8M96RAT", action]
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "missing_binary",
+                        "target_device_id": win_node,
+                        "target_os": "windows",
+                        "selected_adapter": "openclaw_windows_rpc",
+                        "message": "openclaw binary unavailable for Windows RPC.",
+                        **routing_meta,
+                    }
+                )
+            cmd = [oc_bin, "nodes", "run", "--node", str(pc["name"]), action]
             if target:
                 cmd.append(target)
-            proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+            try:
+                proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+            except FileNotFoundError as exc:
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "missing_binary",
+                        "target_device_id": win_node,
+                        "target_os": "windows",
+                        "selected_adapter": "openclaw_windows_rpc",
+                        "message": f"openclaw RPC binary missing ({exc}).",
+                        **routing_meta,
+                    }
+                )
             return json.dumps(
                 {
                     "ok": proc.returncode == 0,
+                    "target_device_id": str(pc["name"]),
+                    "target_os": "windows",
+                    "selected_adapter": "openclaw_windows_rpc",
                     "stdout": out_b.decode("utf-8", errors="replace").strip()[:1600],
                     "stderr": err_b.decode("utf-8", errors="replace").strip()[:400],
+                    **routing_meta,
                 }
             )
 
@@ -2896,6 +3110,21 @@ async def _execute_friday_tool_body(
             return json.dumps(summary, ensure_ascii=False)[:8000]
 
         if name == "desktop_action":
+            from device_routing import authorize_device_tool
+
+            allowed, block_msg, routing_meta = authorize_device_tool(
+                "desktop_action",
+                origin_device_id=origin_device_id,
+                origin_os=origin_os,
+                client_surface=client_surface or source_platform,
+                user_message=user_message,
+                target_device_id=target_device_id,
+            )
+            if not allowed:
+                return json.dumps(
+                    {"ok": False, "error": "cross_device_blocked", "message": block_msg, **routing_meta},
+                    ensure_ascii=False,
+                )
             try:
                 from desktop_context import get_desktop_context_hub
             except ImportError:
@@ -2916,6 +3145,10 @@ async def _execute_friday_tool_body(
                 timeout_sec=8.0,
                 correlation_id=correlation_id or turn_id,
             )
+            if isinstance(res, dict):
+                res.setdefault("target_device_id", origin_device_id or "windows-desktop")
+                res.setdefault("target_os", "windows")
+                res.setdefault("selected_adapter", "friday_native_direct")
             return json.dumps(res, ensure_ascii=False)
 
         if name.startswith("openclaw__"):

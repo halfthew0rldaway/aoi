@@ -11912,12 +11912,12 @@ textarea {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 7px;
+  gap: 5px;
   width: 100%;
   height: 100%;
   min-height: 0;
   min-width: 0;
-  padding: 2px 0;
+  padding: 1px 0;
   overflow: hidden;
 }
 
@@ -12063,17 +12063,17 @@ textarea {
 .fd-ms-conv-strip {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr);
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   flex-shrink: 0;
-  min-height: 66px;
+  min-height: 52px;
 }
 
 .fd-ms-focus-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 4px;
+  padding: 6px 10px;
   border-radius: 10px;
   background: #14171e;
   border: 1px solid #232732;
@@ -12171,6 +12171,11 @@ textarea {
   border-left: 1px solid #232732;
 }
 
+.fd-ms-focus-outcome .fd-ms-inline-actions {
+  margin-top: 2px !important;
+  flex-shrink: 0;
+}
+
 .fd-ms-focus-subhead {
   display: flex;
   align-items: center;
@@ -12220,8 +12225,8 @@ textarea {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 4px;
-  padding: 7px 10px;
+  gap: 3px;
+  padding: 5px 9px;
   border-radius: 10px;
   background: #14171e;
   border: 1px solid #232732;
@@ -12341,6 +12346,19 @@ textarea {
   color: #d8dee8;
 }
 
+.fd-ms-device-tag {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #1a212b;
+  border: 1px solid #2b3444;
+  color: #9bb1cc;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .fd-ms-steps-list {
   display: flex;
   flex-direction: column;
@@ -12438,8 +12456,9 @@ textarea {
 .fd-ms-diag-bar {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 12px;
   padding: 4px 10px;
   border-radius: 7px;
   background: #101319;
@@ -12455,6 +12474,16 @@ textarea {
 .fd-ms-diag-bar span {
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.fd-ms-diag-bar span:nth-child(3) {
+  flex: 1 1 0;
+}
+
+.fd-ms-diag-bar span:last-child {
+  flex: 0 0 auto;
 }
 
 .fd-ms-diag-bar strong {
@@ -12465,8 +12494,8 @@ textarea {
 .fd-ms-timeline {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 10px;
+  gap: 4px;
+  padding: 5px 9px;
   border-radius: 10px;
   background: #14171e;
   border: 1px solid #232732;

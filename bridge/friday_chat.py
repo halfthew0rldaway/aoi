@@ -657,6 +657,9 @@ def _select_tools_for_message(
     all_schemas: list[dict[str, Any]],
     user_message: str,
     voice_mode: bool,
+    *,
+    client_surface: str = "web",
+    device_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Select only relevant tools for the query to slash prompt tokens and cut latency."""
     raw = user_message.strip().lower()
@@ -814,8 +817,20 @@ def _select_tools_for_message(
         wanted.add("run_sentinel_scan")
     if any(w in raw for w in ("set protocol", "tactical protocol", "lockdown", "workshop mode")):
         wanted.add("set_tactical_protocol")
-    if any(w in raw for w in ("control fedora", "restart fedora", "open on fedora", "launch on fedora", "control desktop", "restart pc", "open on desktop")):
-        wanted.update({"control_fedora", "control_desktop_pc"})
+    from device_routing import infer_os_from_surface, parse_explicit_device_override
+
+    _origin_os = infer_os_from_surface(client_surface)
+    _explicit_dev = parse_explicit_device_override(user_message)
+    if any(w in raw for w in ("control fedora", "restart fedora", "open on fedora", "launch on fedora", "on my fedora", "fedora laptop")):
+        wanted.add("control_fedora")
+    elif _origin_os == "linux" and any(w in raw for w in ("control desktop", "restart laptop", "glass")):
+        wanted.add("control_fedora")
+    if any(w in raw for w in ("control desktop", "restart pc", "open on desktop", "launch on desktop", "lock pc", "lock my pc", "sleep pc")):
+        wanted.update({"desktop_action", "control_desktop_pc"})
+    if _origin_os == "windows" and _explicit_dev != "fedora" and "fedora" not in raw:
+        wanted.discard("control_fedora")
+        if any(w in raw for w in ("open ", "launch ", "play ", "pause", "skip", "close ", "volume", "app")):
+            wanted.add("desktop_action")
     if any(w in raw for w in ("sim", "domino", "kausal", "causal", "council", "debate", "debat")):
         wanted.update({"run_domino_sim", "run_adversarial_council"})
     if any(w in raw for w in ("task", "todo", "pocketdock", "remind")):
@@ -2073,7 +2088,7 @@ def _build_system_prompt(
         SYSTEM_PROMPT_ADAPTIVE_GUIDANCE,
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, output a clean [Title](https://...) link and include creator, duration, and upload date only when those fields are actually available; AOI embeds supported media links inline.",
         "KNOWLEDGE INVENTORY RULE: For counts or completeness use `get_intel_statistics` and `get_intel_coverage`; for complete browsing use bounded `list_intel_nodes` / `list_acquired_articles` pagination; for broad summaries use `summarize_intel_collection` plus aggregates. A top-N search result never proves full collection coverage. Distinguish raw URL records from canonical nodes, FTS indexing from vector coverage, and retrieved from cited or applied. State unknown where the database cannot prove a number.",
-        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `save_shared_content`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`, `create_artifact`, `revise_artifact`, `convert_artifact`, `deliver_artifact`, `get_artifact_capabilities`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
+        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `save_shared_content`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `desktop_action`, `control_desktop_pc`, `control_fedora` [Fedora Linux ONLY], `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`, `create_artifact`, `revise_artifact`, `convert_artifact`, `deliver_artifact`, `get_artifact_capabilities`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
     ]
     if voice_mode:
         sections.append(
@@ -3788,7 +3803,19 @@ async def stream_friday_chat(
                     user_message=last_user_msg,
                     source_message_id=source_message_id,
                     source_timestamp=source_message_timestamp,
-                    source_platform="web",
+                    source_platform=client_surface or "web",
+                    origin_device_id=device_id,
+                    origin_os=(
+                        "windows"
+                        if str(client_surface or "").strip().lower()
+                        in {"desktop_notch", "friday_notch", "desktop_voice", "desktop_mascot", "friday_desktop"}
+                        else "linux"
+                        if str(client_surface or "").strip().lower() in {"pocketdock_desktop", "fedora_agent", "fedora_desktop"}
+                        else "android"
+                        if str(client_surface or "").strip().lower() in {"pocketdock_android", "pocketdock"}
+                        else "unknown"
+                    ),
+                    client_surface=client_surface or "web",
                 ),
                 timeout=remaining,
             )
@@ -3958,6 +3985,9 @@ async def stream_friday_chat(
             "\n\n[CLIENT SURFACE: FRIDAY DESKTOP — WINDOWS DYNAMIC ISLAND NOTCH]\n"
             f"Bleu is messaging you from Friday Desktop (Windows Dynamic Island notch{f', device={device_id}' if device_id else ''}). "
             "You are the same unified Friday brain sharing all AOI memory, conversations, knowledge graph, tasks, and tools with AOI Web. "
+            "DEVICE AFFINITY RULE: Originating device is this Windows desktop. Execute desktop actions on this Windows desktop "
+            "(prefer `desktop_action` or `control_desktop_pc`) unless Bleu explicitly asks to execute on another device. "
+            "NEVER call `control_fedora` for Windows Notch requests unless Bleu explicitly names Fedora. "
             "Keep answers crisp and scannable for the compact desktop chat unless Bleu asks for deep detail."
         )
     elif _surface in {"desktop_mascot", "friday_desktop"}:
@@ -4371,7 +4401,13 @@ async def stream_friday_chat(
             "Content-Type": "application/json",
             "User-Agent": "aoi/1.0",
         }
-        selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        selected_tools = _select_tools_for_message(
+            FRIDAY_TOOL_SCHEMAS,
+            last_user_msg,
+            voice_mode,
+            client_surface=client_surface,
+            device_id=device_id,
+        )
         if contextual_weather_followup and required_read_tools == {"check_commute_weather"}:
             wx_only = [s for s in FRIDAY_TOOL_SCHEMAS if str((s.get("function") or {}).get("name") or "") == "check_commute_weather"]
             if wx_only:
@@ -5038,6 +5074,14 @@ async def stream_friday_chat(
                                         artifact_enabled=artifact_service is not None,
                                         already_loaded=loaded_names,
                                         external_schemas=oc_external_schemas,
+                                        origin_os=(
+                                            "windows"
+                                            if str(client_surface or "").strip().lower()
+                                            in {"desktop_notch", "friday_notch", "desktop_voice", "desktop_mascot", "friday_desktop"}
+                                            else "linux"
+                                            if str(client_surface or "").strip().lower() in {"pocketdock_desktop", "fedora_agent", "fedora_desktop"}
+                                            else None
+                                        ),
                                     )
                                     for ns in new_schemas:
                                         active_tools.append(ns)
@@ -5561,7 +5605,13 @@ async def stream_friday_chat(
 
         ollama_base = os.getenv("FRIDAY_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         chosen_model = override_model if override_model in ollama_models else ollama_models[0]
-        selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        selected_tools = _select_tools_for_message(
+            FRIDAY_TOOL_SCHEMAS,
+            last_user_msg,
+            voice_mode,
+            client_surface=client_surface,
+            device_id=device_id,
+        )
         if contextual_weather_followup and required_read_tools == {"check_commute_weather"}:
             wx_only = [s for s in FRIDAY_TOOL_SCHEMAS if str((s.get("function") or {}).get("name") or "") == "check_commute_weather"]
             if wx_only:

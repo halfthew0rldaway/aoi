@@ -40,6 +40,14 @@ from app_context import (
     WorkflowContext,
 )
 from capability_registry import CAPABILITY_REGISTRY
+from device_routing import (
+    DeviceRecord,
+    ExecutionTargetDecision,
+    infer_os_from_surface,
+    is_fedora_device_id,
+    parse_explicit_device_override,
+    resolve_execution_target,
+)
 from dialogue_policy import ProactiveDialoguePolicy
 from language_policy import (
     detect_language_override_request,
@@ -298,9 +306,42 @@ class TaskPlan:
     findings_summary: str = ""
     recommended_next_step: str = ""
     owner_client_id: str = ""
+    origin_device_id: str = ""
+    origin_device_name: str = ""
+    target_device_id: str = ""
+    target_device_name: str = ""
+    target_os: str = "unknown"
+    execution_scope: str = "local_desktop"
+    requested_capability: str = ""
+    selected_adapter: str = ""
+    routing_reason: str = ""
+    inherited_from_context: bool = False
+    explicit_device_override: bool = False
+    dispatch_status: str = "pending"
+    execution_device_confirmed: str = ""
+    device_routing: dict[str, Any] = field(default_factory=dict)
     created_at_ms: int = field(default_factory=_now_ms)
     updated_at_ms: int = field(default_factory=_now_ms)
     completed_at_ms: int | None = None
+
+    def apply_device_decision(self, decision: ExecutionTargetDecision, *, capability: str = "") -> None:
+        self.origin_device_id = decision.origin_device_id
+        self.origin_device_name = decision.origin_device_name
+        self.target_device_id = decision.target_device_id
+        self.target_device_name = decision.target_device_name
+        self.target_os = decision.target_os
+        self.execution_scope = decision.execution_scope
+        self.requested_capability = capability or self.domain
+        self.selected_adapter = decision.selected_adapter
+        self.routing_reason = decision.selection_reason
+        self.inherited_from_context = decision.inherited_from_context
+        self.explicit_device_override = decision.explicit_override
+        self.dispatch_status = "blocked" if decision.blocked else "pending"
+        self.device_routing = decision.to_audit(
+            dispatch_status=self.dispatch_status,
+            execution_device_confirmed=self.execution_device_confirmed,
+            failure_reason=decision.blocked_reason,
+        )
 
     def get_step(self, step_id: str) -> PlanStep | None:
         for s in self.steps:
@@ -333,6 +374,20 @@ class TaskPlan:
             "findings_summary": self.findings_summary,
             "recommended_next_step": self.recommended_next_step,
             "owner_client_id": self.owner_client_id,
+            "origin_device_id": self.origin_device_id,
+            "origin_device_name": self.origin_device_name,
+            "target_device_id": self.target_device_id,
+            "target_device_name": self.target_device_name,
+            "target_os": self.target_os,
+            "execution_scope": self.execution_scope,
+            "requested_capability": self.requested_capability,
+            "selected_adapter": self.selected_adapter,
+            "routing_reason": self.routing_reason,
+            "inherited_from_context": self.inherited_from_context,
+            "explicit_device_override": self.explicit_device_override,
+            "dispatch_status": self.dispatch_status,
+            "execution_device_confirmed": self.execution_device_confirmed,
+            "device_routing": dict(self.device_routing),
             "created_at_ms": self.created_at_ms,
             "updated_at_ms": self.updated_at_ms,
             "completed_at_ms": self.completed_at_ms,
@@ -358,6 +413,20 @@ class TaskPlan:
             findings_summary=str(raw.get("findings_summary") or ""),
             recommended_next_step=str(raw.get("recommended_next_step") or ""),
             owner_client_id=str(raw.get("owner_client_id") or ""),
+            origin_device_id=str(raw.get("origin_device_id") or ""),
+            origin_device_name=str(raw.get("origin_device_name") or ""),
+            target_device_id=str(raw.get("target_device_id") or ""),
+            target_device_name=str(raw.get("target_device_name") or ""),
+            target_os=str(raw.get("target_os") or "unknown"),
+            execution_scope=str(raw.get("execution_scope") or "local_desktop"),
+            requested_capability=str(raw.get("requested_capability") or ""),
+            selected_adapter=str(raw.get("selected_adapter") or ""),
+            routing_reason=str(raw.get("routing_reason") or ""),
+            inherited_from_context=bool(raw.get("inherited_from_context", False)),
+            explicit_device_override=bool(raw.get("explicit_device_override", False)),
+            dispatch_status=str(raw.get("dispatch_status") or "pending"),
+            execution_device_confirmed=str(raw.get("execution_device_confirmed") or ""),
+            device_routing=dict(raw.get("device_routing") or {}),
             created_at_ms=int(raw.get("created_at_ms") or _now_ms()),
             updated_at_ms=int(raw.get("updated_at_ms") or _now_ms()),
             completed_at_ms=raw.get("completed_at_ms"),
@@ -509,6 +578,9 @@ class ConversationState:
     last_progress_spoken_ms: int = 0
     recent_interruptions: int = 0
     connected_clients: dict[str, dict[str, Any]] = field(default_factory=dict)
+    registered_devices: dict[str, DeviceRecord] = field(default_factory=dict)
+    origin_device_id: str = ""
+    active_workflow_device_id: str = ""
     updated_at_ms: int = field(default_factory=_now_ms)
 
     def active_task(self) -> TaskPlan | None:
@@ -551,6 +623,9 @@ class ConversationState:
             "speaking_response_id": self.speaking_response_id,
             "speaking_active": self.speaking_active,
             "connected_clients": list(self.connected_clients.values()),
+            "origin_device_id": self.origin_device_id,
+            "active_workflow_device_id": self.active_workflow_device_id,
+            "devices": [d.to_dict() for d in self.registered_devices.values()],
             "updated_at_ms": self.updated_at_ms,
         }
 
@@ -2001,20 +2076,74 @@ class ConversationCoordinator:
         client_id: str,
         surface: str,
         capabilities: list[str] | None = None,
-    ) -> None:
-        if not client_id:
-            return
+        device_id: str | None = None,
+        device_name: str = "",
+        operating_system: str | None = None,
+        architecture: str = "",
+        hostname: str = "",
+        client_type: str = "",
+    ) -> DeviceRecord | None:
+        if not client_id and not device_id:
+            return None
         with self._state_lock:
             st = self.get_or_create_state(conversation_id)
-            st.connected_clients[client_id] = {
-                "client_id": client_id,
-                "surface": surface or "unknown",
-                "capabilities": list(capabilities or []),
-                "last_seen_ms": _now_ms(),
-            }
-            if not st.playback_owner_client_id:
+            rec = DeviceRecord.from_client_info(
+                device_id=device_id or client_id or "",
+                surface=surface or "unknown",
+                device_name=device_name,
+                operating_system=operating_system,
+                architecture=architecture,
+                hostname=hostname,
+                client_type=client_type,
+                capabilities=capabilities,
+                session_id=conversation_id,
+                connection_status="connected",
+            )
+            existing = st.registered_devices.get(rec.device_id)
+            if existing is not None:
+                merged_sessions = list(dict.fromkeys([*existing.active_session_ids, conversation_id]))[-8:]
+                rec.active_session_ids = merged_sessions
+                if not rec.available_capabilities and existing.available_capabilities:
+                    rec.available_capabilities = list(existing.available_capabilities)
+                if not rec.architecture and existing.architecture:
+                    rec.architecture = existing.architecture
+            st.registered_devices[rec.device_id] = rec
+            if not st.origin_device_id and rec.operating_system in {"windows", "linux"}:
+                st.origin_device_id = rec.device_id
+            if client_id:
+                st.connected_clients[client_id] = {
+                    "client_id": client_id,
+                    "device_id": rec.device_id,
+                    "operating_system": rec.operating_system,
+                    "surface": surface or "unknown",
+                    "capabilities": list(capabilities or []),
+                    "last_seen_ms": _now_ms(),
+                }
+            if client_id and not st.playback_owner_client_id:
                 st.playback_owner_client_id = client_id
                 st.playback_owner_surface = surface or "unknown"
+            return rec
+
+    def register_device(self, conversation_id: str, device: DeviceRecord) -> None:
+        with self._state_lock:
+            st = self.get_or_create_state(conversation_id)
+            st.registered_devices[device.device_id] = device
+
+    def set_device_connection_status(
+        self,
+        conversation_id: str,
+        device_id: str,
+        status: Literal["connected", "stale", "offline"],
+    ) -> None:
+        with self._state_lock:
+            st = self.get_or_create_state(conversation_id)
+            dev = st.registered_devices.get(device_id)
+            if dev is not None:
+                dev.connection_status = status
+                if status != "connected":
+                    for c in st.connected_clients.values():
+                        if c.get("device_id") == device_id:
+                            c["last_seen_ms"] = 0
 
     def set_playback_owner(self, conversation_id: str, *, client_id: str, surface: str) -> dict[str, Any]:
         with self._state_lock:
@@ -2491,20 +2620,197 @@ class ConversationCoordinator:
         foreground_app: str | None = None,
         running_apps: list[str] | None = None,
         registered_protocols: list[str] | None = None,
+        origin_device_id: str | None = None,
+        device_name: str = "",
+        operating_system: str | None = None,
+        architecture: str = "",
+        hostname: str = "",
+        client_type: str = "",
+        target_device_id: str | None = None,
     ) -> dict[str, Any]:
         t_start = time.perf_counter()
         st = self.get_or_create_state(conversation_id)
-        if client_id:
-            self.register_client(
-                conversation_id,
-                client_id=client_id,
-                surface=surface,
-                capabilities=client_capabilities,
+        origin_dev: DeviceRecord | None = None
+        if client_id or origin_device_id:
+            existing_before = (
+                st.registered_devices.get(origin_device_id)
+                if origin_device_id
+                else None
             )
+            has_local_cap = bool(client_capabilities and "desktop_local" in client_capabilities)
+            if (
+                existing_before is not None
+                and existing_before.connection_status != "connected"
+                and not has_local_cap
+            ):
+                # Do NOT resurrect an explicitly offline device just because an utterance carried its ID!
+                origin_dev = existing_before
+            else:
+                origin_dev = self.register_client(
+                    conversation_id,
+                    client_id=client_id or origin_device_id or "",
+                    surface=surface,
+                    capabilities=client_capabilities,
+                    device_id=origin_device_id,
+                    device_name=device_name,
+                    operating_system=operating_system,
+                    architecture=architecture,
+                    hostname=hostname,
+                    client_type=client_type,
+                )
             # Active speaking client naturally becomes playback owner unless explicitly switched
+            if client_id:
+                with self._state_lock:
+                    st.playback_owner_client_id = client_id
+                    st.playback_owner_surface = surface
+        if origin_dev is None:
+            origin_dev = DeviceRecord.from_client_info(
+                device_id=st.origin_device_id or origin_device_id or "windows-desktop",
+                surface=surface,
+                operating_system=operating_system,
+                capabilities=client_capabilities,
+                session_id=conversation_id,
+                connection_status="connected" if (client_capabilities and "desktop_local" in client_capabilities) else "offline",
+            )
+        # If caller explicitly passed NO desktop_local capability for the originating device,
+        # check whether that specific device currently has an offline/stale status recorded
+        # (e.g. Test F: Windows agent disconnected while Fedora remains online!).
+        if not (client_capabilities and "desktop_local" in client_capabilities):
             with self._state_lock:
-                st.playback_owner_client_id = client_id
-                st.playback_owner_surface = surface
+                existing_d = st.registered_devices.get(origin_dev.device_id)
+                if existing_d is not None and existing_d.connection_status != "connected":
+                    origin_dev = existing_d
+                elif surface not in {"aoi_web", "web"} and not self._has_desktop_executor(
+                    st, client_capabilities, target_device_id=origin_dev.device_id
+                ):
+                    origin_dev = DeviceRecord(
+                        **{**origin_dev.to_dict(), "connection_status": "offline"}
+                    )
+        # Check explicit device override BEFORE capability/app routing (Section 4!)
+        explicit_dev_override = parse_explicit_device_override(raw_transcript)
+        device_decision = resolve_execution_target(
+            utterance=raw_transcript,
+            origin_device=origin_dev,
+            active_workflow_device=st.registered_devices.get(st.active_workflow_device_id)
+            if st.active_workflow_device_id
+            else None,
+            registered_devices=st.registered_devices,
+            requested_target_device_id=target_device_id,
+            requires_desktop=True,
+            is_followup_in_workflow=not bool(explicit_dev_override),
+        )
+        # Remember device affinity for the current conversation only on non-override turns
+        # (a one-shot explicit Fedora task MUST NOT permanently replace the Windows default!)
+        if not device_decision.explicit_override and not device_decision.blocked:
+            with self._state_lock:
+                st.origin_device_id = origin_dev.device_id
+                st.active_workflow_device_id = device_decision.target_device_id
+        # Explicit remote Fedora request (Test E): route ONLY to Fedora with remote_device scope!
+        if (
+            (explicit_dev_override == "fedora" or (target_device_id and is_fedora_device_id(target_device_id)))
+            and not re.search(r'\bwrite\b.*["“\']fedora["”\']', raw_transcript, re.I)
+        ):
+            turn_id = f"turn-{uuid.uuid4().hex[:10]}"
+            with self._state_lock:
+                st.turns.append(
+                    ConversationTurn(
+                        turn_id=turn_id,
+                        role="user",
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="remote_device_task:fedora",
+                        turn_kind="new_request",
+                        confidence=asr_confidence,
+                        client_id=client_id,
+                        surface=surface,
+                    )
+                )
+            self._emit(
+                "conversation.turn_recorded",
+                conversation_id,
+                source=surface,
+                stream_id="dialogue",
+                status="recorded",
+                turn_id=turn_id,
+                payload={"turn_id": turn_id, "role": "user", "content": raw_transcript, "source": surface, "timestamp_ms": _now_ms()},
+            )
+            if device_decision.blocked:
+                dlg = self._emit_dialogue(
+                    st,
+                    category="important_warning",
+                    display_text=device_decision.blocked_reason,
+                    turn_id=turn_id,
+                    priority="interactive",
+                )
+                return self._build_utterance_response(
+                    st,
+                    InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="remote_device_task:fedora_offline",
+                        turn_kind="new_request",
+                        domain="remote_device",
+                        entities={"device_routing": device_decision.to_audit(dispatch_status="blocked", failure_reason=device_decision.blocked_reason)},
+                    ),
+                    dlg,
+                    turn_id,
+                )
+            task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+            fed_step = PlanStep(
+                step_id="s-fedora-remote",
+                title=f"Run on Fedora Laptop: {raw_transcript[:56]}",
+                capability="remote.fedora.execute",
+                executor_target="bridge",
+                args={
+                    "target_device_id": device_decision.target_device_id,
+                    "target_os": "linux",
+                    "adapter": device_decision.selected_adapter,
+                    "command_text": raw_transcript,
+                },
+                risk_class="reversible_local",
+                completion_criteria="remote_device_confirmed",
+                timeout_s=18.0,
+            )
+            plan = TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=raw_transcript[:80],
+                required_outcome="Remote command completed on Fedora Laptop",
+                target_app="Fedora Laptop",
+                domain="remote_device",
+                steps=[fed_step],
+                owner_client_id=client_id,
+            )
+            plan.apply_device_decision(device_decision, capability="remote.fedora.execute")
+            self._update_stream(
+                st,
+                "execution",
+                status="waiting_external",
+                headline=fed_step.title,
+                detail="Fedora Laptop · Remote execution — awaiting device response…",
+                meta={
+                    "target_app": "Fedora Laptop",
+                    "target_device_id": device_decision.target_device_id,
+                    "target_device_name": "Fedora Laptop",
+                    "target_os": "linux",
+                    "execution_scope": "remote_device",
+                    "adapter": device_decision.selected_adapter,
+                    "routing": plan.device_routing,
+                },
+                task_id=task_id,
+            )
+            return await self._register_and_launch_plan(
+                st=st,
+                plan=plan,
+                interpreted=InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent="remote_device_task:fedora",
+                    turn_kind="new_request",
+                    domain="remote_device",
+                    entities={"target_device_id": device_decision.target_device_id, "explicit_override": True},
+                ),
+                ack_text="Routing that to your Fedora laptop.",
+                turn_id=turn_id,
+                t_start=t_start,
+            )
         with self._state_lock:
             if recent_options:
                 st.recent_options = list(recent_options[:6])
@@ -2540,7 +2846,15 @@ class ConversationCoordinator:
         # Stream B (Phase 1–3): Contextual Phonetic Entity Resolution & Controlled Learning
         self.record_stream_health("audio_perception", ok=True)
         clean_for_slots = ConversationInterpreter.strip_wake_phrase(raw_transcript)
-        desktop_connected = self._has_desktop_executor(st, client_capabilities)
+        desktop_connected = (
+            not device_decision.blocked
+            and self._has_desktop_executor(
+                st,
+                client_capabilities,
+                target_device_id=device_decision.target_device_id,
+            )
+        )
+        self._active_device_decision = device_decision
 
         resolution = self.phonetic_resolver.resolve(
             clean_for_slots,
@@ -2732,6 +3046,7 @@ class ConversationCoordinator:
                 turn_id=turn_id,
                 client_id=client_id,
                 desktop_connected=desktop_connected,
+                device_decision=device_decision,
                 t_start=t_start,
             )
 
@@ -2857,6 +3172,7 @@ class ConversationCoordinator:
                     turn_id=turn_id,
                     client_id=client_id,
                     desktop_connected=desktop_connected,
+                    device_decision=device_decision,
                     t_start=t_start,
                 )
 
@@ -3635,6 +3951,12 @@ class ConversationCoordinator:
                 tgt = str(plan.steps[0].args.get("target") or "")
                 if tgt:
                     plan.target_app = st.app_context.record_requested(tgt, task_id=plan.task_id)
+            dev_dec = getattr(self, "_active_device_decision", None)
+            if isinstance(dev_dec, ExecutionTargetDecision) and not plan.target_device_id:
+                plan.apply_device_decision(
+                    dev_dec,
+                    capability=plan.steps[0].capability if plan.steps else plan.domain,
+                )
             st.tasks[plan.task_id] = plan
             st.task_order.append(plan.task_id)
             if len(st.task_order) > 25:
@@ -3703,12 +4025,75 @@ class ConversationCoordinator:
         client_id: str,
         desktop_connected: bool,
         t_start: float,
+        device_decision: ExecutionTargetDecision | None = None,
     ) -> dict[str, Any]:
         """Build & run context-aware plans for app launch, media playback, search, media controls, and volume."""
         conversation_id = st.conversation_id
         exec_target: Literal["bridge", "desktop_local"] = "desktop_local" if desktop_connected else "bridge"
         target_app = ctx_res.target.target_app if ctx_res.target else None
         app_id = ctx_res.target.app_id if ctx_res.target else None
+
+        # Device offline guard for desktop-targeted contextual commands (Test F: NEVER silently redirect to Fedora!)
+        if device_decision is not None and device_decision.blocked and ctx_res.intent in {
+            "app_launch",
+            "media_play",
+            "media_control",
+            "volume_control",
+            "document_write",
+            "document_write_from_summary",
+            "document_save",
+            "browser_open_result",
+        }:
+            dlg = self._emit_dialogue(
+                st,
+                category="important_warning",
+                display_text=device_decision.blocked_reason,
+                turn_id=turn_id,
+                priority="interactive",
+            )
+            self._update_stream(
+                st,
+                "execution",
+                status="failed",
+                headline=f"{device_decision.target_device_name} unavailable",
+                detail=device_decision.blocked_reason,
+                meta={
+                    "target_device_id": device_decision.target_device_id,
+                    "target_device_name": device_decision.target_device_name,
+                    "target_os": device_decision.target_os,
+                    "execution_scope": device_decision.execution_scope,
+                    "blocked": True,
+                    "routing": device_decision.to_audit(
+                        dispatch_status="blocked",
+                        failure_reason=device_decision.blocked_reason,
+                    ),
+                },
+                turn_id=turn_id,
+            )
+            out = self._build_utterance_response(
+                st,
+                InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent=f"{ctx_res.intent}:target_device_unavailable",
+                    turn_kind="new_request",
+                    domain="device_unavailable",
+                    entities={
+                        "target_device_id": device_decision.target_device_id,
+                        "alternatives": list(device_decision.alternatives),
+                        "device_routing": device_decision.to_audit(
+                            dispatch_status="blocked",
+                            failure_reason=device_decision.blocked_reason,
+                        ),
+                    },
+                ),
+                dlg,
+                turn_id,
+            )
+            out["device_routing"] = device_decision.to_audit(
+                dispatch_status="blocked",
+                failure_reason=device_decision.blocked_reason,
+            )
+            return out
 
         # 1. Explicit app launch ("Open Spotify", "Now open Discord")
         if ctx_res.intent == "app_launch" and target_app:
@@ -4376,6 +4761,13 @@ class ConversationCoordinator:
             st.active_task_id = plan.task_id
             st.active_topic = plan.goal[:96]
             st.pending_question = None
+        # Attach authoritative originating/target device routing metadata onto every plan before dispatch
+        dev_dec = getattr(self, "_active_device_decision", None)
+        if isinstance(dev_dec, ExecutionTargetDecision) and not plan.target_device_id:
+            plan.apply_device_decision(
+                dev_dec,
+                capability=plan.steps[0].capability if plan.steps else plan.domain,
+            )
         self._persist_task_checkpoint(plan)
         self._update_stream(
             st,
@@ -4387,6 +4779,11 @@ class ConversationCoordinator:
                 "task_id": plan.task_id,
                 "parent_task_id": plan.parent_task_id,
                 "target_app": plan.target_app,
+                "target_device_id": plan.target_device_id,
+                "target_device_name": plan.target_device_name,
+                "target_os": plan.target_os,
+                "execution_scope": plan.execution_scope,
+                "routing": plan.device_routing,
                 "step_count": len(plan.steps),
                 "domain": plan.domain,
             },
@@ -4577,7 +4974,35 @@ class ConversationCoordinator:
 
     # ── Stream D/E: DAG Scheduler, Parallel Executor & Observation Receiver ───
 
-    def _has_desktop_executor(self, st: ConversationState, req_caps: list[str] | None = None) -> bool:
+    def _has_desktop_executor(
+        self,
+        st: ConversationState,
+        req_caps: list[str] | None = None,
+        *,
+        target_device_id: str | None = None,
+    ) -> bool:
+        """Check availability strictly for `target_device_id` when supplied.
+
+        Never returns True just because a DIFFERENT device (e.g. Fedora) is connected!
+        """
+        if target_device_id:
+            dev = st.registered_devices.get(target_device_id)
+            if dev is not None and dev.connection_status != "connected":
+                return False
+            if dev is not None and dev.connection_status == "connected":
+                if "desktop_local" in dev.available_capabilities:
+                    return True
+                if req_caps and "desktop_local" in req_caps:
+                    return True
+            now = _now_ms()
+            for c in st.connected_clients.values():
+                if (
+                    c.get("device_id") == target_device_id
+                    and "desktop_local" in (c.get("capabilities") or [])
+                    and (now - int(c.get("last_seen_ms") or 0)) < 120_000
+                ):
+                    return True
+            return False
         if req_caps and "desktop_local" in req_caps:
             return True
         now = _now_ms()
@@ -4792,6 +5217,7 @@ class ConversationCoordinator:
         step_id: str,
         observation: dict[str, Any],
         source: str = "desktop_notch",
+        device_id: str | None = None,
     ) -> dict[str, Any]:
         st = self.get_or_create_state(conversation_id)
         task = st.tasks.get(task_id)
@@ -4802,6 +5228,25 @@ class ConversationCoordinator:
             return {"ok": False, "error": "step_not_found"}
         if step.status in TERMINAL_STEP_STATUSES:
             return {"ok": True, "stale_ignored": True, "step": step.to_dict(), "task": task.to_dict()}
+        # Reject observations from a mismatched device when a task is pinned to a target device!
+        if (
+            device_id
+            and task.target_device_id
+            and step.executor_target == "desktop_local"
+            and device_id.strip().lower() != task.target_device_id.strip().lower()
+        ):
+            return {
+                "ok": False,
+                "error": "device_mismatch",
+                "expected_device_id": task.target_device_id,
+                "received_device_id": device_id,
+            }
+        if task.target_device_id:
+            task.execution_device_confirmed = device_id or task.target_device_id
+            task.dispatch_status = "accepted"
+            if task.device_routing:
+                task.device_routing["execution_device_confirmed"] = task.execution_device_confirmed
+                task.device_routing["dispatch_status"] = "accepted"
 
         verified, summary, evidence = ExecutionObserver.verify_observation(step, observation)
         now = _now_ms()
@@ -5048,12 +5493,17 @@ class ConversationCoordinator:
                 "execution",
                 status="waiting_external",
                 headline=step.title,
-                detail=f"Waiting for {task.target_app or 'desktop'}…",
+                detail=f"Waiting for {task.target_device_name or task.target_app or 'desktop'}…",
                 meta={
                     "step_id": step.step_id,
                     "capability": step.capability,
                     "target_app": task.target_app,
-                    "adapter": step.args.get("adapter"),
+                    "target_device_id": task.target_device_id,
+                    "target_device_name": task.target_device_name,
+                    "target_os": task.target_os,
+                    "execution_scope": task.execution_scope,
+                    "adapter": step.args.get("adapter") or task.selected_adapter,
+                    "routing": dict(task.device_routing),
                 },
                 task_id=task.task_id,
                 emit_event="execution.started",
@@ -5465,6 +5915,18 @@ class ConversationCoordinator:
             except Exception as exc:
                 return {"ok": False, "error": f"disk_unavailable: {exc}"}
 
+        if cap == "remote.fedora.execute":
+            return {
+                "ok": False,
+                "error": "Fedora execution bridge requires the live OpenClaw Fedora RPC node; no command was redirected to Windows or the VPS host.",
+                "evidence": {
+                    "target_device_id": "fedora",
+                    "target_os": "linux",
+                    "selected_adapter": str(step.args.get("adapter") or "openclaw_fedora_rpc"),
+                    "explicit_override": True,
+                },
+            }
+
         if cap in {"local.diag.processes", "local.diag.process_group"}:
             try:
                 import psutil  # type: ignore
@@ -5514,6 +5976,18 @@ class ConversationCoordinator:
                 "ok": True,
                 "summary": "Startup app inventory checked (connect Desktop companion for Windows registry startup list).",
                 "evidence": {"count": 0, "desktop_required": True},
+            }
+
+        if cap == "remote.fedora.execute":
+            return {
+                "ok": False,
+                "error": "Fedora execution bridge requires the live OpenClaw Fedora RPC node; no command was redirected to Windows or the VPS host.",
+                "evidence": {
+                    "target_device_id": "fedora",
+                    "target_os": "linux",
+                    "selected_adapter": str(step.args.get("adapter") or "openclaw_fedora_rpc"),
+                    "explicit_override": True,
+                },
             }
 
         if cap in {"local.diag.network_health", "local.diag.dns_check", "local.diag.router_check", "local.diag.packet_loss"}:
@@ -5704,6 +6178,18 @@ class ConversationCoordinator:
                 "evidence": {"url": url, "title": title, "summary": final_summary, "extracted": True},
             }
 
+        if cap == "remote.fedora.execute":
+            return {
+                "ok": False,
+                "error": "Fedora execution bridge requires the live OpenClaw Fedora RPC node; no command was redirected to Windows or the VPS host.",
+                "evidence": {
+                    "target_device_id": "fedora",
+                    "target_os": "linux",
+                    "selected_adapter": str(step.args.get("adapter") or "openclaw_fedora_rpc"),
+                    "explicit_override": True,
+                },
+            }
+
         if cap in {
             "local.app.play_media",
             "local.spotify.play",
@@ -5722,6 +6208,18 @@ class ConversationCoordinator:
                 "ok": False,
                 "error": f"Desktop companion is required to execute {cap}.",
                 "evidence": {"desktop_required": True, "capability": cap, "args": dict(step.args)},
+            }
+
+        if cap == "remote.fedora.execute":
+            return {
+                "ok": False,
+                "error": "Fedora execution bridge requires the live OpenClaw Fedora RPC node; no command was redirected to Windows or the VPS host.",
+                "evidence": {
+                    "target_device_id": "fedora",
+                    "target_os": "linux",
+                    "selected_adapter": str(step.args.get("adapter") or "openclaw_fedora_rpc"),
+                    "explicit_override": True,
+                },
             }
 
         if cap in {"bridge.aoi.respond", "bridge.aoi.subcheck"}:
