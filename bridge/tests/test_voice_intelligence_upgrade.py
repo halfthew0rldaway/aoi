@@ -102,20 +102,18 @@ def test_scenario_a_spotify_context_continuity_and_native_uri(tmp_path: Path) ->
         assert r2["streams"]["understanding"]["meta"]["target"]["target_app"] == "Spotify"
         assert r2["streams"]["understanding"]["meta"]["target"]["context_source"] == "previous_app_launch"
 
-        # Wait briefly for bridge.media.resolve_uri -> unlocks s-media-play for desktop
+        # Zero-browser native Spotify flow routes directly to local.spotify.play (no bridge.media.resolve_uri hop)
         await asyncio.sleep(0.06)
         snap2 = coord.get_active_snapshot("conv-a")
-        play_step = next(s for s in snap2["active_task"]["steps"] if s["step_id"] == "s-media-play")
-        assert play_step["capability"] == "local.app.play_media"
+        play_step = next(s for s in snap2["active_task"]["steps"] if s["capability"] == "local.spotify.play")
         assert play_step["status"] == "awaiting_client"
-        assert play_step["args"]["uri"] == "spotify:track:6rqhFgbbKwnb9MLmUQDhG6"
-        assert not play_step["args"]["uri"].startswith("http")
+        assert "alkaleri" in str(play_step["args"].get("query") or "").lower()
 
         # Desktop confirms Spotify opened & playback confirmed
         await coord.submit_observation(
             conversation_id="conv-a",
             task_id=play_tid,
-            step_id="s-media-play",
+            step_id=play_step["step_id"],
             observation={
                 "ok": True,
                 "summary": "Playing Alkaleri on Spotify.",
@@ -123,6 +121,8 @@ def test_scenario_a_spotify_context_continuity_and_native_uri(tmp_path: Path) ->
                     "target_app": "Spotify",
                     "opened_in_app": True,
                     "playback_confirmed": True,
+                    "playback_verified": True,
+                    "playback_state": "playback_verified",
                     "direct_match_title": "Alkaleri",
                 },
             },
@@ -294,8 +294,8 @@ def test_scenario_c_implicit_pronouns_album_skip_and_volume(tmp_path: Path) -> N
         )
         assert r_skip["task"]["domain"] == "media_control"
         assert r_skip["task"]["target_app"] == "Spotify"
-        assert r_skip["dispatch_to_client"][0]["capability"] == "local.media_control"
-        assert r_skip["dispatch_to_client"][0]["args"]["media_action"] == "next"
+        skip_step = next(s for s in r_skip["task"]["steps"] if s["capability"] == "local.media_control")
+        assert skip_step["args"]["media_action"] == "next"
 
         # "Lower the volume." -> volume control
         r_vol = await coord.handle_utterance(
@@ -403,7 +403,7 @@ def test_scenario_f_natural_response_policy_and_6_level_precedence() -> None:
     opened_only = ResponseStylePolicy.format_media_result(
         entity="Alkaleri", target_app="Spotify", ok=True, playback_confirmed=False, opened_in_app=True
     )
-    assert opened_only.spoken_text == "Opened Alkaleri in Spotify."
+    assert opened_only.spoken_text == "Spotify received the request, but I couldn't confirm playback."
     playing = ResponseStylePolicy.format_media_result(
         entity="Alkaleri", target_app="Spotify", ok=True, playback_confirmed=True, opened_in_app=True
     )
