@@ -171,6 +171,36 @@ function describeHonestVoiceAccent(snap: VoiceSnapshot): string {
   return `Deepgram ${v} · en-US (American)`;
 }
 
+/**
+ * Infer an explicit target app from a task goal/title so stale `last_launched_app`
+ * (e.g. "Word") NEVER leaks onto an active "Spotify. Open Spotify." task pill.
+ */
+export function inferAppFromGoal(goal: string | undefined | null): string | null {
+  const low = (goal || "").toLowerCase();
+  if (!low) return null;
+  if (/\bspotify\b/.test(low)) return "Spotify";
+  if (/\b(?:microsoft\s+)?word\b/.test(low)) return "Microsoft Word";
+  if (/\b(?:google\s+)?chrome\b/.test(low)) return "Google Chrome";
+  if (/\b(?:vs\s*code|visual\s+studio\s+code)\b/.test(low)) return "Visual Studio Code";
+  if (/\bdiscord\b/.test(low)) return "Discord";
+  if (/\bfirefox\b/.test(low)) return "Mozilla Firefox";
+  if (/\bedge\b/.test(low)) return "Microsoft Edge";
+  if (/\bnotepad\b/.test(low)) return "Notepad";
+  return null;
+}
+
+/**
+ * Translate internal pipeline labels (e.g. "Analyze request with AOI") into calm,
+ * plain-English user copy while preserving exact strings inside the Details drawer.
+ */
+export function humanizePipelineText(text: string | undefined | null): string {
+  const raw = (text || "").trim();
+  if (!raw) return "";
+  if (/^analy[sz]e\s+request\s+with\s+aoi$/i.test(raw)) return "Thinking through your request";
+  if (/^answer:\s*/i.test(raw)) return raw.replace(/^answer:\s*/i, "").trim() || "Working on your request";
+  return raw;
+}
+
 export interface DerivedStreamView {
   audioStatus: string;
   audioActive: boolean;
@@ -269,14 +299,17 @@ export function deriveMultiStreamView(
         : activeTask?.domain === "browser"
           ? "Google Chrome"
           : null;
+  const inferredGoalApp = taskIsLive ? inferAppFromGoal(activeTask?.goal) : null;
   const targetAppLabel =
     (taskIsLive && activeTask?.target_app) ||
+    inferredGoalApp ||
     (taskIsLive && domainDefaultApp) ||
     (typeof targetObj.target_app === "string" && targetObj.target_app) ||
     activeTask?.target_app ||
+    inferAppFromGoal(activeTask?.goal) ||
     domainDefaultApp ||
-    voiceSnap.appContext?.last_launched_app ||
     voiceSnap.appContext?.task_bound_app ||
+    voiceSnap.appContext?.last_launched_app ||
     null;
   const contextSourceLabel = formatContextSource(
     typeof targetObj.context_source === "string"
@@ -527,31 +560,35 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
   const selectableOptions = (voiceSnap.pendingOptions ?? []).slice(0, 4);
 
   const timelineTasks: CoordinatorTaskPlan[] = React.useMemo(() => {
-    const merged: CoordinatorTaskPlan[] = [];
+    const live: CoordinatorTaskPlan[] = [];
+    const recent: CoordinatorTaskPlan[] = [];
     const seen = new Set<string>();
     for (const t of [...(voiceSnap.activeTasks ?? []), ...(voiceSnap.recentTasks ?? [])]) {
       if (t && t.task_id && !seen.has(t.task_id)) {
         seen.add(t.task_id);
-        merged.push(t);
+        if (TERMINAL_TASK_STATUSES.has(t.status)) recent.push(t);
+        else live.push(t);
       }
     }
-    if (merged.length === 0 && voiceSnap.activeTask) {
-      merged.push(voiceSnap.activeTask);
+    if (live.length === 0 && recent.length === 0 && voiceSnap.activeTask) {
+      if (TERMINAL_TASK_STATUSES.has(voiceSnap.activeTask.status)) recent.push(voiceSnap.activeTask);
+      else live.push(voiceSnap.activeTask);
     }
-    return merged.slice(0, 3);
+    // Keep live tasks front-and-center; cap muted historical/cancelled chips so they never crowd active work
+    return [...live, ...recent.slice(0, live.length > 0 ? 1 : 2)].slice(0, 3);
   }, [voiceSnap.activeTasks, voiceSnap.recentTasks, voiceSnap.activeTask]);
 
   const activeTaskIsLive = Boolean(
     voiceSnap.activeTask && !TERMINAL_TASK_STATUSES.has(voiceSnap.activeTask.status),
   );
 
-  // Suppress generic filler text while an active task is executing so the user sees crisp signal
+  // Suppress generic filler text and internal pipeline labels so the user sees crisp human signal
   const fridayDisplayText = voiceSnap.errorText
     ? voiceSnap.errorText
     : isWake
       ? voiceSnap.wakeAckText || voiceSnap.responseText || "I'm listening."
-      : voiceSnap.responseText ||
-        (view.hasFocusedTask ? view.executionHeadline : "Ready whenever you are.");
+      : humanizePipelineText(voiceSnap.responseText) ||
+        (view.hasFocusedTask ? humanizePipelineText(view.executionHeadline) : "Ready whenever you are.");
 
   return (
     <div className="fd-voice-stage fd-ms-workspace fade-in" data-voice-state={mappedState}>
@@ -911,7 +948,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                         <span className="fd-ms-step-glyph" aria-hidden="true">
                           {icon}
                         </span>
-                        <span className="fd-ms-step-text">{step.title}</span>
+                        <span className="fd-ms-step-text">{humanizePipelineText(step.title)}</span>
                       </div>
                     );
                   })}
@@ -953,18 +990,20 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                 className={`fd-ms-card-primary ${view.verificationBadge.tone === "err" ? "is-err" : ""}`}
                 title={view.executionDetail || view.executionHeadline}
               >
-                {view.executionDetail ||
-                  (view.executionActive
-                    ? String(
-                        voiceSnap.activeTask?.steps?.find(
-                          (s) => s.status === "running" || s.status === "awaiting_client",
-                        )?.args?.progress_text ||
+                {humanizePipelineText(
+                  view.executionDetail ||
+                    (view.executionActive
+                      ? String(
                           voiceSnap.activeTask?.steps?.find(
                             (s) => s.status === "running" || s.status === "awaiting_client",
-                          )?.title ||
-                          `Working in ${view.executionTarget}…`,
-                      )
-                    : view.executionHeadline)}
+                          )?.args?.progress_text ||
+                            voiceSnap.activeTask?.steps?.find(
+                              (s) => s.status === "running" || s.status === "awaiting_client",
+                            )?.title ||
+                            `Working in ${view.executionTarget}…`,
+                        )
+                      : view.executionHeadline),
+                )}
               </p>
 
               <div className="fd-ms-inline-actions" style={{ marginTop: "auto" }}>
@@ -1115,7 +1154,14 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                       tone === "run" ? "plan" : tone === "muted" ? "dialogue" : tone
                     }`}
                   />
-                  <span className="fd-ms-task-goal">
+                  <span
+                    className="fd-ms-task-goal"
+                    style={
+                      t.status === "cancelled" || t.status === "superseded"
+                        ? { textDecoration: "line-through", opacity: 0.65 }
+                        : undefined
+                    }
+                  >
                     {t.parent_task_id ? "↳ " : ""}
                     {t.goal}
                   </span>
@@ -1131,7 +1177,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                             ? "Running"
                             : t.status}
                   </span>
-                  {t.created_at_ms && (
+                  {t.created_at_ms && isLive && (
                     <span className="fd-ms-task-time">
                       {formatElapsed(t.created_at_ms, t.completed_at_ms)}
                     </span>

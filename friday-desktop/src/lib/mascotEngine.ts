@@ -35,10 +35,16 @@ export type MascotEventId =
   | "activity.break_gentle"
   | "activity.break_strong"
   | "friday.processing"
+  | "friday.working"
+  | "friday.attention"
+  | "friday.recovery"
+  | "friday.interrupted"
+  | "friday.idle"
   | "friday.done"
   | "friday.error"
   | "friday.offline"
   | "friday.reconnected"
+  | "presence.returning_context"
   | "system.resource_warn"
   | "system.battery_low"
   | "mascot.goodbye"
@@ -310,9 +316,83 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "thinking",
     cooldownMs: 4_000,
     variants: {
-      calm: ["Processing…"],
-      friendly: ["Thinking through that…"],
-      playful: ["On it — let me check…"],
+      calm: ["Working on it.", "Checking that now."],
+      friendly: ["On it — give me a second.", "Working on that now."],
+      playful: ["On it — let me check.", "Taking a quick look."],
+    },
+  },
+  "friday.working": {
+    category: "activity",
+    priority: "low",
+    pose: "thinking",
+    expression: "thinking",
+    cooldownMs: 6_000,
+    variants: {
+      calm: ["Working on it.", "Checking {app}.", "Almost there."],
+      friendly: ["Checking {app} now.", "Working on it — almost there.", "Still on {app}."],
+      playful: ["Handling {app} now.", "Almost got it wrapped up."],
+    },
+  },
+  "friday.attention": {
+    category: "reminder",
+    priority: "high",
+    pose: "reminder",
+    expression: "curious",
+    cooldownMs: 4_000,
+    instant: true,
+    variants: {
+      calm: ["Can you confirm this?", "Need your input before continuing."],
+      friendly: ["Need your help with this one.", "Which result did you mean?", "Can you confirm this?"],
+      playful: ["Quick call needed — which one did you mean?", "Need a quick nod before I continue."],
+    },
+  },
+  "friday.recovery": {
+    category: "system",
+    priority: "normal",
+    pose: "thinking",
+    expression: "curious",
+    cooldownMs: 6_000,
+    variants: {
+      calm: ["That didn't go through. Trying another route.", "Lost the window. Recovering."],
+      friendly: ["I lost the window. Let me recover.", "That didn't go through. Trying another route."],
+      playful: ["Hit a bump — switching to a safer route.", "Window moved on me. Re-checking."],
+    },
+  },
+  "friday.interrupted": {
+    category: "reaction",
+    priority: "high",
+    pose: "peek",
+    expression: "listening",
+    cooldownMs: 1_200,
+    instant: true,
+    variants: {
+      calm: ["Stopping that.", "Letting go of the controls."],
+      friendly: ["Stopping that.", "Got it. I'll let go of the controls."],
+      playful: ["Hands off — all yours.", "Stopped right there."],
+    },
+  },
+  "friday.idle": {
+    category: "activity",
+    priority: "low",
+    pose: "peek",
+    expression: "neutral",
+    cooldownMs: 180_000,
+    variants: {
+      calm: ["I'm here when you need me.", "Standing by."],
+      friendly: ["Take your time.", "I'm here when you need me."],
+      playful: ["No rush — standing by.", "Ping me whenever you're ready."],
+    },
+  },
+  "presence.returning_context": {
+    category: "welcome",
+    priority: "normal",
+    pose: "welcome",
+    expression: "happy",
+    cooldownMs: 180_000,
+    variants: {
+      calm: ["Welcome back. {detail}", "You're back. {detail}"],
+      friendly: ["Welcome back. {detail}", "Good to have you back. {detail}"],
+      playful: ["You're back. {detail}", "Welcome back — {detail}"],
     },
   },
   "friday.done": {
@@ -322,9 +402,9 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "happy",
     cooldownMs: 6_000,
     variants: {
-      calm: ["Done."],
-      friendly: ["All set."],
-      playful: ["Done and dusted!"],
+      calm: ["Done.", "All set."],
+      friendly: ["All done.", "That worked.", "You're set."],
+      playful: ["All done — you're good to go.", "That worked cleanly."],
     },
   },
   "friday.error": {
@@ -428,6 +508,23 @@ export function interpolateMessage(template: string, ctx: ReactionContext): stri
     .replace(/\{battery\}/g, String(ctx.batteryPct ?? 15))
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function buildVerifiedPresenceDetail(facts: {
+  spotifyPlayingVerified?: boolean;
+  documentSavedVerified?: boolean;
+  documentName?: string;
+  taskFinishedVerified?: boolean;
+  taskLabel?: string;
+}): string | null {
+  if (facts.spotifyPlayingVerified) return "Spotify is still playing.";
+  if (facts.documentSavedVerified) {
+    return facts.documentName ? `${facts.documentName} is saved.` : "The document is saved.";
+  }
+  if (facts.taskFinishedVerified && facts.taskLabel) {
+    return `${facts.taskLabel} finished while you were away.`;
+  }
+  return null;
 }
 
 export function isQuietHours(
