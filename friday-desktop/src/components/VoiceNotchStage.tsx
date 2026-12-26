@@ -591,7 +591,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
         (view.hasFocusedTask ? humanizePipelineText(view.executionHeadline) : "Ready whenever you are.");
 
   return (
-    <div className="fd-voice-stage fd-ms-workspace fade-in" data-voice-state={mappedState}>
+    <div className="fd-voice-stage fd-ms-workspace" data-voice-state={mappedState}>
       {/* 1. Top Control Bar: Status, Active Context, Mode & Session Controls */}
       <div className="fd-ms-header">
         <div className="fd-row-gap" style={{ gap: 6, minWidth: 0 }}>

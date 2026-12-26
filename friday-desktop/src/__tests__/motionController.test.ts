@@ -22,5 +22,14 @@ describe("Unified Island Motion Controller", () => {
     expect(mediaLyrics.width).toBeGreaterThan(media.width);
     expect(mediaLyrics.height).toBe(media.height);
     expect(chat.height).toBeGreaterThan(media.height);
+
+    const voice = getTargetExpandedDimensions("media", {
+      chatOpen: false,
+      lyricsOpen: false,
+      voiceBusy: true,
+    });
+    // Keeps footer controls unclipped while fitting within the 420px canvas (even with 10px floating offset)
+    expect(voice.height).toBeGreaterThanOrEqual(376);
+    expect(voice.height).toBeLessThanOrEqual(410);
   });
 });

@@ -404,6 +404,20 @@ export function normalizeVoiceMode(raw: unknown): VoiceCaptureMode {
   return "command";
 }
 
+const ACTIVE_VOICE_TURN_STATES: ReadonlySet<VoiceState> = new Set<VoiceState>([
+  "initializing_mic",
+  "connecting_provider",
+  "wake_detected",
+  "listening",
+  "speech_detected",
+  "transcribing",
+  "speaking",
+]);
+
+function isActiveVoiceTurnState(state: VoiceState): boolean {
+  return ACTIVE_VOICE_TURN_STATES.has(state);
+}
+
 export class FridayVoiceController {
   private settings: DesktopSettings;
   private snapshot: VoiceSnapshot = createInitialVoiceSnapshot();
@@ -419,6 +433,8 @@ export class FridayVoiceController {
   private firstPartialRecorded = false;
   private lastTurnWasConversational = false;
   private idleReturnTimer: number | null = null;
+  private lastLevelEmitAt = 0;
+  private lastLevelEmitted = 0;
 
   // Dynamic contextual vocabulary, installed app catalog & registered native protocols
   private cachedAppNames: string[] = [];
@@ -633,23 +649,26 @@ export class FridayVoiceController {
     const awaiting = task.steps.some((s) => s.status === "awaiting_approval");
     const verified = task.status === "verified";
     const running = task.status === "running" || task.status === "started" || task.status === "planned";
+    const voiceTurnActive = isActiveVoiceTurnState(this.snapshot.state);
     const nextState: VoiceState = awaiting
       ? "awaiting_confirmation"
-      : verified
-        ? "completed"
-        : task.status === "failed"
-          ? "error"
-          : task.status === "cancelled"
-            ? "cancelled"
-            : running
-              ? this.snapshot.state === "listening" || this.snapshot.state === "speech_detected" || this.snapshot.state === "speaking"
-                ? this.snapshot.state
-                : "executing"
-              : this.snapshot.state;
+      : running
+        ? voiceTurnActive
+          ? this.snapshot.state
+          : "executing"
+        : voiceTurnActive
+          ? this.snapshot.state
+          : verified
+            ? "completed"
+            : task.status === "failed"
+              ? "error"
+              : task.status === "cancelled"
+                ? "cancelled"
+                : this.snapshot.state;
     const hasLive = activeList.length > 0 || running || awaiting;
     this.emit({
       state: nextState,
-      voiceSessionActive: hasLive ? true : false,
+      voiceSessionActive: hasLive || voiceTurnActive || this.ttsPlaying || Boolean(this.activeReqId),
       conversationId: this.conversationClient.getConversationId(),
       activeTask: task,
       activeTasks: activeList,
@@ -667,7 +686,7 @@ export class FridayVoiceController {
         steps: this.mapCoordinatorSteps(task),
       },
     });
-    if (!hasLive && !this.ttsPlaying && !this.activeReqId) {
+    if (!hasLive && !voiceTurnActive && !this.ttsPlaying && !this.activeReqId) {
       this.scheduleReturnToIdle(verified ? 1200 : 2200, this.generation);
     }
   }
@@ -686,10 +705,11 @@ export class FridayVoiceController {
     if (dlg.mode === "wake_ack") {
       patch.wakeAckText = dlg.display_text;
     }
+    const voiceTurnActive = isActiveVoiceTurnState(this.snapshot.state);
     if (dlg.category === "clarification_question") {
-      patch.state = "clarifying";
       patch.clarificationReason = dlg.display_text;
-    } else if (dlg.category === "completion_summary") {
+      if (!voiceTurnActive) patch.state = "clarifying";
+    } else if (dlg.category === "completion_summary" && !voiceTurnActive) {
       patch.state = "completed";
     }
     this.emit(patch);
@@ -860,8 +880,7 @@ export class FridayVoiceController {
         this.snapshot.activeTasks.length > 0 ||
         this.snapshot.pendingOptions.length > 0 ||
         this.snapshot.action?.pendingConfirmation ||
-        this.snapshot.state === "listening" ||
-        this.snapshot.state === "speech_detected" ||
+        isActiveVoiceTurnState(this.snapshot.state) ||
         this.snapshot.state === "executing" ||
         this.snapshot.state === "thinking" ||
         this.snapshot.state === "understanding" ||
@@ -1394,6 +1413,15 @@ export class FridayVoiceController {
           speechActive && (this.snapshot.state === "listening" || this.snapshot.state === "initializing_mic")
             ? "speech_detected"
             : this.snapshot.state;
+        const nowTs = Date.now();
+        const stateChanged = nextState !== this.snapshot.state;
+        const droppedToZero = level === 0 && this.lastLevelEmitted > 0;
+        const levelDelta = Math.abs(level - this.lastLevelEmitted);
+        if (!stateChanged && !droppedToZero && (nowTs - this.lastLevelEmitAt < 60 || levelDelta < 0.015)) {
+          return;
+        }
+        this.lastLevelEmitAt = nowTs;
+        this.lastLevelEmitted = level;
         this.emit({
           state: nextState,
           micLevel: level,
@@ -3664,7 +3692,15 @@ export class FridayVoiceController {
       return;
     }
     if (type === "mic_level") {
-      this.emit({ micLevel: Number(evt.level ?? 0) });
+      const level = Number(evt.level ?? 0);
+      const nowTs = Date.now();
+      const droppedToZero = level === 0 && this.lastLevelEmitted > 0;
+      if (!droppedToZero && (nowTs - this.lastLevelEmitAt < 60 || Math.abs(level - this.lastLevelEmitted) < 0.015)) {
+        return;
+      }
+      this.lastLevelEmitAt = nowTs;
+      this.lastLevelEmitted = level;
+      this.emit({ micLevel: level });
       return;
     }
     if (type === "session_started") {

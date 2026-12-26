@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_SETTINGS } from "../lib/bridge";
 import { selectBestMicrophoneId, uint8ToBase64, type MicDeviceInfo } from "../lib/audioPipeline";
 import { classifyIntent } from "../lib/capabilityRouter";
 import { buildContextualVocabulary, interpretTranscript } from "../lib/voiceContext";
@@ -6,6 +7,7 @@ import {
   createInitialVoiceSnapshot,
   encodePcm16Wav,
   extractReadySentences,
+  FridayVoiceController,
   matchWakePhrase,
   stabilizePartialTranscript,
   voiceStateToExpression,
@@ -157,5 +159,91 @@ describe("voiceController helpers", () => {
     expect(snap.voiceName).toBe("Jess");
     expect(snap.ttsError).toBeNull();
     expect(snap.canRetryTts).toBe(false);
+  });
+});
+
+describe("FridayVoiceController active-turn blink guard", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not clobber active listening state when terminal coordinator task or dialogue arrives", () => {
+    vi.useFakeTimers();
+    const ctrl = new FridayVoiceController({ ...DEFAULT_SETTINGS });
+    const internal = ctrl as unknown as {
+      emit: (patch: Record<string, unknown>) => void;
+      handleCoordinatorTaskUpdate: (
+        task: Record<string, unknown>,
+        allTasks?: { active: Record<string, unknown>[]; recent: Record<string, unknown>[] },
+      ) => void;
+      handleCoordinatorDialogue: (dlg: Record<string, unknown>, task: Record<string, unknown> | null) => void;
+    };
+
+    internal.emit({ state: "listening", voiceSessionActive: true });
+
+    const cancelledTask = {
+      task_id: "tsk-cancelled-1",
+      conversation_id: "c1",
+      goal: "Spotify. Open Spotify.",
+      domain: "general",
+      target_app: "Spotify",
+      plan_version: 1,
+      status: "cancelled",
+      no_modify_constraint: false,
+      steps: [],
+      findings_summary: "",
+      recommended_next_step: "",
+      updated_at_ms: Date.now(),
+    };
+
+    internal.handleCoordinatorTaskUpdate(cancelledTask, { active: [], recent: [cancelledTask] });
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().voiceSessionActive).toBe(true);
+    expect(ctrl.getSnapshot().recentTasks).toHaveLength(1);
+
+    internal.handleCoordinatorDialogue(
+      {
+        response_id: "dlg-1",
+        category: "completion_summary",
+        priority: "background",
+        display_text: "Spotify is already open.",
+        spoken_text: "",
+        speakable: false,
+      },
+      cancelledTask,
+    );
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().responseText).toBe("Spotify is already open.");
+
+    // Must not blink back to idle after the 2200ms terminal timer window
+    vi.advanceTimersByTime(5000);
+    expect(ctrl.getSnapshot().state).toBe("listening");
+
+    ctrl.dispose();
+  });
+
+  it("throttles rapid mic_level daemon bursts while still allowing clean drop to zero", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const ctrl = new FridayVoiceController({ ...DEFAULT_SETTINGS });
+    const internal = ctrl as unknown as {
+      handleDaemonEvent: (evt: Record<string, unknown>) => void;
+    };
+    const seen: number[] = [];
+    const unsub = ctrl.subscribe((s) => seen.push(s.micLevel));
+
+    internal.handleDaemonEvent({ type: "mic_level", level: 0.4 });
+    vi.setSystemTime(1020);
+    internal.handleDaemonEvent({ type: "mic_level", level: 0.6 }); // within 60ms window -> dropped
+    vi.setSystemTime(1070);
+    internal.handleDaemonEvent({ type: "mic_level", level: 0.405 }); // delta < 0.015 -> dropped
+    vi.setSystemTime(1080);
+    internal.handleDaemonEvent({ type: "mic_level", level: 0.62 }); // allowed
+    vi.setSystemTime(1090);
+    internal.handleDaemonEvent({ type: "mic_level", level: 0 }); // drop-to-zero always allowed
+
+    expect(seen).toEqual([0, 0.4, 0.62, 0]);
+    unsub();
+    ctrl.dispose();
   });
 });

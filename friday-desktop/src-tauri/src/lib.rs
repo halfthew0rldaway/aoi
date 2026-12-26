@@ -1764,10 +1764,11 @@ fn set_overlay_transient_activity(app: AppHandle, state: State<'_, AppState>, ac
     let (policy, changed) = state.overlay.evaluate_and_update(&env, &cfg, pinned);
     if !state.overlay.is_user_hidden() {
         if let Some(island) = app.get_webview_window("island") {
-            if policy.island_visible {
+            let currently_visible = island.is_visible().unwrap_or(false);
+            if policy.island_visible && !currently_visible {
                 let _ = island.show();
                 ensure_topmost_no_activate(&island);
-            } else {
+            } else if !policy.island_visible && currently_visible {
                 let _ = island.hide();
             }
         }

@@ -863,7 +863,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   }, [emitMascotReaction]);
 
   const voiceBusyRef = React.useRef(false);
-  voiceBusyRef.current = voiceSnap.state !== "idle";
+  voiceBusyRef.current = voiceSnap.state !== "idle" || voiceSnap.activeTasks.length > 0;
 
   React.useEffect(() => {
     if (canonicalOverlay) {
@@ -885,16 +885,13 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   React.useEffect(() => {
     const ctrl = new FridayVoiceController(latestSettingsRef.current);
     voiceCtrlRef.current = ctrl;
-    let prevBusy = false;
+    let prevState: VoiceSnapshot["state"] = ctrl.getSnapshot().state;
     const unsub = ctrl.subscribe((snap) => {
+      const stateChanged = snap.state !== prevState;
+      prevState = snap.state;
       setVoiceSnap(snap);
-      const isBusy =
-        snap.state !== "idle" || snap.voiceSessionActive || snap.activeTasks.length > 0;
-      if (isBusy !== prevBusy) {
-        prevBusy = isBusy;
-        void desktopBridge.setOverlayTransientActivity(isBusy);
-      }
-      if (isBusy) {
+      const isBusy = snap.state !== "idle" || snap.activeTasks.length > 0;
+      if (isBusy && stateChanged) {
         setExpression(voiceStateToExpression(snap.state));
         const pol = overlayPolicyRef.current;
         const cfg = latestSettingsRef.current;
@@ -905,15 +902,14 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           !cfg.voiceGameModeManualOverride;
         if ((snap.state === "wake_detected" || snap.state === "listening") && !blockedByGamePolicy) {
           // Expand Notch visually WITHOUT calling setIslandFocusable(true) so user keeps keyboard focus!
-          setIslandState("expanded");
+          // Never demote an already-pinned or chat_open island back to plain "expanded".
+          setIslandState((cur) => (cur === "pinned" || cur === "chat_open" ? cur : "expanded"));
         }
       }
     });
     ctrl.syncWakeListener();
     return () => {
-      if (prevBusy) {
-        void desktopBridge.setOverlayTransientActivity(false);
-      }
+      void desktopBridge.setOverlayTransientActivity(false);
       unsub();
       ctrl.dispose();
       if (voiceCtrlRef.current === ctrl) {

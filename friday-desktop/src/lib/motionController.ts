@@ -42,7 +42,7 @@ export function getTargetExpandedDimensions(
   }
   // Multi-Stream Voice Activity Workspace (Streams A–F + Active Tasks timeline + optional diagnostics bar)
   if (options.voiceBusy) {
-    return { width: 736, height: 366, radiusBottom: 20 };
+    return { width: 736, height: 378, radiusBottom: 20 };
   }
   const extraH =
     (options.contextStripRows === 2 ? 64 : options.contextStripRows === 1 ? 34 : 0) +
