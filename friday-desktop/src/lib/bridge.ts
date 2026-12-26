@@ -1215,6 +1215,166 @@ export const desktopBridge = {
       targetWindow: null,
       totalMs: 0,
     }),
+  openDesktopWorkspace: (params?: {
+    mode?: "observe" | "assist" | "direct_control";
+    targetKind?: "monitor" | "all" | "window";
+    targetId?: string;
+  }) =>
+    invokeSafe<import("../types").CaptureSessionStatus>("open_desktop_workspace", {
+      mode: params?.mode ?? "observe",
+      targetKind: params?.targetKind ?? "monitor",
+      targetId: params?.targetId ?? "primary",
+    }),
+  closeDesktopWorkspace: () =>
+    invokeSafe<import("../types").CaptureSessionStatus>("close_desktop_workspace"),
+  desktopListMonitorsDetailed: () =>
+    invokeSafe<import("../types").MonitorSummary>("desktop_list_monitors_detailed", undefined, {
+      monitors: [],
+      virtualDesktop: { x: 0, y: 0, width: 1920, height: 1080 },
+      primaryMonitorId: "",
+      captureLatencyMs: 0,
+    }),
+  desktopListWindowsDetailed: () =>
+    invokeSafe<import("../types").DetailedWindowInfo[]>("desktop_list_windows_detailed", undefined, []),
+  desktopManageWindow: (params: {
+    hwnd?: number;
+    query?: string;
+    action: string;
+    targetMonitor?: string;
+    snap?: string;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+  }) =>
+    invokeSafe<import("../types").WindowActionResult>("desktop_manage_window", {
+      hwnd: params.hwnd ?? null,
+      query: params.query ?? null,
+      action: params.action,
+      targetMonitor: params.targetMonitor ?? null,
+      snap: params.snap ?? null,
+      x: params.x ?? null,
+      y: params.y ?? null,
+      width: params.width ?? null,
+      height: params.height ?? null,
+    }, {
+      ok: false,
+      verified: false,
+      action: params.action,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      hwnd: params.hwnd ?? null,
+      windowTitle: null,
+      monitorId: null,
+      monitorLabel: null,
+      bounds: null,
+      minimized: false,
+      maximized: false,
+      durationMs: 0,
+    }),
+  desktopInspectUi: (params?: { hwnd?: number; query?: string; maxNodes?: number }) =>
+    invokeSafe<import("../types").UiInspectResult>("desktop_inspect_ui", {
+      hwnd: params?.hwnd ?? null,
+      query: params?.query ?? null,
+      maxNodes: params?.maxNodes ?? 80,
+    }, {
+      ok: false,
+      hwnd: 0,
+      windowTitle: "",
+      rectFingerprint: "",
+      windowBounds: [0, 0, 0, 0],
+      elementCount: 0,
+      elements: [],
+      truncated: false,
+      durationMs: 0,
+      error: "Desktop runtime unavailable",
+    }),
+  desktopClickElement: (params: {
+    hwnd?: number;
+    query?: string;
+    elementNameOrId: string;
+    expectedFingerprint?: string;
+  }) =>
+    invokeSafe<import("../types").DirectInputResult>("desktop_click_element", {
+      hwnd: params.hwnd ?? null,
+      query: params.query ?? null,
+      elementNameOrId: params.elementNameOrId,
+      expectedFingerprint: params.expectedFingerprint ?? null,
+    }, {
+      ok: false,
+      verified: false,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      physicalX: null,
+      physicalY: null,
+      blockedReason: "runtime_unavailable",
+      durationMs: 0,
+    }),
+  desktopConfigureCapture: (params: {
+    authorized: boolean;
+    mode: "idle" | "observe" | "assist" | "direct_control";
+    targetKind: "monitor" | "all" | "window";
+    targetId: string;
+    maxWidth?: number;
+  }) =>
+    invokeSafe<import("../types").CaptureSessionStatus>("desktop_configure_capture", {
+      authorized: params.authorized,
+      mode: params.mode,
+      targetKind: params.targetKind,
+      targetId: params.targetId,
+      maxWidth: params.maxWidth ?? null,
+    }),
+  desktopCaptureStatus: () =>
+    invokeSafe<import("../types").CaptureSessionStatus>("desktop_capture_status"),
+  desktopStopCapture: () =>
+    invokeSafe<import("../types").CaptureSessionStatus>("desktop_stop_capture"),
+  desktopCaptureFrame: (params?: {
+    overrideKind?: "monitor" | "all" | "window";
+    overrideTarget?: string;
+    maxWidthOverride?: number;
+    force?: boolean;
+  }) =>
+    invokeSafe<import("../types").DesktopFrameResponse>("desktop_capture_frame", {
+      overrideKind: params?.overrideKind ?? null,
+      overrideTarget: params?.overrideTarget ?? null,
+      maxWidthOverride: params?.maxWidthOverride ?? null,
+      force: params?.force ?? false,
+    }),
+  desktopDispatchInput: (request: {
+    action: "click" | "double_click" | "right_click" | "move" | "scroll" | "key_tap" | "hotkey" | "type_text";
+    x?: number;
+    y?: number;
+    scrollDelta?: number;
+    text?: string;
+    keys?: string[];
+    expectedHwnd?: number;
+    expectedFingerprint?: string;
+    directControlAuthorized: boolean;
+  }) =>
+    invokeSafe<import("../types").DirectInputResult>("desktop_dispatch_input", {
+      request: {
+        action: request.action,
+        x: request.x ?? null,
+        y: request.y ?? null,
+        scrollDelta: request.scrollDelta ?? null,
+        text: request.text ?? null,
+        keys: request.keys ?? null,
+        expectedHwnd: request.expectedHwnd ?? null,
+        expectedFingerprint: request.expectedFingerprint ?? null,
+        directControlAuthorized: request.directControlAuthorized,
+      },
+    }, {
+      ok: false,
+      verified: false,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      physicalX: null,
+      physicalY: null,
+      blockedReason: "runtime_unavailable",
+      durationMs: 0,
+    }),
+  listenDesktopCaptureStatus: (cb: (status: import("../types").CaptureSessionStatus) => void) =>
+    desktopBridge.listen<import("../types").CaptureSessionStatus>("desktop-capture-status-changed", cb),
   localOpenFolder: (folder: string) =>
     invokeSafe<{
       ok: boolean;

@@ -58,6 +58,23 @@
         "shadow": true,
         "visible": false,
         "center": true
+      },
+      {
+        "label": "desktop_workspace",
+        "title": "Friday Live Desktop",
+        "url": "index.html?surface=workspace",
+        "width": 980,
+        "height": 640,
+        "minWidth": 720,
+        "minHeight": 480,
+        "resizable": true,
+        "decorations": false,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "shadow": true,
+        "visible": false,
+        "center": true
       }
     ],
     "security": {

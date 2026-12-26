@@ -40,6 +40,7 @@ from app_context import (
     WorkflowContext,
 )
 from capability_registry import CAPABILITY_REGISTRY
+from desktop_execution import parse_window_or_monitor_command
 from device_routing import (
     DeviceRecord,
     ExecutionTargetDecision,
@@ -3054,6 +3055,93 @@ class ConversationCoordinator:
         # Word document authoring, browser search/open/summarize, media controls, pronouns,
         # and volume control.
         if not slot_res.handled:
+            win_cmd = parse_window_or_monitor_command(
+                effective_text,
+                active_app=st.app_context.last_launched_app or "",
+            )
+            if win_cmd is not None and not device_decision.explicit_override:
+                self.record_stream_health("understanding", ok=True)
+                if device_decision.blocked:
+                    dlg = self._emit_dialogue(
+                        st,
+                        category="important_warning",
+                        display_text=device_decision.blocked_reason,
+                        turn_id=turn_id,
+                        priority="interactive",
+                    )
+                    out = self._build_utterance_response(
+                        st,
+                        InterpretedUtterance(
+                            raw_transcript=raw_transcript,
+                            interpreted_intent=f"window_mgmt:{win_cmd.action}:device_unavailable",
+                            turn_kind="new_request",
+                            domain="device_unavailable",
+                        ),
+                        dlg,
+                        turn_id,
+                    )
+                    out["device_routing"] = device_decision.to_audit(
+                        dispatch_status="blocked",
+                        failure_reason=device_decision.blocked_reason,
+                    )
+                    return out
+
+                cap_map = {
+                    "list_monitors": "local.desktop.list_monitors",
+                    "list_windows": "local.desktop.list_windows",
+                    "inspect_ui": "local.desktop.inspect_ui",
+                }
+                cap = cap_map.get(win_cmd.action, "local.desktop.manage_window")
+                step_args: dict[str, Any] = {
+                    "action": win_cmd.action,
+                    "target": win_cmd.target_app,
+                    "target_monitor": win_cmd.target_monitor,
+                    "snap": win_cmd.snap,
+                    "progress_text": win_cmd.progress_text,
+                }
+                task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+                step = PlanStep(
+                    step_id="s-win-mgmt",
+                    title=win_cmd.human_label,
+                    capability=cap,
+                    executor_target="desktop_local" if desktop_connected else "bridge",
+                    args=step_args,
+                    risk_class="reversible_local",
+                    completion_criteria="window_verified",
+                    timeout_s=6.0,
+                )
+                plan = TaskPlan(
+                    task_id=task_id,
+                    conversation_id=st.conversation_id,
+                    goal=win_cmd.human_label,
+                    required_outcome=win_cmd.human_label,
+                    target_app=win_cmd.target_app or "Desktop",
+                    domain="desktop_window",
+                    fast_path=True,
+                    steps=[step],
+                    owner_client_id=client_id,
+                )
+                plan.apply_device_decision(device_decision, capability=cap)
+                return await self._register_and_launch_plan(
+                    st=st,
+                    plan=plan,
+                    interpreted=InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent=f"window_mgmt:{win_cmd.action}",
+                        turn_kind="new_request",
+                        domain="desktop_window",
+                        entities={
+                            "action": win_cmd.action,
+                            "target_app": win_cmd.target_app,
+                            "target_monitor": win_cmd.target_monitor,
+                            "snap": win_cmd.snap,
+                        },
+                    ),
+                    ack_text=win_cmd.progress_text or "On it.",
+                    turn_id=turn_id,
+                    t_start=t_start,
+                )
+
             active_t = st.active_task()
             active_task_app = active_t.target_app if active_t and active_t.status not in TERMINAL_TASK_STATUSES else None
             ctx_res = ContextualTargetResolver.interpret(
@@ -6190,6 +6278,18 @@ class ConversationCoordinator:
                 },
             }
 
+        if cap == "desktop.browser.navigate":
+            from browser_automation import navigate_and_extract
+
+            url = str(step.args.get("url") or "")
+            res = await navigate_and_extract(url)
+            return {
+                "ok": bool(res.get("ok")),
+                "summary": f"Loaded {res.get('title') or url}." if res.get("ok") else str(res.get("error") or "Browser navigation failed."),
+                "error": None if res.get("ok") else str(res.get("error") or "playwright_failed"),
+                "evidence": res,
+            }
+
         if cap in {
             "local.app.play_media",
             "local.spotify.play",
@@ -6203,6 +6303,11 @@ class ConversationCoordinator:
             "local.word.save_doc",
             "local.desktop.focus_window",
             "local.desktop.type_text",
+            "local.desktop.list_monitors",
+            "local.desktop.list_windows",
+            "local.desktop.manage_window",
+            "local.desktop.inspect_ui",
+            "local.desktop.click_element",
         }:
             return {
                 "ok": False,

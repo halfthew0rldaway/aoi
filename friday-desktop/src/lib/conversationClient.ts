@@ -1209,6 +1209,120 @@ export class DesktopConversationClient {
               adapter: "win32_sendinput",
               target_window: res.targetWindow || null,
               verified: res.verified,
+              duration_ms: res.totalMs,
+            },
+          };
+        }
+        case "local.desktop.list_monitors": {
+          const summary = await desktopBridge.desktopListMonitorsDetailed();
+          const desc = summary.monitors
+            .map((m) => `${m.label}: ${m.width}×${m.height} (${m.orientation}, ${Math.round(m.scaleFactor * 100)}%)`)
+            .join(" · ");
+          return {
+            ok: summary.monitors.length > 0,
+            summary: desc || "No displays detected.",
+            evidence: {
+              adapter: "win32_enum_display_monitors",
+              monitors: summary.monitors,
+              virtual_desktop: summary.virtualDesktop,
+              duration_ms: summary.captureLatencyMs,
+              verified: summary.monitors.length > 0,
+            },
+          };
+        }
+        case "local.desktop.list_windows": {
+          const wins = await desktopBridge.desktopListWindowsDetailed();
+          const targetMon = String(step.args?.target_monitor || "").toLowerCase();
+          const filtered = targetMon
+            ? wins.filter(
+                (w) =>
+                  w.monitorLabel.toLowerCase().includes(targetMon) ||
+                  w.monitorId.toLowerCase() === targetMon,
+              )
+            : wins;
+          const list = (filtered.length > 0 ? filtered : wins)
+            .slice(0, 8)
+            .map((w) => `${w.title} (${w.monitorLabel})`)
+            .join(", ");
+          return {
+            ok: true,
+            summary: list || "No visible windows found.",
+            evidence: {
+              adapter: "win32_enum_windows",
+              window_count: filtered.length,
+              windows: filtered.slice(0, 12),
+              verified: true,
+            },
+          };
+        }
+        case "local.desktop.manage_window": {
+          const action = String(step.args?.action || "activate");
+          const target = typeof step.args?.target === "string" ? step.args.target : undefined;
+          const targetMonitor = typeof step.args?.target_monitor === "string" && step.args.target_monitor ? step.args.target_monitor : undefined;
+          const snap = typeof step.args?.snap === "string" && step.args.snap ? step.args.snap : undefined;
+          const res = await desktopBridge.desktopManageWindow({
+            query: target,
+            action,
+            targetMonitor,
+            snap,
+          });
+          return {
+            ok: res.ok,
+            summary: res.message,
+            error: res.ok ? undefined : res.message,
+            evidence: {
+              adapter: "win32_window_manager",
+              action: res.action,
+              hwnd: res.hwnd ?? null,
+              window_title: res.windowTitle ?? null,
+              monitor_id: res.monitorId ?? null,
+              monitor_label: res.monitorLabel ?? null,
+              bounds: res.bounds ?? null,
+              maximized: res.maximized,
+              minimized: res.minimized,
+              verified: res.verified,
+              duration_ms: res.durationMs,
+            },
+          };
+        }
+        case "local.desktop.inspect_ui": {
+          const target = typeof step.args?.target === "string" ? step.args.target : undefined;
+          const res = await desktopBridge.desktopInspectUi({ query: target, maxNodes: 60 });
+          return {
+            ok: res.ok,
+            summary: res.ok
+              ? `Found ${res.elementCount} accessible controls in ${res.windowTitle} (${res.durationMs}ms).`
+              : res.error || "UI inspection failed.",
+            error: res.ok ? undefined : res.error || "ui_inspect_failed",
+            evidence: {
+              adapter: "win32_inproc_uia",
+              hwnd: res.hwnd,
+              rect_fingerprint: res.rectFingerprint,
+              element_count: res.elementCount,
+              elements: res.elements.slice(0, 20),
+              duration_ms: res.durationMs,
+              verified: res.ok,
+            },
+          };
+        }
+        case "local.desktop.click_element": {
+          const target = typeof step.args?.target === "string" ? step.args.target : undefined;
+          const element = String(step.args?.element || "");
+          const fp = typeof step.args?.expected_fingerprint === "string" ? step.args.expected_fingerprint : undefined;
+          const res = await desktopBridge.desktopClickElement({
+            query: target,
+            elementNameOrId: element,
+            expectedFingerprint: fp,
+          });
+          return {
+            ok: res.ok,
+            summary: res.message,
+            error: res.ok ? undefined : res.message,
+            evidence: {
+              adapter: "win32_inproc_uia_or_guarded_click",
+              status: res.status,
+              verified: res.verified,
+              duration_ms: res.durationMs,
             },
           };
         }

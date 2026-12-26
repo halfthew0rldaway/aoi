@@ -1023,3 +1023,155 @@ export interface SystemHealthDiagnostics {
   recentEvents: SystemHealthEvent[];
   lastError?: string | null;
 }
+
+export interface VirtualDesktopBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DetailedMonitorInfo {
+  index: number;
+  monitorId: string;
+  label: string;
+  deviceName: string;
+  primary: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  workX: number;
+  workY: number;
+  workW: number;
+  workH: number;
+  scaleFactor: number;
+  refreshHz: number;
+  rotationDeg: number;
+  orientation: "landscape" | "portrait" | string;
+  positionTags: string[];
+}
+
+export interface MonitorSummary {
+  monitors: DetailedMonitorInfo[];
+  virtualDesktop: VirtualDesktopBounds;
+  primaryMonitorId: string;
+  captureLatencyMs: number;
+}
+
+export interface DetailedWindowInfo {
+  hwnd: number;
+  pid: number;
+  exeName: string;
+  title: string;
+  monitorId: string;
+  monitorLabel: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  minimized: boolean;
+  maximized: boolean;
+  foreground: boolean;
+  rectFingerprint: string;
+}
+
+export interface WindowActionResult {
+  ok: boolean;
+  verified: boolean;
+  action: string;
+  status: string;
+  message: string;
+  hwnd?: number | null;
+  windowTitle?: string | null;
+  monitorId?: string | null;
+  monitorLabel?: string | null;
+  bounds?: [number, number, number, number] | null;
+  minimized: boolean;
+  maximized: boolean;
+  durationMs: number;
+}
+
+export interface UiElementInfo {
+  name: string;
+  controlType: string;
+  automationId: string;
+  bounds: [number, number, number, number];
+  enabled: boolean;
+  focused: boolean;
+  isPassword: boolean;
+  canInvoke: boolean;
+  canValue: boolean;
+  valuePreview?: string | null;
+}
+
+export interface UiInspectResult {
+  ok: boolean;
+  hwnd: number;
+  windowTitle: string;
+  rectFingerprint: string;
+  windowBounds: [number, number, number, number];
+  elementCount: number;
+  elements: UiElementInfo[];
+  truncated: boolean;
+  durationMs: number;
+  error?: string | null;
+}
+
+export type DesktopInteractionMode = "idle" | "observe" | "assist" | "direct_control";
+export type DesktopCaptureTargetKind = "monitor" | "all" | "window";
+
+export interface CaptureSessionStatus {
+  authorized: boolean;
+  mode: DesktopInteractionMode;
+  targetKind: DesktopCaptureTargetKind;
+  targetId: string;
+  targetLabel: string;
+  maxWidth: number;
+  recommendedIntervalMs: number;
+  captureBackend: string;
+  wgcAvailable: boolean;
+  lastFrameId: number;
+  lastCaptureMs: number;
+  lastEncodeMs: number;
+  lastChangeRatio: number;
+  blockedReason?: string | null;
+}
+
+export interface DesktopFrameResponse {
+  ok: boolean;
+  frameId: number;
+  targetKind: DesktopCaptureTargetKind | string;
+  targetId: string;
+  targetLabel: string;
+  srcX: number;
+  srcY: number;
+  srcW: number;
+  srcH: number;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  changed: boolean;
+  changeRatio: number;
+  captureMs: number;
+  encodeMs: number;
+  format: string;
+  byteLen: number;
+  dataBase64?: string | null;
+  cursorX: number;
+  cursorY: number;
+  recommendedIntervalMs: number;
+  blockedReason?: string | null;
+  error?: string | null;
+}
+
+export interface DirectInputResult {
+  ok: boolean;
+  verified: boolean;
+  status: string;
+  message: string;
+  physicalX?: number | null;
+  physicalY?: number | null;
+  blockedReason?: string | null;
+  durationMs: number;
+}

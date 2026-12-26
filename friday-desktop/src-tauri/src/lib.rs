@@ -5,7 +5,9 @@ mod app_identity;
 mod canonical_state;
 mod clipboard;
 mod desktop_automation;
+mod desktop_vision;
 mod device_monitor;
+mod window_manager;
 mod gpu_resource_manager;
 mod local_actions;
 mod local_stt;
@@ -128,6 +130,7 @@ struct AppState {
     quick_captures: QuickCaptureStore,
     activity: ActivityTracker,
     workspace_monitor: WorkspaceMonitor,
+    desktop_vision: std::sync::Arc<desktop_vision::DesktopVisionService>,
 }
 
 fn build_canonical_snapshot(state: &AppState) -> CanonicalDesktopSnapshot {
@@ -2400,6 +2403,221 @@ async fn local_desktop_type_text(
 }
 
 #[tauri::command]
+fn open_desktop_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: Option<String>,
+    target_kind: Option<String>,
+    target_id: Option<String>,
+) -> Result<desktop_vision::CaptureSessionStatus, String> {
+    let status = state.desktop_vision.configure(
+        true,
+        mode.as_deref().unwrap_or("observe"),
+        target_kind.as_deref().unwrap_or("monitor"),
+        target_id.as_deref().unwrap_or("primary"),
+        None,
+    );
+    if let Some(w) = app.get_webview_window("desktop_workspace") {
+        let _ = w.unminimize();
+        let _ = w.center();
+        w.show().map_err(|e| e.to_string())?;
+        let _ = w.set_focus();
+    }
+    let _ = app.emit("desktop-capture-status-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn close_desktop_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<desktop_vision::CaptureSessionStatus, String> {
+    if let Some(w) = app.get_webview_window("desktop_workspace") {
+        let _ = w.hide();
+    }
+    let status = state.desktop_vision.stop();
+    let _ = app.emit("desktop-capture-status-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn desktop_list_monitors_detailed() -> window_manager::MonitorSummary {
+    window_manager::list_monitors_detailed()
+}
+
+#[tauri::command]
+fn desktop_list_windows_detailed() -> Vec<window_manager::DetailedWindowInfo> {
+    window_manager::list_windows_detailed()
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn desktop_manage_window(
+    hwnd: Option<isize>,
+    query: Option<String>,
+    action: String,
+    target_monitor: Option<String>,
+    snap: Option<String>,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: Option<i32>,
+    height: Option<i32>,
+) -> window_manager::WindowActionResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        window_manager::manage_window(
+            hwnd,
+            query.as_deref(),
+            &action,
+            target_monitor.as_deref(),
+            snap.as_deref(),
+            x,
+            y,
+            width,
+            height,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| window_manager::WindowActionResult {
+        ok: false,
+        verified: false,
+        action: "error".to_string(),
+        status: "failed".to_string(),
+        message: format!("Window manager task failed: {e}"),
+        hwnd,
+        window_title: None,
+        monitor_id: None,
+        monitor_label: None,
+        bounds: None,
+        minimized: false,
+        maximized: false,
+        duration_ms: 0,
+    })
+}
+
+#[tauri::command]
+async fn desktop_inspect_ui(
+    hwnd: Option<isize>,
+    query: Option<String>,
+    max_nodes: Option<usize>,
+) -> window_manager::UiInspectResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        window_manager::inspect_ui_elements(hwnd, query.as_deref(), max_nodes.unwrap_or(80))
+    })
+    .await
+    .unwrap_or_else(|e| window_manager::UiInspectResult {
+        ok: false,
+        hwnd: hwnd.unwrap_or(0),
+        window_title: String::new(),
+        rect_fingerprint: String::new(),
+        window_bounds: [0, 0, 0, 0],
+        element_count: 0,
+        elements: vec![],
+        truncated: false,
+        duration_ms: 0,
+        error: Some(format!("UI inspection task failed: {e}")),
+    })
+}
+
+#[tauri::command]
+async fn desktop_click_element(
+    hwnd: Option<isize>,
+    query: Option<String>,
+    element_name_or_id: String,
+    expected_fingerprint: Option<String>,
+) -> window_manager::DirectInputResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        window_manager::click_ui_element(
+            hwnd,
+            query.as_deref(),
+            &element_name_or_id,
+            expected_fingerprint.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|e| window_manager::DirectInputResult {
+        ok: false,
+        verified: false,
+        status: "failed".to_string(),
+        message: format!("UI click task failed: {e}"),
+        physical_x: None,
+        physical_y: None,
+        blocked_reason: None,
+        duration_ms: 0,
+    })
+}
+
+#[tauri::command]
+fn desktop_configure_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    authorized: bool,
+    mode: String,
+    target_kind: String,
+    target_id: String,
+    max_width: Option<u32>,
+) -> desktop_vision::CaptureSessionStatus {
+    let status = state
+        .desktop_vision
+        .configure(authorized, &mode, &target_kind, &target_id, max_width);
+    let _ = app.emit("desktop-capture-status-changed", &status);
+    status
+}
+
+#[tauri::command]
+fn desktop_capture_status(state: State<'_, AppState>) -> desktop_vision::CaptureSessionStatus {
+    state.desktop_vision.status()
+}
+
+#[tauri::command]
+fn desktop_stop_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> desktop_vision::CaptureSessionStatus {
+    let status = state.desktop_vision.stop();
+    let _ = app.emit("desktop-capture-status-changed", &status);
+    status
+}
+
+#[tauri::command]
+async fn desktop_capture_frame(
+    state: State<'_, AppState>,
+    override_kind: Option<String>,
+    override_target: Option<String>,
+    max_width_override: Option<u32>,
+    force: Option<bool>,
+) -> Result<desktop_vision::DesktopFrameResponse, String> {
+    let svc = state.desktop_vision.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        svc.capture_frame(
+            override_kind.as_deref(),
+            override_target.as_deref(),
+            max_width_override,
+            force.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| format!("Capture worker failed: {e}"))
+}
+
+#[tauri::command]
+async fn desktop_dispatch_input(
+    request: window_manager::DirectInputRequest,
+) -> window_manager::DirectInputResult {
+    tauri::async_runtime::spawn_blocking(move || window_manager::dispatch_direct_input(request))
+        .await
+        .unwrap_or_else(|e| window_manager::DirectInputResult {
+            ok: false,
+            verified: false,
+            status: "failed".to_string(),
+            message: format!("Direct input task failed: {e}"),
+            physical_x: None,
+            physical_y: None,
+            blocked_reason: None,
+            duration_ms: 0,
+        })
+}
+
+#[tauri::command]
 fn get_device_identity() -> serde_json::Value {
     let hostname = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -2702,6 +2920,7 @@ pub fn run() {
             quick_captures: QuickCaptureStore::new(),
             activity: initial_activity,
             workspace_monitor: WorkspaceMonitor::new(),
+            desktop_vision: std::sync::Arc::new(desktop_vision::DesktopVisionService::new()),
         })
         .setup(move |app| {
             // 1. Apply true Win32 DWM transparency & position FIXED 700x340 top-center Island canvas ONCE!
@@ -2784,10 +3003,28 @@ pub fn run() {
                 });
             }
 
+            // 2c. Live Desktop Workspace window — hide on close AND immediately stop screen capture!
+            if let Some(ws_win) = app.get_webview_window("desktop_workspace") {
+                apply_settings_window_chrome(&ws_win);
+                let ws_clone = ws_win.clone();
+                let ws_app = app.handle().clone();
+                ws_win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = ws_clone.hide();
+                        if let Some(st) = ws_app.try_state::<AppState>() {
+                            let status = st.desktop_vision.stop();
+                            let _ = ws_app.emit("desktop-capture-status-changed", &status);
+                        }
+                    }
+                });
+            }
+
             // 3. System Tray menu derived 100% from Canonical Application State
             let init_ov = if initial_settings.game_mode_manual { "gaming" } else { initial_settings.adaptive_mode_override.as_str() };
             let open_settings_item = MenuItem::with_id(app, "open_settings", "Settings...", true, None::<&str>)?;
             let open_activity_item = MenuItem::with_id(app, "open_activity", "Activity & Journal...", true, None::<&str>)?;
+            let open_workspace_item = MenuItem::with_id(app, "open_workspace", "Live Desktop Preview...", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let toggle_island = CheckMenuItem::with_id(app, "toggle_island", "Show Notch", true, true, None::<&str>)?;
             let toggle_lock_notch = CheckMenuItem::with_id(
@@ -2830,6 +3067,7 @@ pub fn run() {
                 &[
                     &open_settings_item,
                     &open_activity_item,
+                    &open_workspace_item,
                     &sep1,
                     &toggle_island,
                     &toggle_lock_notch,
@@ -2858,6 +3096,18 @@ pub fn run() {
                     }
                     "open_activity" => {
                         let _ = open_settings_window(app.clone(), Some("activity".to_string()));
+                    }
+                    "open_workspace" => {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            let status = st.desktop_vision.configure(true, "observe", "monitor", "primary", None);
+                            let _ = app.emit("desktop-capture-status-changed", &status);
+                        }
+                        if let Some(w) = app.get_webview_window("desktop_workspace") {
+                            let _ = w.unminimize();
+                            let _ = w.center();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
                     }
                     "toggle_island" => {
                         let _ = commit_canonical_state(app, |_cfg, user_hidden, _pinned| {
@@ -4048,6 +4298,18 @@ pub fn run() {
             local_spotify_play,
             local_desktop_focus_window,
             local_desktop_type_text,
+            open_desktop_workspace,
+            close_desktop_workspace,
+            desktop_list_monitors_detailed,
+            desktop_list_windows_detailed,
+            desktop_manage_window,
+            desktop_inspect_ui,
+            desktop_click_element,
+            desktop_configure_capture,
+            desktop_capture_status,
+            desktop_stop_capture,
+            desktop_capture_frame,
+            desktop_dispatch_input,
             get_device_identity,
             local_open_folder,
             local_list_apps,
@@ -4087,6 +4349,7 @@ pub fn run() {
                 if let Some(st) = app.try_state::<AppState>() {
                     st.voice_daemon.shutdown();
                     st.local_stt.shutdown();
+                    st.desktop_vision.stop();
                     st.activity.flush_now();
                     st.workspace_monitor.flush_now();
                 }

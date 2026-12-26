@@ -1,6 +1,7 @@
 import * as React from "react";
 import { DEFAULT_SETTINGS, desktopBridge } from "./lib/bridge";
 import { shouldAcceptCanonicalSnapshot } from "./lib/canonicalStore";
+import { DesktopWorkspaceSurface } from "./surfaces/DesktopWorkspaceSurface";
 import { IslandSurface } from "./surfaces/IslandSurface";
 import { MascotSurface } from "./surfaces/MascotSurface";
 import { SettingsSurface } from "./surfaces/SettingsSurface";
@@ -16,6 +17,7 @@ export function App() {
     const val = params.get("surface");
     if (val === "mascot") return "mascot";
     if (val === "settings") return "settings";
+    if (val === "workspace") return "workspace";
     return "island";
   }, []);
 
@@ -81,6 +83,9 @@ export function App() {
   }
   if (surface === "settings") {
     return <SettingsSurface settings={settings} onUpdateSettings={handleUpdateSettings} canonicalOverlay={overlay} />;
+  }
+  if (surface === "workspace") {
+    return <DesktopWorkspaceSurface settings={settings} />;
   }
   return <IslandSurface settings={settings} onUpdateSettings={handleUpdateSettings} canonicalOverlay={overlay} />;
 }

@@ -29,12 +29,14 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Monitor,
   RotateCcw,
   Settings,
   Square,
   X,
 } from "lucide-react";
 import type { DesktopSettings } from "../types";
+import { desktopBridge } from "../lib/bridge";
 import type { NotchInteractionState } from "../lib/miniskydiveAdapter";
 import type { VoiceSnapshot } from "../lib/voiceController";
 import type { VoiceCaptureMode } from "../lib/audioPipeline";
@@ -583,6 +585,22 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
         <div className="fd-row-gap" style={{ gap: 4, flexShrink: 0 }}>
           <button
             type="button"
+            className="fd-ms-detail-toggle"
+            onClick={() =>
+              void desktopBridge.openDesktopWorkspace({
+                mode: "observe",
+                targetKind: "monitor",
+                targetId: "primary",
+              })
+            }
+            title="Open live multi-monitor desktop preview (independent of Notch & mic)"
+          >
+            <Monitor size={10} />
+            <span>Live</span>
+          </button>
+
+          <button
+            type="button"
             className={`fd-ms-detail-toggle ${showDiagnostics ? "active" : ""}`}
             onClick={() => setShowDiagnostics((v) => !v)}
             title="Show or hide technical execution diagnostics"
@@ -923,7 +941,15 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
               >
                 {view.executionDetail ||
                   (view.executionActive
-                    ? `Working in ${view.executionTarget}…`
+                    ? String(
+                        voiceSnap.activeTask?.steps?.find(
+                          (s) => s.status === "running" || s.status === "awaiting_client",
+                        )?.args?.progress_text ||
+                          voiceSnap.activeTask?.steps?.find(
+                            (s) => s.status === "running" || s.status === "awaiting_client",
+                          )?.title ||
+                          `Working in ${view.executionTarget}…`,
+                      )
                     : view.executionHeadline)}
               </p>
 

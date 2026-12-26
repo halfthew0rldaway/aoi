@@ -92,6 +92,13 @@ ALLOWED_EVENT_TYPES = frozenset(
         "voice.playback_interrupted",
         "voice.playback_completed",
         "notch.state_changed",
+        # Live Desktop Vision & Multi-Monitor Automation Events
+        "desktop.capture_started",
+        "desktop.capture_stopped",
+        "desktop.monitor_changed",
+        "desktop.window_managed",
+        "desktop.ui_inspected",
+        "desktop.action_verified",
     }
 )
 
