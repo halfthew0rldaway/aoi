@@ -222,6 +222,49 @@ describe("FridayVoiceController active-turn blink guard", () => {
     ctrl.dispose();
   });
 
+  it("hydrates terminal snapshot silently while idle and clears stale pendingOptions hold", () => {
+    vi.useFakeTimers();
+    const ctrl = new FridayVoiceController({ ...DEFAULT_SETTINGS });
+    const internal = ctrl as unknown as {
+      emit: (patch: Record<string, unknown>) => void;
+      handleCoordinatorTaskUpdate: (
+        task: Record<string, unknown>,
+        allTasks?: { active: Record<string, unknown>[]; recent: Record<string, unknown>[] },
+      ) => void;
+      scheduleReturnToIdle: (delayMs: number, gen: number) => void;
+      generation: number;
+    };
+
+    const verifiedTask = {
+      task_id: "tsk-old-verified",
+      conversation_id: "c1",
+      goal: "Music request · Taylor Swift",
+      domain: "music",
+      target_app: "Spotify",
+      plan_version: 1,
+      status: "verified",
+      no_modify_constraint: false,
+      steps: [],
+      findings_summary: "",
+      recommended_next_step: "",
+      updated_at_ms: Date.now(),
+    };
+
+    // Cold-boot terminal snapshot must stay idle (no stuck "Done" pill)
+    internal.emit({ pendingOptions: ["Red (3:43)"] });
+    internal.handleCoordinatorTaskUpdate(verifiedTask, { active: [], recent: [verifiedTask] });
+    expect(ctrl.getSnapshot().state).toBe("idle");
+    expect(ctrl.getSnapshot().activeTask?.task_id).toBe("tsk-old-verified");
+
+    // If a real turn finishes in "completed" with leftover options, it must still return to idle
+    internal.emit({ state: "completed", pendingOptions: ["Red (3:43)"] });
+    internal.scheduleReturnToIdle(1200, internal.generation);
+    vi.advanceTimersByTime(1500);
+    expect(ctrl.getSnapshot().state).toBe("idle");
+
+    ctrl.dispose();
+  });
+
   it("throttles rapid mic_level daemon bursts while still allowing clean drop to zero", () => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);

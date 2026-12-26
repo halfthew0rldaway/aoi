@@ -649,14 +649,17 @@ export class FridayVoiceController {
     const awaiting = task.steps.some((s) => s.status === "awaiting_approval");
     const verified = task.status === "verified";
     const running = task.status === "running" || task.status === "started" || task.status === "planned";
+    const hasLive = activeList.length > 0 || running || awaiting;
     const voiceTurnActive = isActiveVoiceTurnState(this.snapshot.state);
+    const hydratingTerminalWhileIdle =
+      !hasLive && this.snapshot.state === "idle" && !this.ttsPlaying && !this.activeReqId;
     const nextState: VoiceState = awaiting
       ? "awaiting_confirmation"
       : running
         ? voiceTurnActive
           ? this.snapshot.state
           : "executing"
-        : voiceTurnActive
+        : voiceTurnActive || hydratingTerminalWhileIdle
           ? this.snapshot.state
           : verified
             ? "completed"
@@ -665,7 +668,6 @@ export class FridayVoiceController {
               : task.status === "cancelled"
                 ? "cancelled"
                 : this.snapshot.state;
-    const hasLive = activeList.length > 0 || running || awaiting;
     this.emit({
       state: nextState,
       voiceSessionActive: hasLive || voiceTurnActive || this.ttsPlaying || Boolean(this.activeReqId),
@@ -878,7 +880,7 @@ export class FridayVoiceController {
         this.conversationClient.hasLiveTask() ||
         this.conversationClient.hasPendingApproval() ||
         this.snapshot.activeTasks.length > 0 ||
-        this.snapshot.pendingOptions.length > 0 ||
+        (this.snapshot.state === "clarifying" && this.snapshot.pendingOptions.length > 0) ||
         this.snapshot.action?.pendingConfirmation ||
         isActiveVoiceTurnState(this.snapshot.state) ||
         this.snapshot.state === "executing" ||
