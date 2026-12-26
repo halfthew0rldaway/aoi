@@ -2191,6 +2191,9 @@ class ConversationCoordinator:
             snap = st.to_snapshot()
             snap["latest_seq"] = self._seq
             snap["metrics"] = self.metrics.to_dict()
+            snap["computer_use"] = self.hybrid_cu.status_snapshot(
+                device_id=st.origin_device_id or "local"
+            )
             return snap
 
     def register_client(
@@ -2667,6 +2670,13 @@ class ConversationCoordinator:
         )
         if cancel_task and st.active_task_id:
             self.cancel_task(conversation_id, st.active_task_id, reason=reason)
+        else:
+            # Immediate user-takeover safety: voice barge-in yields active cursor/keyboard lease
+            # even when the background task itself is preserved.
+            self.hybrid_cu.record_takeover(
+                device_id=st.origin_device_id or "local",
+                reason=f"voice_interrupt:{reason}",
+            )
         return {
             "ok": True,
             "seq": ev.seq,
@@ -6503,6 +6513,8 @@ class ConversationCoordinator:
             "local.desktop.manage_window",
             "local.desktop.inspect_ui",
             "local.desktop.click_element",
+            "local.desktop.capture_frame",
+            "local.desktop.dispatch_input",
         }:
             return {
                 "ok": False,

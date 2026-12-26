@@ -369,6 +369,78 @@ def release_ocr() -> None:
         pass
 
 
+def extract_ocr_boxes(
+    image_bytes: bytes,
+    *,
+    min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+) -> dict[str, Any]:
+    """Run local RapidOCR on demand and return normalized [0..1] bounding boxes for UI grounding.
+
+    Reuses the existing CPU-only PP-OCRv4 singleton and dark-mode inversion fallback.
+    Never stores images to disk and never invokes cloud vision models.
+    """
+    t0 = time.monotonic()
+    if not image_bytes or len(image_bytes) > MAX_OCR_BYTES:
+        return {"ok": False, "boxes": [], "engine": "unavailable", "error": "invalid_image_bytes"}
+    engine = _get_rapidocr()
+    if engine is None:
+        return {
+            "ok": False,
+            "boxes": [],
+            "engine": "unavailable",
+            "error": _RAPID_OCR_ERROR or "rapidocr_not_installed",
+        }
+    try:
+        arr, inv_arr = _prepare_image_arrays(image_bytes)
+        h, w = float(arr.shape[0]), float(arr.shape[1])
+        if w <= 0 or h <= 0:
+            return {"ok": False, "boxes": [], "engine": "rapidocr", "boxes_count": 0, "error": "invalid_dimensions"}
+        raw, _ = engine(arr)
+        boxes: list[dict[str, Any]] = []
+        for candidate_raw in (raw,):
+            for entry in candidate_raw or []:
+                if not isinstance(entry, (list, tuple)) or len(entry) < 3:
+                    continue
+                pts, txt, score = entry[0], str(entry[1] or "").strip(), float(entry[2] or 0.0)
+                if not txt or score < min_confidence:
+                    continue
+                xs = [max(0.0, min(1.0, float(p[0]) / w)) for p in pts]
+                ys = [max(0.0, min(1.0, float(p[1]) / h)) for p in pts]
+                x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+                boxes.append({
+                    "text": txt[:120],
+                    "confidence": round(score, 3),
+                    "norm_box": [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)],
+                    "norm_center": [round((x0 + x1) / 2.0, 4), round((y0 + y1) / 2.0, 4)],
+                })
+        # Retry dark-mode inverted frame only if normal pass found zero usable labels
+        if not boxes and inv_arr is not None:
+            raw_inv, _ = engine(inv_arr)
+            for entry in raw_inv or []:
+                if not isinstance(entry, (list, tuple)) or len(entry) < 3:
+                    continue
+                pts, txt, score = entry[0], str(entry[1] or "").strip(), float(entry[2] or 0.0)
+                if not txt or score < min_confidence:
+                    continue
+                xs = [max(0.0, min(1.0, float(p[0]) / w)) for p in pts]
+                ys = [max(0.0, min(1.0, float(p[1]) / h)) for p in pts]
+                x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+                boxes.append({
+                    "text": txt[:120],
+                    "confidence": round(score, 3),
+                    "norm_box": [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)],
+                    "norm_center": [round((x0 + x1) / 2.0, 4), round((y0 + y1) / 2.0, 4)],
+                })
+        return {
+            "ok": True,
+            "engine": "rapidocr_onnxruntime",
+            "boxes": boxes,
+            "duration_ms": int((time.monotonic() - t0) * 1000),
+        }
+    except Exception as exc:
+        return {"ok": False, "boxes": [], "engine": "rapidocr", "error": str(exc)[:180]}
+
+
 def get_ocr_status() -> dict[str, Any]:
     rapid_avail = False
     pymupdf_avail = False

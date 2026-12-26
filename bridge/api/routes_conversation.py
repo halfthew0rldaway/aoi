@@ -108,6 +108,31 @@ class ConversationPlaybackOwnerRequest(BaseModel):
     surface: str = Field(default="aoi_web", max_length=64)
 
 
+class DesktopObservationIngestRequest(BaseModel):
+    frame_id: int = Field(..., ge=0)
+    target_kind: Literal["monitor", "all", "window"] = "monitor"
+    target_id: str = Field(default="primary", max_length=120)
+    monitor_id: str = Field(default="", max_length=120)
+    src_x: int = 0
+    src_y: int = 0
+    src_w: int = Field(default=0, ge=0)
+    src_h: int = Field(default=0, ge=0)
+    width: int = Field(default=0, ge=0)
+    height: int = Field(default=0, ge=0)
+    scale_factor: float = Field(default=1.0, gt=0.0, le=5.0)
+    rect_fingerprint: str = Field(default="", max_length=160)
+    change_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    cursor_x: int = 0
+    cursor_y: int = 0
+    blocked_reason: str | None = Field(default=None, max_length=64)
+    mode: Literal["observe", "assist", "direct_control"] = "observe"
+
+
+class DesktopTakeoverRequest(BaseModel):
+    device_id: str = Field(default="", max_length=96)
+    reason: str = Field(default="user_takeover", max_length=120)
+
+
 def build_router(ctx: AppContext) -> APIRouter:
     router = APIRouter(prefix="/api/conversation", tags=["conversation"])
     assert ctx.conversation_coordinator is not None
@@ -359,5 +384,50 @@ def build_router(ctx: AppContext) -> APIRouter:
             client_id=body.client_id,
             surface=body.surface,
         )
+
+    @router.get("/{conversation_id}/desktop/status")
+    async def get_desktop_status(conversation_id: str) -> dict[str, Any]:
+        st = coord.get_or_create_state(conversation_id)
+        return {
+            "ok": True,
+            "conversation_id": conversation_id,
+            "computer_use": coord.hybrid_cu.status_snapshot(device_id=st.origin_device_id or "local"),
+        }
+
+    @router.post("/{conversation_id}/desktop/observation")
+    async def post_desktop_observation(
+        conversation_id: str,
+        body: DesktopObservationIngestRequest,
+    ) -> dict[str, Any]:
+        from hybrid_computer_use import FrameObservation
+
+        st = coord.get_or_create_state(conversation_id)
+        obs = FrameObservation.from_desktop_frame_payload(
+            body.model_dump(),
+            monitor_id=body.monitor_id,
+            rect_fingerprint=body.rect_fingerprint,
+        )
+        coord.hybrid_cu.record_observation(obs, mode=body.mode)
+        return {
+            "ok": True,
+            "conversation_id": conversation_id,
+            "computer_use": coord.hybrid_cu.status_snapshot(device_id=st.origin_device_id or "local"),
+        }
+
+    @router.post("/{conversation_id}/desktop/takeover")
+    async def post_desktop_takeover(
+        conversation_id: str,
+        body: DesktopTakeoverRequest | None = None,
+    ) -> dict[str, Any]:
+        req = body or DesktopTakeoverRequest()
+        st = coord.get_or_create_state(conversation_id)
+        dev = req.device_id or st.origin_device_id or "local"
+        released = coord.hybrid_cu.record_takeover(device_id=dev, reason=req.reason)
+        return {
+            "ok": True,
+            "released": released,
+            "device_id": dev,
+            "computer_use": coord.hybrid_cu.status_snapshot(device_id=dev),
+        }
 
     return router

@@ -78,6 +78,129 @@ class FrameObservation:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    @classmethod
+    def from_desktop_frame_payload(
+        cls,
+        payload: dict[str, Any],
+        *,
+        monitor_id: str = "",
+        rect_fingerprint: str = "",
+        captured_at_ms: int | None = None,
+    ) -> "FrameObservation":
+        """Build a grounded FrameObservation from Rust `DesktopVisionService::capture_frame` output."""
+        return cls(
+            frame_id=int(payload.get("frameId") or payload.get("frame_id") or 0),
+            captured_at_ms=int(captured_at_ms if captured_at_ms is not None else (payload.get("captured_at_ms") or _now_ms())),
+            target_kind=str(payload.get("targetKind") or payload.get("target_kind") or "monitor"),
+            target_id=str(payload.get("targetId") or payload.get("target_id") or "primary"),
+            monitor_id=str(monitor_id or payload.get("monitorId") or payload.get("monitor_id") or ""),
+            src_x=int(payload.get("srcX") if payload.get("srcX") is not None else (payload.get("src_x") or 0)),
+            src_y=int(payload.get("srcY") if payload.get("srcY") is not None else (payload.get("src_y") or 0)),
+            src_w=int(payload.get("srcW") if payload.get("srcW") is not None else (payload.get("src_w") or 0)),
+            src_h=int(payload.get("srcH") if payload.get("srcH") is not None else (payload.get("src_h") or 0)),
+            width=int(payload.get("width") or 0),
+            height=int(payload.get("height") or 0),
+            scale_factor=float(payload.get("scaleFactor") or payload.get("scale_factor") or 1.0),
+            rect_fingerprint=str(rect_fingerprint or payload.get("rectFingerprint") or payload.get("rect_fingerprint") or ""),
+            change_ratio=float(payload.get("changeRatio") if payload.get("changeRatio") is not None else (payload.get("change_ratio") or 0.0)),
+            cursor_x=int(payload.get("cursorX") if payload.get("cursorX") is not None else (payload.get("cursor_x") or 0)),
+            cursor_y=int(payload.get("cursorY") if payload.get("cursorY") is not None else (payload.get("cursor_y") or 0)),
+            blocked_reason=payload.get("blockedReason") or payload.get("blocked_reason"),
+        )
+
+
+@dataclass(frozen=True)
+class GroundedTarget:
+    """Result of hybrid UIA -> local RapidOCR control grounding bound to a FrameObservation."""
+
+    ok: bool
+    source: Literal["uia", "local_ocr", "none"]
+    label: str
+    physical_x: int | None
+    physical_y: int | None
+    confidence: float
+    frame_id: int | None
+    ambiguous: bool = False
+    candidates: list[str] = field(default_factory=list)
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def ground_control_hybrid(
+    query: str,
+    *,
+    obs: FrameObservation | None,
+    uia_elements: list[dict[str, Any]] | None = None,
+    ocr_boxes: list[dict[str, Any]] | None = None,
+) -> GroundedTarget:
+    """Resolve a target control via UIA first, then local OCR bounding boxes mapped to desktop coords.
+
+    Redacts password fields automatically and rejects ambiguous multi-matches honestly.
+    """
+    needle = " ".join((query or "").strip().lower().split())
+    frame_id = obs.frame_id if obs is not None else None
+    if not needle:
+        return GroundedTarget(False, "none", "", None, None, 0.0, frame_id, reason="empty_query")
+
+    # 1. Structured Windows UI Automation first (UFO² precedence)
+    uia_hits: list[dict[str, Any]] = []
+    for el in uia_elements or []:
+        if el.get("isPassword") or el.get("is_password"):
+            continue
+        name = str(el.get("name") or "").strip()
+        aid = str(el.get("automationId") or el.get("automation_id") or "").strip()
+        bounds = el.get("bounds")
+        if not (isinstance(bounds, (list, tuple)) and len(bounds) == 4 and bounds[2] > 0 and bounds[3] > 0):
+            continue
+        if aid.lower() == needle or needle in name.lower():
+            uia_hits.append({"label": name or aid, "bounds": bounds, "exact": aid.lower() == needle or name.lower() == needle})
+    if uia_hits:
+        exact = [h for h in uia_hits if h["exact"]]
+        chosen = exact if exact else uia_hits
+        if len(chosen) > 1:
+            return GroundedTarget(
+                False, "uia", "", None, None, 0.5, frame_id,
+                ambiguous=True,
+                candidates=[c["label"] for c in chosen[:5]],
+                reason="ambiguous_uia_matches",
+            )
+        bx, by, bw, bh = chosen[0]["bounds"]
+        return GroundedTarget(
+            True, "uia", chosen[0]["label"],
+            int(bx + bw / 2), int(by + bh / 2), 0.96, frame_id, reason="uia_matched",
+        )
+
+    # 2. Local RapidOCR visual grounding fallback (requires a valid observation frame)
+    if obs is not None and ocr_boxes:
+        ocr_hits: list[dict[str, Any]] = []
+        for box in ocr_boxes:
+            txt = str(box.get("text") or "").strip()
+            center = box.get("norm_center")
+            conf = float(box.get("confidence") or 0.0)
+            if not txt or not (isinstance(center, (list, tuple)) and len(center) == 2):
+                continue
+            if needle in txt.lower():
+                ocr_hits.append({"label": txt, "center": center, "conf": conf, "exact": txt.lower() == needle})
+        if ocr_hits:
+            exact = [h for h in ocr_hits if h["exact"]]
+            chosen = exact if exact else ocr_hits
+            if len(chosen) > 1:
+                return GroundedTarget(
+                    False, "local_ocr", "", None, None, 0.45, frame_id,
+                    ambiguous=True,
+                    candidates=[c["label"] for c in chosen[:5]],
+                    reason="ambiguous_ocr_matches",
+                )
+            px, py = preview_norm_to_physical(obs, float(chosen[0]["center"][0]), float(chosen[0]["center"][1]))
+            return GroundedTarget(
+                True, "local_ocr", chosen[0]["label"],
+                px, py, float(chosen[0]["conf"]), frame_id, reason="local_ocr_matched",
+            )
+
+    return GroundedTarget(False, "none", "", None, None, 0.0, frame_id, reason="control_not_found")
+
 
 def is_meaningful_change(change_ratio: float, threshold: float = 0.004) -> bool:
     return float(change_ratio) >= float(threshold)
@@ -329,6 +452,44 @@ class HybridExecutionController:
     ) -> None:
         self.ownership = ownership or InputOwnershipManager()
         self.system2_reasoner = system2_reasoner
+        self._meta_lock = threading.RLock()
+        self.capture_mode: InteractionMode = "observe"
+        self.latest_observation: FrameObservation | None = None
+        self.last_takeover_reason: str = ""
+        self.last_takeover_at_ms: int | None = None
+
+    def record_observation(self, obs: FrameObservation, *, mode: InteractionMode | None = None) -> dict[str, Any]:
+        """Store latest frame metadata (never raw screenshot pixels) for grounding & Notch/Web status."""
+        with self._meta_lock:
+            self.latest_observation = obs
+            if mode in {"observe", "assist", "direct_control"}:
+                self.capture_mode = mode
+            return obs.to_dict()
+
+    def record_takeover(self, *, device_id: str, reason: str = "user_takeover") -> bool:
+        """Immediately release automated input ownership and record takeover visibility."""
+        released = self.ownership.interrupt(device_id=device_id, task_id=None, reason=reason)
+        with self._meta_lock:
+            self.last_takeover_reason = reason
+            self.last_takeover_at_ms = _now_ms()
+        return released
+
+    def status_snapshot(self, device_id: str = "local", *, max_age_ms: int = 2500) -> dict[str, Any]:
+        now = _now_ms()
+        with self._meta_lock:
+            obs = self.latest_observation
+            age_ms = (now - obs.captured_at_ms) if obs is not None else None
+            fresh = bool(obs is not None and not obs.blocked_reason and age_ms is not None and age_ms <= max_age_ms)
+            return {
+                "mode": self.capture_mode,
+                "system2_configured": self.system2_reasoner is not None,
+                "observation_fresh": fresh,
+                "observation_age_ms": age_ms,
+                "latest_observation": obs.to_dict() if obs is not None else None,
+                "input_ownership": self.ownership.status(device_id=device_id, now_ms=now),
+                "last_takeover_reason": self.last_takeover_reason,
+                "last_takeover_at_ms": self.last_takeover_at_ms,
+            }
 
     async def execute_step(
         self,
