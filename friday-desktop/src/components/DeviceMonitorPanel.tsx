@@ -125,14 +125,12 @@ export interface DeviceMonitorPanelProps {
 interface MetricSparklineProps {
   values: ReadonlyArray<number>;
   strokeColor: string;
-  gradId: string;
   ariaLabel: string;
 }
 
 const MetricSparkline: React.FC<MetricSparklineProps> = ({
   values,
   strokeColor,
-  gradId,
   ariaLabel,
 }) => {
   const geom = React.useMemo(() => buildTelemetrySparkline(values, 148, 28), [values]);
@@ -140,14 +138,7 @@ const MetricSparkline: React.FC<MetricSparklineProps> = ({
     <div className="fd-pc-spark-wrap" role="img" aria-label={ariaLabel}>
       {geom ? (
         <svg viewBox="0 0 148 28" preserveAspectRatio="none" className="fd-pc-spark-svg">
-          <defs>
-            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={strokeColor} stopOpacity="0.24" />
-              <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
-            </linearGradient>
-          </defs>
           <line x1="0" y1="14" x2="148" y2="14" className="fd-pc-spark-guide" />
-          <path d={geom.areaPath} fill={`url(#${gradId})`} />
           <path
             d={geom.linePath}
             fill="none"
@@ -156,7 +147,7 @@ const MetricSparkline: React.FC<MetricSparklineProps> = ({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <circle cx={geom.lastX} cy={geom.lastY} r="2.2" fill={strokeColor} />
+          <circle cx={geom.lastX} cy={geom.lastY} r="2" fill={strokeColor} />
         </svg>
       ) : (
         <div className="fd-pc-spark-static" title="Collecting live telemetry samples">
@@ -423,8 +414,7 @@ export const DeviceMonitorPanel = React.memo(function DeviceMonitorPanel({
 
             <MetricSparkline
               values={cpuSeries}
-              strokeColor="#6894d4"
-              gradId="fdCpuSparkGrad"
+              strokeColor="#c9d1de"
               ariaLabel={`CPU load ${cpuPct.toFixed(0)} percent`}
             />
 
@@ -462,8 +452,7 @@ export const DeviceMonitorPanel = React.memo(function DeviceMonitorPanel({
 
             <MetricSparkline
               values={ramSeries}
-              strokeColor="#9a86cf"
-              gradId="fdRamSparkGrad"
+              strokeColor="#c9d1de"
               ariaLabel={`Memory usage ${ramPct.toFixed(0)} percent`}
             />
 
@@ -513,8 +502,7 @@ export const DeviceMonitorPanel = React.memo(function DeviceMonitorPanel({
 
             <MetricSparkline
               values={gpuSeries}
-              strokeColor="#4db3b3"
-              gradId="fdGpuSparkGrad"
+              strokeColor="#c9d1de"
               ariaLabel={gpuHasUtil ? `GPU load ${gpuPct.toFixed(0)} percent` : "GPU utilization unavailable"}
             />
 
