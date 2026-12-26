@@ -1429,6 +1429,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
             lyricsOpen,
             contextStripRows,
             mascotBubbleOpen: Boolean(mascotMsg && !chatOpen && !voiceBusy && mascotVisibility !== "hidden"),
+            voiceBusy,
           })
         : collapsedDims;
     },
@@ -3711,6 +3712,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               onLaunchCandidate={(name) => void voiceCtrlRef.current?.launchCandidate(name)}
               onApproveCoordinatorStep={(stepId, approved) =>
                 voiceCtrlRef.current?.approveCoordinatorStep(stepId, approved)
+              }
+              onCancelTask={(taskId) =>
+                voiceCtrlRef.current?.cancelCoordinatorTask(false, taskId)
               }
               onApproveConfirmation={() => voiceCtrlRef.current?.approvePendingConfirmation()}
               onRejectConfirmation={() => voiceCtrlRef.current?.rejectPendingConfirmation()}

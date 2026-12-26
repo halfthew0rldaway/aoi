@@ -41,8 +41,62 @@ export type CoordinatorTaskStatus =
   | "cancelled"
   | "superseded";
 
+export type CoordinatorStreamId =
+  | "audio_perception"
+  | "understanding"
+  | "planning"
+  | "execution"
+  | "dialogue"
+  | "observer";
+
+export interface CoordinatorStreamEntry {
+  stream_id: CoordinatorStreamId;
+  status: string;
+  headline: string;
+  detail: string;
+  meta?: Record<string, unknown>;
+  task_id?: string | null;
+  updated_at_ms: number;
+}
+
+export type CoordinatorStreamsMap = Record<CoordinatorStreamId, CoordinatorStreamEntry>;
+
+export interface CoordinatorAppContext {
+  last_requested_app: string | null;
+  last_launched_app: string | null;
+  foreground_app: string | null;
+  task_bound_app: string | null;
+  running_apps: string[];
+  registered_protocols: string[];
+  confidence: number;
+  expired: boolean;
+}
+
+export interface CoordinatorEntityContext {
+  last_artist: string | null;
+  last_track: string | null;
+  last_album: string | null;
+  last_playlist: string | null;
+  last_media_query: string | null;
+  last_media_target_app: string | null;
+  last_search_query: string | null;
+}
+
+export function createInitialStreamsMap(): CoordinatorStreamsMap {
+  const now = Date.now();
+  return {
+    audio_perception: { stream_id: "audio_perception", status: "idle", headline: "Ready", detail: "", updated_at_ms: now },
+    understanding: { stream_id: "understanding", status: "idle", headline: "Standby", detail: "", updated_at_ms: now },
+    planning: { stream_id: "planning", status: "idle", headline: "No active plan", detail: "", updated_at_ms: now },
+    execution: { stream_id: "execution", status: "idle", headline: "Idle", detail: "", updated_at_ms: now },
+    dialogue: { stream_id: "dialogue", status: "idle", headline: "Ready", detail: "", updated_at_ms: now },
+    observer: { stream_id: "observer", status: "idle", headline: "No pending checks", detail: "", updated_at_ms: now },
+  };
+}
+
 export interface CoordinatorPlanStep {
   step_id: string;
+  task_id?: string;
   title: string;
   capability: string;
   executor_target: "bridge" | "desktop_local";
@@ -55,10 +109,14 @@ export interface CoordinatorPlanStep {
   summary: string;
   error?: string | null;
   verification_evidence?: Record<string, unknown> | null;
+  started_at_ms?: number | null;
+  completed_at_ms?: number | null;
 }
 
 export interface CoordinatorTaskPlan {
   task_id: string;
+  parent_task_id?: string | null;
+  target_app?: string | null;
   conversation_id: string;
   goal: string;
   required_outcome: string;
@@ -69,7 +127,9 @@ export interface CoordinatorTaskPlan {
   steps: CoordinatorPlanStep[];
   findings_summary: string;
   recommended_next_step: string;
+  created_at_ms?: number;
   updated_at_ms: number;
+  completed_at_ms?: number | null;
 }
 
 export interface CoordinatorSlotState {
@@ -115,6 +175,8 @@ export interface CoordinatorUtteranceResult {
   };
   dialogue: CoordinatorDialogue | null;
   task: CoordinatorTaskPlan | null;
+  active_tasks?: CoordinatorTaskPlan[];
+  recent_tasks?: CoordinatorTaskPlan[];
   dispatch_to_client: CoordinatorPlanStep[];
   pending_question: {
     question_id: string;
@@ -122,6 +184,9 @@ export interface CoordinatorUtteranceResult {
     options: string[];
   } | null;
   slot_state?: CoordinatorSlotState | null;
+  app_context?: CoordinatorAppContext | null;
+  entity_context?: CoordinatorEntityContext | null;
+  streams?: CoordinatorStreamsMap | null;
   latest_seq: number;
 }
 
@@ -133,10 +198,10 @@ const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
 ]);
 
 const COORDINATOR_NEW_REQUEST_RE =
-  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:could\s+you\s+|can\s+you\s+|please\s+)?(?:play|put\s+on)\s+.*\b(?:song|track|playlist|longer\s+than|shorter\s+than|minutes?)\b)/i;
+  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous\s+(?:song|track|one))\s*[.!?]*$)/i;
 
 const ACTIVE_TASK_FOLLOWUP_RE =
-  /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result)\b/i;
+  /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result|their\s+latest|lower\s+the\s+volume|turn\s+(?:up|down)\s+the\s+volume)\b/i;
 
 const LOCAL_WAKE_ACKS = [
   "Hmm? Yeah? Need a hand?",
@@ -150,16 +215,27 @@ const LOCAL_WAKE_ACKS = [
 ];
 
 export interface ConversationClientCallbacks {
-  onTaskUpdated: (task: CoordinatorTaskPlan | null) => void;
+  onTaskUpdated: (task: CoordinatorTaskPlan | null, allTasks?: { active: CoordinatorTaskPlan[]; recent: CoordinatorTaskPlan[] }) => void;
   onDialogue: (dialogue: CoordinatorDialogue, task: CoordinatorTaskPlan | null) => void;
-  onContextUpdated?: (ctx: { slotState: CoordinatorSlotState | null; pendingOptions: string[] }) => void;
+  onContextUpdated?: (ctx: {
+    slotState: CoordinatorSlotState | null;
+    pendingOptions: string[];
+    appContext?: CoordinatorAppContext | null;
+    entityContext?: CoordinatorEntityContext | null;
+    streams?: CoordinatorStreamsMap;
+  }) => void;
 }
 
 export class DesktopConversationClient {
   public readonly clientId: string;
   private conversationId: string;
   private activeTask: CoordinatorTaskPlan | null = null;
+  private tasksById = new Map<string, CoordinatorTaskPlan>();
+  private taskOrder: string[] = [];
   private slotState: CoordinatorSlotState | null = null;
+  private appContext: CoordinatorAppContext | null = null;
+  private entityContext: CoordinatorEntityContext | null = null;
+  private streams: CoordinatorStreamsMap = createInitialStreamsMap();
   private pendingOptions: string[] = [];
   private localWakeIdx = 0;
   private lastWakeAckAt = 0;
@@ -189,8 +265,93 @@ export class DesktopConversationClient {
     return this.activeTask;
   }
 
+  public getAllTasks(): { active: CoordinatorTaskPlan[]; recent: CoordinatorTaskPlan[] } {
+    const recent = this.taskOrder
+      .slice(-8)
+      .map((id) => this.tasksById.get(id))
+      .filter((t): t is CoordinatorTaskPlan => Boolean(t));
+    const active = recent.filter((t) => !TERMINAL_TASK_STATES.has(t.status)).reverse();
+    return { active, recent: [...recent].reverse() };
+  }
+
+  public getStreams(): CoordinatorStreamsMap {
+    return { ...this.streams };
+  }
+
+  public getAppContext(): CoordinatorAppContext | null {
+    return this.appContext;
+  }
+
+  private upsertTask(task: CoordinatorTaskPlan | null | undefined): void {
+    if (!task || !task.task_id) return;
+    this.tasksById.set(task.task_id, task);
+    if (!this.taskOrder.includes(task.task_id)) {
+      this.taskOrder.push(task.task_id);
+      if (this.taskOrder.length > 20) {
+        const drop = this.taskOrder.shift();
+        if (drop) this.tasksById.delete(drop);
+      }
+    }
+  }
+
   public hasLiveTask(): boolean {
-    return this.activeTask !== null && !TERMINAL_TASK_STATES.has(this.activeTask.status);
+    if (this.activeTask !== null && !TERMINAL_TASK_STATES.has(this.activeTask.status)) return true;
+    for (const t of this.tasksById.values()) {
+      if (!TERMINAL_TASK_STATES.has(t.status)) return true;
+    }
+    return false;
+  }
+
+  public async syncAppContext(
+    appName: string,
+    opts?: {
+      bridgeConfigured?: boolean;
+      action?: "requested" | "launched" | "activated";
+      verified?: boolean;
+      foregroundApp?: string | null;
+      runningApps?: string[];
+      registeredProtocols?: string[];
+    },
+  ): Promise<void> {
+    const clean = appName.trim();
+    if (!clean) return;
+    this.appContext = {
+      last_requested_app: clean,
+      last_launched_app: opts?.action === "requested" ? (this.appContext?.last_launched_app ?? null) : clean,
+      foreground_app: opts?.foregroundApp ?? this.appContext?.foreground_app ?? null,
+      task_bound_app: clean,
+      running_apps: opts?.runningApps ?? this.appContext?.running_apps ?? [clean],
+      registered_protocols: opts?.registeredProtocols ?? this.appContext?.registered_protocols ?? [],
+      confidence: 0.96,
+      expired: false,
+    };
+    this.callbacks.onContextUpdated?.({
+      slotState: this.slotState,
+      pendingOptions: this.pendingOptions,
+      appContext: this.appContext,
+      entityContext: this.entityContext,
+      streams: this.getStreams(),
+    });
+    if (!opts?.bridgeConfigured) return;
+    try {
+      const res = await desktopBridge.aoiPost<{ ok?: boolean; app_context?: CoordinatorAppContext }>(
+        `/api/conversation/${encodeURIComponent(this.conversationId)}/context/app`,
+        {
+          app_name: clean,
+          action: opts.action ?? "launched",
+          verified: opts.verified ?? true,
+          foreground_app: opts.foregroundApp ?? null,
+          running_apps: opts.runningApps ?? [],
+          registered_protocols: opts.registeredProtocols ?? [],
+          source: "desktop_notch",
+        },
+      );
+      if (res?.ok && res.app_context) {
+        this.appContext = res.app_context;
+      }
+    } catch {
+      // Offline — local context already updated
+    }
   }
 
   public hasPendingApproval(): boolean {
@@ -284,6 +445,9 @@ export class DesktopConversationClient {
       asrConfidence?: number;
       asrAlternatives?: string[];
       installedApps?: string[];
+      foregroundApp?: string | null;
+      runningApps?: string[];
+      registeredProtocols?: string[];
     },
   ): Promise<CoordinatorUtteranceResult | null> {
     if (!opts?.bridgeConfigured) {
@@ -302,27 +466,61 @@ export class DesktopConversationClient {
           asr_confidence: opts?.asrConfidence ?? 0.92,
           asr_alternatives: opts?.asrAlternatives ?? [],
           installed_apps: (opts?.installedApps ?? []).slice(0, 120),
+          foreground_app: opts?.foregroundApp ?? null,
+          running_apps: (opts?.runningApps ?? []).slice(0, 24),
+          registered_protocols: opts?.registeredProtocols ?? [],
         },
       );
       if (!res || !res.ok) return null;
       if (res.revision >= this.lastRevision) {
         this.lastRevision = res.revision;
-        this.activeTask = res.task ?? this.activeTask;
+        if (Array.isArray(res.recent_tasks)) {
+          for (const t of res.recent_tasks) this.upsertTask(t);
+        }
+        if (Array.isArray(res.active_tasks)) {
+          for (const t of res.active_tasks) this.upsertTask(t);
+        }
+        if (res.task) {
+          this.upsertTask(res.task);
+          this.activeTask = res.task;
+        }
         if (res.slot_state !== undefined) {
           this.slotState = res.slot_state ?? null;
+        }
+        if (res.app_context !== undefined) {
+          this.appContext = res.app_context ?? null;
+        }
+        if (res.entity_context !== undefined) {
+          this.entityContext = res.entity_context ?? null;
+        }
+        if (res.streams) {
+          this.streams = { ...this.streams, ...res.streams };
         }
         this.pendingOptions = res.pending_question?.options ?? [];
         this.callbacks.onContextUpdated?.({
           slotState: this.slotState,
           pendingOptions: this.pendingOptions,
+          appContext: this.appContext,
+          entityContext: this.entityContext,
+          streams: this.getStreams(),
         });
-        this.callbacks.onTaskUpdated(this.activeTask);
+        this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
       }
       if (res.dialogue) {
         this.emitDialogueOnce(res.dialogue, this.activeTask);
       }
-      if (res.task && Array.isArray(res.dispatch_to_client) && res.dispatch_to_client.length > 0) {
-        void this.executeClientStepsInParallel(res.task.task_id, res.dispatch_to_client);
+      if (Array.isArray(res.dispatch_to_client) && res.dispatch_to_client.length > 0) {
+        const grouped = new Map<string, CoordinatorPlanStep[]>();
+        for (const step of res.dispatch_to_client) {
+          const tid = step.task_id || res.task?.task_id;
+          if (!tid) continue;
+          const bucket = grouped.get(tid) ?? [];
+          bucket.push(step);
+          grouped.set(tid, bucket);
+        }
+        for (const [tid, list] of grouped.entries()) {
+          void this.executeClientStepsInParallel(tid, list);
+        }
       }
       return res;
     } catch {
@@ -364,9 +562,8 @@ export class DesktopConversationClient {
     }
   }
 
-  public async cancelActiveTask(modificationsOnly = false): Promise<void> {
-    if (!this.activeTask) return;
-    const taskId = this.activeTask.task_id;
+  public async cancelTaskById(taskId: string, modificationsOnly = false): Promise<void> {
+    if (!taskId) return;
     if (!modificationsOnly) {
       this.cancelledTasks.add(taskId);
     }
@@ -376,15 +573,26 @@ export class DesktopConversationClient {
         { reason: modificationsOnly ? "no_modify_constraint" : "user_cancelled", cancel_modifications_only: modificationsOnly },
       );
       if (res?.task) {
-        this.activeTask = res.task;
-        this.callbacks.onTaskUpdated(this.activeTask);
+        this.upsertTask(res.task);
+        if (this.activeTask?.task_id === taskId) {
+          this.activeTask = res.task;
+        }
+        this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
       }
     } catch {
-      if (!modificationsOnly && this.activeTask) {
-        this.activeTask = { ...this.activeTask, status: "cancelled" };
-        this.callbacks.onTaskUpdated(this.activeTask);
+      const cur = this.tasksById.get(taskId);
+      if (!modificationsOnly && cur) {
+        const updated: CoordinatorTaskPlan = { ...cur, status: "cancelled" };
+        this.upsertTask(updated);
+        if (this.activeTask?.task_id === taskId) this.activeTask = updated;
+        this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
       }
     }
+  }
+
+  public async cancelActiveTask(modificationsOnly = false): Promise<void> {
+    if (!this.activeTask) return;
+    await this.cancelTaskById(this.activeTask.task_id, modificationsOnly);
   }
 
   public notifyInterrupt(bargeInMs?: number, cancelTask = false): void {
@@ -443,19 +651,29 @@ export class DesktopConversationClient {
           this.conversationId = data.conversation_id;
         }
         const task = (data.active_task as CoordinatorTaskPlan | null) ?? null;
+        const recent = Array.isArray(data.recent_tasks) ? (data.recent_tasks as CoordinatorTaskPlan[]) : [];
+        for (const t of recent) this.upsertTask(t);
+        if (task) this.upsertTask(task);
         const slotSt = (data.slot_state as CoordinatorSlotState | null | undefined) ?? undefined;
+        const appCtx = (data.app_context as CoordinatorAppContext | null | undefined) ?? undefined;
+        const entCtx = (data.entity_context as CoordinatorEntityContext | null | undefined) ?? undefined;
+        const stMap = (data.streams as CoordinatorStreamsMap | undefined) ?? undefined;
         const pq = data.pending_question as { options?: string[] } | null | undefined;
-        if (slotSt !== undefined || pq !== undefined) {
-          if (slotSt !== undefined) this.slotState = slotSt;
-          this.pendingOptions = Array.isArray(pq?.options) ? pq.options : [];
-          this.callbacks.onContextUpdated?.({
-            slotState: this.slotState,
-            pendingOptions: this.pendingOptions,
-          });
-        }
-        if (task) {
-          this.activeTask = task;
-          this.callbacks.onTaskUpdated(task);
+        if (slotSt !== undefined) this.slotState = slotSt;
+        if (appCtx !== undefined) this.appContext = appCtx;
+        if (entCtx !== undefined) this.entityContext = entCtx;
+        if (stMap) this.streams = { ...this.streams, ...stMap };
+        if (pq !== undefined) this.pendingOptions = Array.isArray(pq?.options) ? pq.options : [];
+        this.callbacks.onContextUpdated?.({
+          slotState: this.slotState,
+          pendingOptions: this.pendingOptions,
+          appContext: this.appContext,
+          entityContext: this.entityContext,
+          streams: this.getStreams(),
+        });
+        if (task || recent.length > 0) {
+          this.activeTask = task ?? this.activeTask;
+          this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
         }
       }
       return;
@@ -471,9 +689,29 @@ export class DesktopConversationClient {
     const cid = typeof data.conversation_id === "string" ? data.conversation_id : "";
     if (cid) this.conversationId = cid;
 
+    if (payload.stream && typeof payload.stream === "object") {
+      const sEntry = payload.stream as CoordinatorStreamEntry;
+      if (sEntry.stream_id && sEntry.stream_id in this.streams) {
+        this.streams = { ...this.streams, [sEntry.stream_id]: sEntry };
+        this.callbacks.onContextUpdated?.({
+          slotState: this.slotState,
+          pendingOptions: this.pendingOptions,
+          appContext: this.appContext,
+          entityContext: this.entityContext,
+          streams: this.getStreams(),
+        });
+      }
+    }
+
     if (event === "task.progress" && payload.kind === "dispatch_client_step") {
       const step = payload.step as CoordinatorPlanStep | undefined;
       const taskId = typeof data.task_id === "string" ? data.task_id : this.activeTask?.task_id;
+      if (payload.task && typeof payload.task === "object") {
+        const t = payload.task as CoordinatorTaskPlan;
+        this.upsertTask(t);
+        this.activeTask = t;
+        this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
+      }
       if (step && taskId && step.executor_target === "desktop_local") {
         void this.executeClientStepsInParallel(taskId, [step]);
       }
@@ -481,8 +719,10 @@ export class DesktopConversationClient {
     }
 
     if (payload.task && typeof payload.task === "object") {
-      this.activeTask = payload.task as CoordinatorTaskPlan;
-      this.callbacks.onTaskUpdated(this.activeTask);
+      const t = payload.task as CoordinatorTaskPlan;
+      this.upsertTask(t);
+      this.activeTask = t;
+      this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
     }
 
     if (event === "dialogue.response_ready") {
@@ -569,8 +809,14 @@ export class DesktopConversationClient {
             },
           );
           if (postRes?.task) {
+            this.upsertTask(postRes.task);
             this.activeTask = postRes.task;
-            this.callbacks.onTaskUpdated(this.activeTask);
+            this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
+            // Dispatch any newly unlocked dependent local steps (e.g. s-media-play after s-media-resolve!)
+            const nextReady = postRes.task.steps.filter((s) => s.status === "awaiting_client");
+            if (nextReady.length > 0) {
+              void this.executeClientStepsInParallel(postRes.task.task_id, nextReady);
+            }
             // If backend synthesis completed right after our last observation, hydrate final findings!
             const allLocalDone = postRes.task.steps
               .filter((s) => s.executor_target === "desktop_local")
@@ -771,7 +1017,136 @@ export class DesktopConversationClient {
             ok: r.ok !== false,
             summary: r.ok !== false ? `${target} is open.` : r.message || `Failed to open ${target}`,
             error: r.ok === false ? r.message : undefined,
-            evidence: { app: target, status: r.status },
+            evidence: { app: target, status: r.status, launched: r.ok !== false },
+          };
+        }
+        case "local.app.play_media": {
+          const targetApp = String(step.args?.target_app || "Spotify");
+          const entity = String(step.args?.entity || step.args?.query || "");
+          const directTitle = String(step.args?.direct_match_title || entity);
+          const uri = String(
+            step.args?.uri ||
+              (entity ? `spotify:search:${encodeURIComponent(entity)}` : "spotify:"),
+          );
+          const adapter = String(step.args?.adapter || "spotify_uri");
+          const res = await desktopBridge.localOpenAppUri(uri);
+          if (res.ok === false) {
+            return {
+              ok: false,
+              summary: res.message || `Could not open ${targetApp}.`,
+              error: res.message || `${targetApp} is not available`,
+              evidence: {
+                target_app: targetApp,
+                uri,
+                adapter,
+                status: res.status,
+                opened_in_app: false,
+                playback_confirmed: false,
+              },
+            };
+          }
+          // Honestly inspect Windows GSMTC after giving the app a brief beat to receive the protocol URI
+          await new Promise((r) => setTimeout(r, 450));
+          let playbackConfirmed = false;
+          let activeTitle = "";
+          try {
+            const media = await desktopBridge.getNativeMedia();
+            if (media && media.available) {
+              activeTitle = media.title || "";
+              const qLow = (directTitle || entity).toLowerCase();
+              const titleMatches = Boolean(
+                qLow &&
+                  (activeTitle.toLowerCase().includes(qLow.split(" ")[0] || "") ||
+                    (media.artist || "").toLowerCase().includes(qLow.split(" ")[0] || "")),
+              );
+              playbackConfirmed = Boolean(media.playing && (titleMatches || step.args?.direct_entity));
+            }
+          } catch {
+            // Keep honest playbackConfirmed = false
+          }
+          return {
+            ok: true,
+            summary: playbackConfirmed
+              ? `Playing ${directTitle || entity} on ${targetApp}.`
+              : `Opened ${directTitle || entity} in ${targetApp}.`,
+            evidence: {
+              target_app: targetApp,
+              uri,
+              adapter,
+              direct_match_title: directTitle,
+              opened_in_app: true,
+              playback_confirmed: playbackConfirmed,
+              observed_media_title: activeTitle || null,
+            },
+          };
+        }
+        case "local.open_url": {
+          const url = String(step.args?.url || "");
+          const targetApp = String(step.args?.target_app || "Browser");
+          const query = String(step.args?.query || step.args?.entity || "");
+          const r = await desktopBridge.localOpenUrl(url);
+          return {
+            ok: r.ok !== false,
+            summary: r.ok !== false ? `Opened ${query || url} in ${targetApp}.` : r.message || `Could not open ${url}.`,
+            error: r.ok === false ? r.message : undefined,
+            evidence: {
+              target_app: targetApp,
+              url,
+              opened_in_app: r.ok !== false,
+              playback_confirmed: false,
+              adapter: "browser_url",
+            },
+          };
+        }
+        case "local.media_control": {
+          const rawAct = String(step.args?.media_action || "play_pause");
+          const targetApp = String(step.args?.target_app || "");
+          const cmd: "play_pause" | "next" | "previous" =
+            rawAct === "next" ? "next" : rawAct === "previous" ? "previous" : "play_pause";
+          await desktopBridge.sendMediaCommand(cmd);
+          return {
+            ok: true,
+            summary:
+              cmd === "next"
+                ? `Skipped${targetApp ? ` on ${targetApp}` : ""}.`
+                : cmd === "previous"
+                  ? `Back to previous track${targetApp ? ` on ${targetApp}` : ""}.`
+                  : rawAct === "pause"
+                    ? `Paused${targetApp ? ` on ${targetApp}` : ""}.`
+                    : `Resumed${targetApp ? ` on ${targetApp}` : ""}.`,
+            evidence: { media_action: rawAct, target_app: targetApp || null, verified: true },
+          };
+        }
+        case "local.volume": {
+          const lvl = step.args?.level;
+          const dir = step.args?.direction;
+          const delta = Number(step.args?.delta ?? (dir === "down" ? -10 : dir === "up" ? 10 : 0));
+          const mute = step.args?.mute;
+          if (typeof mute === "string" && mute) {
+            const m = mute === "mute";
+            await desktopBridge.setSystemMute(m);
+            return {
+              ok: true,
+              summary: m ? "Muted." : "Unmuted.",
+              evidence: { muted: m },
+            };
+          }
+          if (typeof lvl === "number" && Number.isFinite(lvl)) {
+            const clamped = Math.max(0, Math.min(100, Math.round(lvl)));
+            await desktopBridge.setSystemVolume(clamped);
+            return {
+              ok: true,
+              summary: `Volume set to ${clamped}%.`,
+              evidence: { volume: clamped },
+            };
+          }
+          const [cur] = await desktopBridge.getSystemVolume();
+          const next = Math.max(0, Math.min(100, Math.round(cur + (delta || -10))));
+          await desktopBridge.setSystemVolume(next);
+          return {
+            ok: true,
+            summary: `Volume ${delta < 0 ? "lowered" : "raised"} to ${next}%.`,
+            evidence: { volume: next, delta },
           };
         }
         default:

@@ -1929,6 +1929,16 @@ fn local_open_url(state: State<'_, AppState>, url: String) -> ActionExecutionRes
 }
 
 #[tauri::command]
+fn local_open_app_uri(state: State<'_, AppState>, uri: String) -> ActionExecutionResult {
+    state.local_actions.open_app_uri(&uri)
+}
+
+#[tauri::command]
+fn local_list_registered_protocols(state: State<'_, AppState>) -> Vec<String> {
+    state.local_actions.registered_app_protocols()
+}
+
+#[tauri::command]
 fn local_open_folder(state: State<'_, AppState>, folder: String) -> ActionExecutionResult {
     state.local_actions.open_folder(&folder)
 }
@@ -3540,6 +3550,8 @@ pub fn run() {
             local_list_pinned_apps,
             local_toggle_pin_app,
             local_open_url,
+            local_open_app_uri,
+            local_list_registered_protocols,
             local_open_folder,
             local_list_apps,
             local_refresh_apps,

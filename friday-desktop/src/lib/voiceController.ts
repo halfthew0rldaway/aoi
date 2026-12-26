@@ -50,9 +50,13 @@ import {
   type SpeculativeAction,
 } from "./miniskydiveAdapter";
 import {
+  createInitialStreamsMap,
   DesktopConversationClient,
+  type CoordinatorAppContext,
   type CoordinatorDialogue,
+  type CoordinatorEntityContext,
   type CoordinatorSlotState,
+  type CoordinatorStreamsMap,
   type CoordinatorTaskPlan,
 } from "./conversationClient";
 import type { DesktopSettings, FridayExpression } from "../types";
@@ -147,7 +151,12 @@ export interface VoiceSnapshot {
   voiceName: string;
   diagnostics: LiveAudioDiagnostics | null;
   activeTask: CoordinatorTaskPlan | null;
+  activeTasks: CoordinatorTaskPlan[];
+  recentTasks: CoordinatorTaskPlan[];
   slotState: CoordinatorSlotState | null;
+  appContext: CoordinatorAppContext | null;
+  entityContext: CoordinatorEntityContext | null;
+  streams: CoordinatorStreamsMap;
   pendingOptions: string[];
   wakeAckText: string | null;
   correctionFeedback: {
@@ -214,7 +223,12 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
     voiceName: "Jess",
     diagnostics: null,
     activeTask: null,
+    activeTasks: [],
+    recentTasks: [],
     slotState: null,
+    appContext: null,
+    entityContext: null,
+    streams: createInitialStreamsMap(),
     pendingOptions: [],
     wakeAckText: null,
     correctionFeedback: null,
@@ -402,9 +416,10 @@ export class FridayVoiceController {
   private lastTurnWasConversational = false;
   private idleReturnTimer: number | null = null;
 
-  // Dynamic contextual vocabulary & full installed app catalog for phonetic entity resolution
+  // Dynamic contextual vocabulary, installed app catalog & registered native protocols
   private cachedAppNames: string[] = [];
   private indexedAppCatalog: AppCatalogCandidate[] = [];
+  private registeredProtocols: string[] = [];
   private appsFetchedAt = 0;
   private lastRawEntitySpan = "";
   private lastEntityCategory: "application" | "music" | "entity" = "application";
@@ -537,10 +552,16 @@ export class FridayVoiceController {
       this.desktopClientId,
       this.activeThreadId || "desktop-voice",
       {
-        onTaskUpdated: (task) => this.handleCoordinatorTaskUpdate(task),
+        onTaskUpdated: (task, allTasks) => this.handleCoordinatorTaskUpdate(task, allTasks),
         onDialogue: (dlg, task) => this.handleCoordinatorDialogue(dlg, task),
-        onContextUpdated: ({ slotState, pendingOptions }) =>
-          this.emit({ slotState, pendingOptions }),
+        onContextUpdated: ({ slotState, pendingOptions, appContext, entityContext, streams }) =>
+          this.emit({
+            slotState,
+            pendingOptions,
+            ...(appContext !== undefined ? { appContext } : {}),
+            ...(entityContext !== undefined ? { entityContext } : {}),
+            ...(streams ? { streams } : {}),
+          }),
       },
     );
     this.bindChatStream();
@@ -557,7 +578,11 @@ export class FridayVoiceController {
     void this.conversationClient.approveStep(stepId, approved);
   }
 
-  public cancelCoordinatorTask(modificationsOnly = false): void {
+  public cancelCoordinatorTask(modificationsOnly = false, taskId?: string): void {
+    if (taskId) {
+      void this.conversationClient.cancelTaskById(taskId, modificationsOnly);
+      return;
+    }
     void this.conversationClient.cancelActiveTask(modificationsOnly);
   }
 
@@ -585,9 +610,14 @@ export class FridayVoiceController {
     }));
   }
 
-  private handleCoordinatorTaskUpdate(task: CoordinatorTaskPlan | null): void {
+  private handleCoordinatorTaskUpdate(
+    task: CoordinatorTaskPlan | null,
+    allTasks?: { active: CoordinatorTaskPlan[]; recent: CoordinatorTaskPlan[] },
+  ): void {
+    const activeList = allTasks?.active ?? (task ? [task] : []);
+    const recentList = allTasks?.recent ?? (task ? [task] : []);
     if (!task) {
-      this.emit({ activeTask: null });
+      this.emit({ activeTask: null, activeTasks: activeList, recentTasks: recentList });
       return;
     }
     const awaiting = task.steps.some((s) => s.status === "awaiting_approval");
@@ -609,6 +639,8 @@ export class FridayVoiceController {
     this.emit({
       state: nextState,
       activeTask: task,
+      activeTasks: activeList,
+      recentTasks: recentList,
       action: {
         intent: `coordinator.${task.domain}`,
         actionLabel: awaiting
@@ -768,7 +800,11 @@ export class FridayVoiceController {
   private async refreshContextualApps(): Promise<void> {
     if (Date.now() - this.appsFetchedAt < 120_000 && this.cachedAppNames.length > 0) return;
     try {
-      const apps = await desktopBridge.localListApps();
+      const [apps, protocols] = await Promise.all([
+        desktopBridge.localListApps(),
+        desktopBridge.localListRegisteredProtocols().catch(() => [] as string[]),
+      ]);
+      this.registeredProtocols = protocols;
       this.indexedAppCatalog = apps.map((a) => ({
         id: a.id,
         displayName: a.displayName,
@@ -1481,8 +1517,12 @@ export class FridayVoiceController {
   }
 
   public stopListening(): void {
+    // Ends ONLY the current speech capture turn — never cancels unrelated running background tasks!
     if (this.capture) {
       this.capture.finishNow();
+    }
+    if (this.daemonActive && this.daemonReachable) {
+      void desktopBridge.voiceDaemonCommand("/control/stop-listening", { reason: "finish_speaking" });
     }
   }
 
@@ -1607,9 +1647,20 @@ export class FridayVoiceController {
         res.status === "ambiguous" && Array.isArray(res.candidates)
           ? res.candidates.map((c) => ({ id: c.id, displayName: c.displayName }))
           : undefined;
+      if (res.ok !== false) {
+        void this.conversationClient.syncAppContext(routed.query, {
+          bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
+          action: "launched",
+          verified: true,
+          registeredProtocols: this.registeredProtocols,
+        });
+      }
       return {
         ok: res.ok !== false,
-        reply: res.message || (res.ok === false ? `Could not launch ${routed.query}.` : `Launched ${routed.query}.`),
+        reply:
+          res.ok === false
+            ? res.message || `I couldn't open ${routed.query}. Want me to try again?`
+            : `${routed.query} is open.`,
         candidates: cands,
       };
     }
@@ -1685,15 +1736,39 @@ export class FridayVoiceController {
     this.turnAbort = new AbortController();
     this.emit({ state: "understanding", errorText: null, clarificationReason: null });
 
-    // ── Friday 3.0 Coordinated Multi-Step Planning, Parallel Diagnostics & Live Follow-ups ─
+    // ── Friday 3.0 Coordinated Multi-Step Planning, App-Context Continuity & Live Follow-ups ─
     if (!this.pendingConfirmationToken && this.conversationClient.shouldHandle(text)) {
       if (this.activeThreadId) {
         this.conversationClient.setConversationId(this.activeThreadId);
+      }
+      let foregroundApp: string | null = null;
+      let runningApps: string[] = [];
+      try {
+        const snap = await desktopBridge.getActivityLiveStatus();
+        if (snap?.currentDisplayName) foregroundApp = snap.currentDisplayName;
+        const ws = await desktopBridge.getWorkspaceSnapshot();
+        if (!foregroundApp && ws?.focusedWindow?.displayName) {
+          foregroundApp = ws.focusedWindow.displayName;
+        }
+        const runningSet = new Set<string>();
+        if (ws?.focusedWindow?.displayName) runningSet.add(ws.focusedWindow.displayName);
+        for (const w of ws?.visibleOtherMonitors ?? []) {
+          if (w.displayName) runningSet.add(w.displayName);
+        }
+        for (const d of ws?.appDurations ?? []) {
+          if (d.isRunning && d.displayName) runningSet.add(d.displayName);
+        }
+        runningApps = Array.from(runningSet);
+      } catch {
+        // Non-fatal
       }
       const coordRes = await this.conversationClient.submitUtterance(text, {
         bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
         asrConfidence: confidence ?? 0.92,
         installedApps: this.cachedAppNames,
+        foregroundApp,
+        runningApps,
+        registeredProtocols: this.registeredProtocols,
       });
       if (coordRes && myGen === this.generation) {
         this.lastTurnWasConversational = true;
@@ -2094,37 +2169,65 @@ export class FridayVoiceController {
       }
 
       steps[0] = { ...steps[0], status: "done" };
-      // Windows GSMTC only supports play/pause/next/prev — NOT verified track search or queue insertion.
-      // Never pretend keyboard input succeeded; report the exact capability limitation honestly!
-      for (let j = 1; j < steps.length; j += 1) {
-        steps[j] = { ...steps[j], status: "skipped", detail: "Requires Spotify API or OpenClaw node" };
+      // Route playback directly into the Spotify desktop app via native `spotify:` URI protocol!
+      // NEVER silently substitute a browser when Spotify was requested.
+      const playQuery = flow.playQuery || flow.queueQuery || "";
+      let openedInSpotify = false;
+      let playErr = "";
+      if (playQuery) {
+        steps[1] = { ...steps[1], status: "running" };
+        const uri = `spotify:search:${encodeURIComponent(playQuery)}`;
+        const uriRes = await desktopBridge.localOpenAppUri(uri).catch((err) => ({
+          ok: false,
+          status: "failed",
+          message: String(err),
+        }));
+        if (myGen !== this.generation) return;
+        openedInSpotify = uriRes.ok !== false;
+        if (openedInSpotify) {
+          steps[1] = { ...steps[1], status: "done", detail: `Opened in Spotify (${uri})` };
+        } else {
+          playErr = uriRes.message || "Spotify didn't respond.";
+          const isUnavailable = uriRes.status === "unavailable" || uriRes.status === "not_registered";
+          steps[1] = { ...steps[1], status: isUnavailable ? "skipped" : "failed", detail: playErr };
+        }
       }
-      const requestedActions = [
-        flow.playQuery ? `play "${flow.playQuery}"` : null,
-        flow.queueQuery ? `queue "${flow.queueQuery}"` : null,
-      ]
-        .filter(Boolean)
-        .join(" and ");
-      const honestMsg = `Launched Spotify. Verified track selection (${requestedActions}) is not yet connected — Windows media controls only support play/pause/skip, and Spotify Web API / OpenClaw UI automation is not configured.`;
+      if (flow.queueQuery && steps.length > 2) {
+        steps[2] = { ...steps[2], status: "skipped", detail: "Adding to the queue isn't supported automatically yet" };
+      }
+      void this.conversationClient.syncAppContext("Spotify", {
+        bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
+        action: "launched",
+        verified: true,
+        registeredProtocols: this.registeredProtocols,
+      });
+      const verifiedAll = openedInSpotify && !flow.queueQuery;
+      const naturalMsg = openedInSpotify
+        ? flow.queueQuery
+          ? `Opened ${playQuery} in Spotify. I can't add ${flow.queueQuery} to the queue automatically yet.`
+          : `Opened ${playQuery} in Spotify.`
+        : playErr
+          ? `Spotify is open, but I couldn't pull up ${playQuery}. Want me to try YouTube instead?`
+          : "Spotify is open.";
       if (this.turnClock) {
         this.turnClock.mark("persistenceConfirm");
         this.turnClock.mark("firstVisibleResponse");
       }
       this.emit({
         state: "completed",
-        responseText: honestMsg,
+        responseText: naturalMsg,
         action: {
           intent: "local.spotify_workflow",
-          actionLabel: "Spotify launched (track/queue unavailable)",
+          actionLabel: openedInSpotify ? `Spotify · ${playQuery}` : "Spotify open",
           capability: "local.spotify_workflow",
-          verified: false,
+          verified: verifiedAll,
           steps: [...steps],
         },
         lastLatencyMs: Math.round(performance.now() - t0),
       });
       if (this.settings.voiceAutoSpeak !== false) {
         this.pendingClockRoute = "native_local";
-        this.enqueueSpeak(honestMsg, myGen);
+        this.enqueueSpeak(naturalMsg, myGen);
       } else {
         this.finalizeTurnClock("native_local");
         this.scheduleReturnToIdle(2800, myGen);

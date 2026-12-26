@@ -1954,6 +1954,103 @@ impl LocalActionEngine {
         res
     }
 
+    /// Inspect which allowlisted native desktop URI protocols (e.g. `spotify:`, `discord:`, `vscode:`)
+    /// are actually registered on this host. Zero subprocesses.
+    pub fn registered_app_protocols(&self) -> Vec<String> {
+        const SCHEMES: &[&str] = &["spotify", "discord", "vscode", "steam", "notion"];
+        SCHEMES
+            .iter()
+            .filter(|s| is_uri_protocol_registered(s))
+            .map(|s| format!("{s}:"))
+            .collect()
+    }
+
+    /// Open a strictly allowlisted native application URI (e.g. `spotify:track:<id>`,
+    /// `spotify:search:<query>`, `discord:`, `vscode:`) directly in its registered desktop app.
+    /// Never silently opens a web browser if the app protocol handler is missing.
+    pub fn open_app_uri(&self, raw_uri: &str) -> ActionExecutionResult {
+        let t0 = Instant::now();
+        let (scheme, normalized) = match validate_app_uri(raw_uri) {
+            Ok(v) => v,
+            Err(err) => {
+                return ActionExecutionResult {
+                    ok: false,
+                    status: "invalid_target".to_string(),
+                    message: err,
+                    capability_id: "local.open_app_uri".to_string(),
+                    provider: "native_local".to_string(),
+                    resolved_target: None,
+                    candidates: vec![],
+                    resolve_ms: 0,
+                    exec_ms: 0,
+                    total_ms: 0,
+                };
+            }
+        };
+
+        if !is_uri_protocol_registered(scheme) {
+            return ActionExecutionResult {
+                ok: false,
+                status: "not_installed".to_string(),
+                message: format!("The {scheme} desktop app protocol is not installed on this PC."),
+                capability_id: "local.open_app_uri".to_string(),
+                provider: "native_local".to_string(),
+                resolved_target: Some(normalized),
+                candidates: vec![],
+                resolve_ms: t0.elapsed().as_millis() as u64,
+                exec_ms: 0,
+                total_ms: t0.elapsed().as_millis() as u64,
+            };
+        }
+
+        let resolve_ms = t0.elapsed().as_millis() as u64;
+        let t_exec = Instant::now();
+        let outcome = shell_open_target(&normalized, None, None);
+        let exec_ms = t_exec.elapsed().as_millis() as u64;
+        let total_ms = t0.elapsed().as_millis() as u64;
+
+        let res = match outcome {
+            Ok(()) => ActionExecutionResult {
+                ok: true,
+                status: "launched".to_string(),
+                message: format!("Opened in {scheme} desktop app."),
+                capability_id: "local.open_app_uri".to_string(),
+                provider: "native_local".to_string(),
+                resolved_target: Some(normalized.clone()),
+                candidates: vec![],
+                resolve_ms,
+                exec_ms,
+                total_ms,
+            },
+            Err(err) => ActionExecutionResult {
+                ok: false,
+                status: "failed".to_string(),
+                message: format!("Could not open {scheme} URI: {err}"),
+                capability_id: "local.open_app_uri".to_string(),
+                provider: "native_local".to_string(),
+                resolved_target: Some(normalized),
+                candidates: vec![],
+                resolve_ms,
+                exec_ms,
+                total_ms,
+            },
+        };
+
+        self.record_audit(ExecutionAuditEntry {
+            timestamp_sec: now_sec(),
+            intent: format!("open_app_uri:{scheme}"),
+            tier: 1,
+            provider: "native_local".to_string(),
+            capability_id: "local.open_app_uri".to_string(),
+            status: res.status.clone(),
+            resolve_ms,
+            exec_ms,
+            total_ms,
+            detail: res.message.clone(),
+        });
+        res
+    }
+
     /// Open a validated local directory or configured project alias in File Explorer.
     pub fn open_folder(&self, raw_folder: &str) -> ActionExecutionResult {
         let t0 = Instant::now();
@@ -2219,4 +2316,87 @@ mod tests {
             exact_chrome.iter().map(|e| (&e.id, &e.display_name, &e.source)).collect::<Vec<_>>()
         );
     }
+
+    #[test]
+    fn test_validate_app_uri_allowlist_and_injection_guard() {
+        assert_eq!(
+            validate_app_uri("spotify:track:4cOdK2wGLETKBW3PvgPWqT").unwrap(),
+            ("spotify", "spotify:track:4cOdK2wGLETKBW3PvgPWqT".to_string())
+        );
+        assert_eq!(
+            validate_app_uri("spotify:search:Alkaleri%20latest%20album").unwrap(),
+            ("spotify", "spotify:search:Alkaleri%20latest%20album".to_string())
+        );
+        assert!(validate_app_uri("javascript:alert(1)").is_err());
+        assert!(validate_app_uri("file:///C:/Windows/System32/cmd.exe").is_err());
+        assert!(validate_app_uri("https://open.spotify.com/track/123").is_err());
+        assert!(validate_app_uri("spotify:search:foo\" & calc.exe").is_err());
+        assert!(validate_app_uri("spotify:search:foo\ncalc").is_err());
+    }
+}
+
+fn validate_app_uri(raw_uri: &str) -> Result<(&'static str, String), String> {
+    let trimmed = raw_uri.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err("Invalid application URI length.".to_string());
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '"' | '\'' | '`' | '$' | '|' | '&' | ';' | '<' | '>' | '\n' | '\r')
+    }) {
+        return Err("Application URI contains disallowed characters.".to_string());
+    }
+    let Some((raw_scheme, _rest)) = trimmed.split_once(':') else {
+        return Err("Application URI must include a valid protocol scheme.".to_string());
+    };
+    let scheme_low = raw_scheme.to_ascii_lowercase();
+    let allowed: &'static str = match scheme_low.as_str() {
+        "spotify" => "spotify",
+        "discord" => "discord",
+        "vscode" => "vscode",
+        "steam" => "steam",
+        "notion" => "notion",
+        "ms-settings" => "ms-settings",
+        _ => return Err(format!("Unsupported application URI scheme '{scheme_low}:'.")),
+    };
+    Ok((allowed, trimmed.to_string()))
+}
+
+#[cfg(windows)]
+fn is_uri_protocol_registered(scheme: &str) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    let hkcu_sub: Vec<u16> = OsStr::new(&format!(r"Software\Classes\{scheme}\shell\open\command"))
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let hkcr_sub: Vec<u16> = OsStr::new(&format!(r"{scheme}\shell\open\command"))
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+
+    let mut hkey = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(hkcu_sub.as_ptr()), 0, KEY_READ, &mut hkey) }.is_ok() {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        return true;
+    }
+    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, PCWSTR(hkcr_sub.as_ptr()), 0, KEY_READ, &mut hkey) }.is_ok() {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn is_uri_protocol_registered(_scheme: &str) -> bool {
+    false
 }

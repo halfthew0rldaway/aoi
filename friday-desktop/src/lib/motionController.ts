@@ -35,10 +35,14 @@ export const FLOATING_EXPANDED_RADIUS = 18;
  */
 export function getTargetExpandedDimensions(
   activeTab: MiniAppId,
-  options: { chatOpen: boolean; lyricsOpen: boolean; contextStripRows?: number; mascotBubbleOpen?: boolean },
+  options: { chatOpen: boolean; lyricsOpen: boolean; contextStripRows?: number; mascotBubbleOpen?: boolean; voiceBusy?: boolean },
 ): IslandDimensions {
   if (options.chatOpen) {
     return { width: 396, height: 274, radiusBottom: 18 };
+  }
+  // Multi-Stream Voice Activity Workspace (Streams A–F + Active Tasks timeline + optional diagnostics bar)
+  if (options.voiceBusy) {
+    return { width: 736, height: 366, radiusBottom: 20 };
   }
   const extraH =
     (options.contextStripRows === 2 ? 64 : options.contextStripRows === 1 ? 34 : 0) +

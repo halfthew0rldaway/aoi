@@ -298,7 +298,9 @@ describe("Product Direction: Voice-First Action Assistant Scenarios", () => {
     await ctrl.handleTranscript("Open Spotify, play Bohemian Rhapsody, then add Starboy to the queue");
     expect(launchSpy).toHaveBeenCalledWith("Spotify");
     expect(ctrl.getSnapshot().action?.verified).toBe(false);
-    expect(ctrl.getSnapshot().responseText).toContain("Spotify Web API");
+    // Natural, honest everyday response (no developer/API jargon leaked to user)
+    expect(ctrl.getSnapshot().responseText).toContain("Spotify is open");
+    expect(ctrl.getSnapshot().responseText).not.toMatch(/\b(?:API|adapter|protocol|endpoint)\b/i);
     expect(ctrl.getSnapshot().action?.steps?.map((s) => s.status)).toEqual(["done", "skipped", "skipped"]);
   });
 

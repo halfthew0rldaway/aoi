@@ -392,90 +392,162 @@ export function VoiceSessionOverlay({
             </p>
           )}
 
-          {convSync.activeTask && (
-            <div className="mx-auto mt-3 max-w-lg rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/90 p-3 text-left">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="truncate font-medium text-[var(--text-primary)]">
-                  {convSync.activeTask.goal}
-                </span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                    v{convSync.activeTask.plan_version} · {convSync.activeTask.status}
-                  </span>
-                  {convSync.activeTask.no_modify_constraint && (
-                    <span className="rounded bg-[var(--accent-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-soft)]">
-                      Read-only
-                    </span>
-                  )}
-                  {!convSync.playbackOwnedByWeb && (
-                    <button
-                      type="button"
-                      onClick={() => void convSync.claimWebPlayback()}
-                      className="rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          {(convSync.activeTask || Object.keys(convSync.streams).length > 0) && (
+            <div className="mx-auto mt-3 w-full max-w-2xl space-y-2.5 text-left">
+              {/* Coordinated Multi-Stream Strip */}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {(
+                  [
+                    ["audio_perception", "Audio", "bg-[#6894d4]"],
+                    ["understanding", "Understanding", "bg-[#9a86cf]"],
+                    ["planning", "Planning", "bg-[#c4924c]"],
+                    ["execution", "Execution", "bg-[#4db3b3]"],
+                  ] as const
+                ).map(([sid, label, dotCls]) => {
+                  const st = convSync.streams[sid];
+                  return (
+                    <div
+                      key={sid}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 py-2"
                     >
-                      Speak on Web
-                    </button>
-                  )}
-                </div>
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className={cn("size-1.5 rounded-full", dotCls)} />
+                          {label}
+                        </span>
+                        <span className="font-mono font-normal lowercase text-[var(--text-secondary)]">
+                          {st?.status || "idle"}
+                        </span>
+                      </div>
+                      <p className="mt-1 truncate text-xs font-medium text-[var(--text-primary)]">
+                        {st?.headline || "Standby"}
+                      </p>
+                      {st?.detail && (
+                        <p className="truncate text-[10px] text-[var(--text-muted)]">
+                          {st.detail}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {convSync.activeTask.steps.map((step) => (
-                  <span
-                    key={step.step_id}
-                    title={step.summary || step.error || step.title}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]",
-                      step.status === "verified"
-                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                        : step.status === "running" || step.status === "awaiting_client"
-                          ? "border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : step.status === "awaiting_approval"
-                            ? "border-amber-400/50 bg-amber-500/10 text-amber-200"
-                            : step.status === "failed" || step.status === "blocked"
-                              ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
-                              : "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-muted)]",
-                    )}
-                  >
-                    {step.status === "verified"
-                      ? "✓"
-                      : step.status === "running" || step.status === "awaiting_client"
-                        ? "…"
-                        : step.status === "awaiting_approval"
-                          ? "!"
-                          : step.status === "failed"
-                            ? "✕"
-                            : "·"}{" "}
-                    {step.title}
-                  </span>
-                ))}
-              </div>
-              {convSync.activeTask.findings_summary && (
-                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {convSync.activeTask.findings_summary}
-                </p>
-              )}
-              {convSync.activeTask.steps.some((s) => s.status === "awaiting_approval") && (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {convSync.activeTask.steps
-                    .filter((s) => s.status === "awaiting_approval")
-                    .map((step) => (
-                      <React.Fragment key={step.step_id}>
+
+              {convSync.activeTask && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {convSync.activeTask.goal}
+                      </span>
+                      {convSync.activeTargetApp && (
+                        <span className="shrink-0 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                          {convSync.activeTargetApp}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                        v{convSync.activeTask.plan_version} · {convSync.activeTask.status}
+                      </span>
+                      {convSync.activeTask.no_modify_constraint && (
+                        <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                          Read-only
+                        </span>
+                      )}
+                      {!convSync.playbackOwnedByWeb && (
                         <button
                           type="button"
-                          onClick={() => void convSync.approveStep(step.step_id, true)}
-                          className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+                          onClick={() => void convSync.claimWebPlayback()}
+                          className="rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
-                          Approve: {step.title}
+                          Speak on Web
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void convSync.approveStep(step.step_id, false)}
-                          className="rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25"
-                        >
-                          Skip
-                        </button>
-                      </React.Fragment>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {convSync.activeTask.steps.map((step) => (
+                      <span
+                        key={step.step_id}
+                        title={step.summary || step.error || step.title}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]",
+                          step.status === "verified"
+                            ? "border-[#2b4737] bg-[#1a2920] text-[#9ad1b3]"
+                            : step.status === "running" || step.status === "awaiting_client"
+                              ? "border-[#363e52] bg-[#1d222e] text-[var(--text-primary)]"
+                              : step.status === "awaiting_approval"
+                                ? "border-[#453723] bg-[#282117] text-[#dfb97e]"
+                                : step.status === "failed" || step.status === "blocked"
+                                  ? "border-[#47282b] bg-[#2a191b] text-[#e4a1a1]"
+                                  : "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-muted)]",
+                        )}
+                      >
+                        {step.status === "verified"
+                          ? "✓"
+                          : step.status === "running" || step.status === "awaiting_client"
+                            ? "…"
+                            : step.status === "awaiting_approval"
+                              ? "!"
+                              : step.status === "failed"
+                                ? "✕"
+                                : "·"}{" "}
+                        {step.title}
+                      </span>
                     ))}
+                  </div>
+                  {convSync.activeTasks.length > 1 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                        Concurrent tasks:
+                      </span>
+                      {convSync.activeTasks.map((t) => (
+                        <span
+                          key={t.task_id}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                        >
+                          {t.goal}
+                          <button
+                            type="button"
+                            onClick={() => void convSync.cancelTask(false, t.task_id)}
+                            aria-label={`Cancel ${t.goal}`}
+                            className="ml-0.5 text-[var(--text-muted)] hover:text-[#e4a1a1]"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {convSync.activeTask.findings_summary && (
+                    <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {convSync.activeTask.findings_summary}
+                    </p>
+                  )}
+                  {convSync.activeTask.steps.some((s) => s.status === "awaiting_approval") && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {convSync.activeTask.steps
+                        .filter((s) => s.status === "awaiting_approval")
+                        .map((step) => (
+                          <React.Fragment key={step.step_id}>
+                            <button
+                              type="button"
+                              onClick={() => void convSync.approveStep(step.step_id, true)}
+                              className="rounded-md border border-[#2b4737] bg-[#1a2920] px-2.5 py-1 text-[11px] font-medium text-[#9ad1b3] hover:bg-[#22362a]"
+                            >
+                              Approve: {step.title}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void convSync.approveStep(step.step_id, false)}
+                              className="rounded-md border border-[#47282b] bg-[#2a191b] px-2.5 py-1 text-[11px] font-medium text-[#e4a1a1] hover:bg-[#382023]"
+                            >
+                              Skip
+                            </button>
+                          </React.Fragment>
+                        ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

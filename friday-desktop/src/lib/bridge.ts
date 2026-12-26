@@ -1063,6 +1063,30 @@ export const desktopBridge = {
       execMs: number;
       totalMs: number;
     }>("local_open_url", { url }),
+  localOpenAppUri: (uri: string) =>
+    invokeSafe<{
+      ok: boolean;
+      status: string;
+      message: string;
+      capabilityId: string;
+      provider: string;
+      resolvedTarget?: string | null;
+      resolveMs: number;
+      execMs: number;
+      totalMs: number;
+    }>("local_open_app_uri", { uri }, {
+      ok: false,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      capabilityId: "local.open_app_uri",
+      provider: "native_local",
+      resolvedTarget: null,
+      resolveMs: 0,
+      execMs: 0,
+      totalMs: 0,
+    }),
+  localListRegisteredProtocols: () =>
+    invokeSafe<string[]>("local_list_registered_protocols", undefined, []),
   localOpenFolder: (folder: string) =>
     invokeSafe<{
       ok: boolean;

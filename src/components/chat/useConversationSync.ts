@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   nexusApi,
   type ConversationSnapshot,
+  type ConversationStreamEntry,
   type ConversationTaskPlan,
 } from "@/lib/api";
 
@@ -75,18 +76,22 @@ export interface ConversationSyncHandle {
   connected: boolean;
   snapshot: ConversationSnapshot | null;
   activeTask: ConversationTaskPlan | null;
+  activeTasks: ConversationTaskPlan[];
+  recentTasks: ConversationTaskPlan[];
+  streams: Record<string, ConversationStreamEntry>;
+  activeTargetApp: string | null;
   playbackOwnerSurface: string;
   playbackOwnedByWeb: boolean;
   shouldRouteUtterance: (text: string) => boolean;
   submitUtterance: (text: string) => Promise<{ ok: boolean; replyText?: string }>;
   claimWebPlayback: () => Promise<void>;
   approveStep: (stepId: string, approved: boolean) => Promise<void>;
-  cancelTask: (modificationsOnly?: boolean) => Promise<void>;
+  cancelTask: (modificationsOnly?: boolean, taskId?: string) => Promise<void>;
   notifyInterrupt: (bargeInMs?: number) => void;
 }
 
 const WEB_COORD_START_RE =
-  /\b(?:(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))|why\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?|(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process)|(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible)|(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check)))\b/i;
+  /(?:\b(?:(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))|why\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?|(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns)|(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)|(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check)))\b|^\s*(?:(?:now|please|can\s+you|could\s+you|actually|wait)[,.\s]+)*(?:open|launch|play|put\s+on|skip|pause|resume)\s+)/i;
 
 const WEB_COORD_FOLLOWUP_RE =
   /\b(?:also|too\b|as\s+well\b|include|prioriti[sz]e|first\b|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result)\b/i;
@@ -209,8 +214,38 @@ export function useConversationSync(
         "task.failed",
         "task.cancelled",
         "observation.received",
+        "understanding.intent_resolved",
+        "understanding.target_resolved",
+        "planning.task_created",
+        "execution.started",
+        "execution.completed",
+        "execution.failed",
+        "execution.cancelled",
+        "observer.verification_completed",
+        "observer.verification_failed",
       ]) {
-        source.addEventListener(name, handleTaskEvent);
+        source.addEventListener(name, (ev: MessageEvent) => {
+          if (disposed) return;
+          try {
+            const parsed = JSON.parse(String(ev.data)) as {
+              seq?: number;
+              revision?: number;
+              payload?: { stream?: ConversationStreamEntry; task?: ConversationTaskPlan };
+            };
+            if (parsed.payload?.stream) {
+              const stEntry = parsed.payload.stream;
+              setSnapshot((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      streams: { ...(prev.streams || {}), [stEntry.stream_id]: stEntry },
+                    }
+                  : prev,
+              );
+            }
+          } catch {}
+          handleTaskEvent(ev);
+        });
       }
 
       source.addEventListener("dialogue.response_ready", (ev: MessageEvent) => {
@@ -314,16 +349,25 @@ export function useConversationSync(
   );
 
   const cancelTask = React.useCallback(
-    async (modificationsOnly = false) => {
-      if (!activeTask) return;
+    async (modificationsOnly = false, taskIdOverride?: string) => {
+      const targetId = taskIdOverride || activeTask?.task_id;
+      if (!targetId) return;
       try {
         const res = await nexusApi.cancelConversationTask(
           activeConvId,
-          activeTask.task_id,
+          targetId,
           modificationsOnly,
         );
         if (res?.task) {
-          setSnapshot((prev) => (prev ? { ...prev, active_task: res.task ?? prev.active_task } : prev));
+          setSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  active_task: prev.active_task?.task_id === targetId ? (res.task ?? prev.active_task) : prev.active_task,
+                  active_tasks: (prev.active_tasks || []).filter((t) => t.task_id !== targetId),
+                }
+              : prev,
+          );
         }
       } catch {}
     },
@@ -411,11 +455,24 @@ export function useConversationSync(
     [activeConvId, webClientId],
   );
 
+  const activeTasks = snapshot?.active_tasks ?? (activeTask && !TERMINAL_STATUSES.has(activeTask.status) ? [activeTask] : []);
+  const recentTasks = snapshot?.recent_tasks ?? (activeTask ? [activeTask] : []);
+  const streams = snapshot?.streams ?? {};
+  const activeTargetApp =
+    activeTask?.target_app ||
+    snapshot?.app_context?.last_launched_app ||
+    snapshot?.app_context?.task_bound_app ||
+    null;
+
   return {
     webClientId,
     connected,
     snapshot,
     activeTask,
+    activeTasks,
+    recentTasks,
+    streams,
+    activeTargetApp,
     playbackOwnerSurface,
     playbackOwnedByWeb,
     shouldRouteUtterance,

@@ -23,6 +23,19 @@ class ConversationUtteranceRequest(BaseModel):
     asr_confidence: float = Field(default=0.92, ge=0.0, le=1.0)
     asr_alternatives: list[str] = Field(default_factory=list)
     installed_apps: list[str] = Field(default_factory=list)
+    foreground_app: str | None = Field(default=None, max_length=120)
+    running_apps: list[str] = Field(default_factory=list)
+    registered_protocols: list[str] = Field(default_factory=list)
+
+
+class AppContextSyncRequest(BaseModel):
+    app_name: str = Field(..., min_length=1, max_length=120)
+    action: Literal["requested", "launched", "activated"] = "launched"
+    verified: bool = True
+    foreground_app: str | None = Field(default=None, max_length=120)
+    running_apps: list[str] = Field(default_factory=list)
+    registered_protocols: list[str] = Field(default_factory=list)
+    source: str = Field(default="desktop_notch", max_length=64)
 
 
 class PronunciationAliasRequest(BaseModel):
@@ -178,6 +191,25 @@ def build_router(ctx: AppContext) -> APIRouter:
             asr_confidence=body.asr_confidence,
             asr_alternatives=body.asr_alternatives,
             installed_apps=body.installed_apps,
+            foreground_app=body.foreground_app,
+            running_apps=body.running_apps,
+            registered_protocols=body.registered_protocols,
+        )
+
+    @router.post("/{conversation_id}/context/app")
+    async def post_app_context_sync(
+        conversation_id: str,
+        body: AppContextSyncRequest,
+    ) -> dict[str, Any]:
+        return coord.register_app_context(
+            conversation_id=conversation_id,
+            app_name=body.app_name,
+            action=body.action,
+            verified=body.verified,
+            foreground_app=body.foreground_app,
+            running_apps=body.running_apps,
+            registered_protocols=body.registered_protocols,
+            source=body.source,
         )
 
     @router.get("/aliases")

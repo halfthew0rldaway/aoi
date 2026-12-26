@@ -31,8 +31,16 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal
 
+from app_context import (
+    APP_CAPABILITY_REGISTRY,
+    ApplicationContext,
+    ContextualIntentResult,
+    ContextualTargetResolver,
+    EntityContext,
+)
 from dialogue_policy import ProactiveDialoguePolicy
 from phonetic_resolver import ContextualPhoneticResolver, UserAliasStore
+from response_style import ResponseStylePolicy
 from slot_filling import (
     ConversationSlotState,
     SlotFillingEngine,
@@ -144,6 +152,9 @@ class CoordinatorEvent:
     occurred_at_ms: int
     source: str
     task_id: str | None = None
+    parent_task_id: str | None = None
+    stream_id: str = "coordinator"
+    status: str = ""
     turn_id: str | None = None
     plan_version: int | None = None
     payload: dict[str, Any] = field(default_factory=dict)
@@ -156,8 +167,12 @@ class CoordinatorEvent:
             "conversation_id": self.conversation_id,
             "revision": self.revision,
             "occurred_at_ms": self.occurred_at_ms,
+            "timestamp": self.occurred_at_ms,
             "source": self.source,
+            "stream_id": self.stream_id,
+            "status": self.status,
             "task_id": self.task_id,
+            "parent_task_id": self.parent_task_id,
             "turn_id": self.turn_id,
             "plan_version": self.plan_version,
             "payload": self.payload,
@@ -192,7 +207,10 @@ class PlanStep:
         if self.risk_class in APPROVAL_REQUIRED_RISKS:
             self.requires_approval = True
         if self.resource_lock_key is None:
-            if self.capability in {"local.launch_app", "local.volume", "local.remediate.apply"}:
+            if self.capability in {"local.app.play_media", "local.media_control"}:
+                app_key = APP_CAPABILITY_REGISTRY.normalize_app_id(str(self.args.get("target_app") or "")) or "media"
+                self.resource_lock_key = f"app:{app_key}"
+            elif self.capability in {"local.launch_app", "local.volume", "local.remediate.apply"}:
                 self.resource_lock_key = "gui"
             elif self.capability == "local.remediate.network":
                 self.resource_lock_key = "network_config"
@@ -261,7 +279,8 @@ class TaskPlan:
     goal: str
     required_outcome: str
     parent_task_id: str | None = None
-    domain: str = "general"  # pc_diagnostics | network_diagnostics | simple_action | personal_os | research | general
+    target_app: str | None = None
+    domain: str = "general"  # pc_diagnostics | network_diagnostics | simple_action | media_playback | search | personal_os | research | general
     plan_version: int = 1
     status: TaskStatus = "planned"
     priority: int = 5
@@ -292,6 +311,7 @@ class TaskPlan:
         return {
             "task_id": self.task_id,
             "parent_task_id": self.parent_task_id,
+            "target_app": self.target_app,
             "conversation_id": self.conversation_id,
             "goal": self.goal,
             "required_outcome": self.required_outcome,
@@ -316,6 +336,7 @@ class TaskPlan:
         return cls(
             task_id=str(raw.get("task_id") or f"tsk-{uuid.uuid4().hex[:10]}"),
             parent_task_id=raw.get("parent_task_id"),
+            target_app=raw.get("target_app"),
             conversation_id=str(raw.get("conversation_id") or "default"),
             goal=str(raw.get("goal") or ""),
             required_outcome=str(raw.get("required_outcome") or ""),
@@ -392,6 +413,66 @@ class PendingQuestion:
         }
 
 
+def _default_stream_states() -> dict[str, dict[str, Any]]:
+    now = _now_ms()
+    return {
+        "audio_perception": {
+            "stream_id": "audio_perception",
+            "status": "idle",
+            "headline": "Ready",
+            "detail": "",
+            "meta": {},
+            "task_id": None,
+            "updated_at_ms": now,
+        },
+        "understanding": {
+            "stream_id": "understanding",
+            "status": "idle",
+            "headline": "Standby",
+            "detail": "",
+            "meta": {},
+            "task_id": None,
+            "updated_at_ms": now,
+        },
+        "planning": {
+            "stream_id": "planning",
+            "status": "idle",
+            "headline": "No active plan",
+            "detail": "",
+            "meta": {},
+            "task_id": None,
+            "updated_at_ms": now,
+        },
+        "execution": {
+            "stream_id": "execution",
+            "status": "idle",
+            "headline": "Idle",
+            "detail": "",
+            "meta": {},
+            "task_id": None,
+            "updated_at_ms": now,
+        },
+        "dialogue": {
+            "stream_id": "dialogue",
+            "status": "idle",
+            "headline": "Ready",
+            "detail": "",
+            "meta": {},
+            "task_id": None,
+            "updated_at_ms": now,
+        },
+        "observer": {
+            "stream_id": "observer",
+            "status": "idle",
+            "headline": "No pending checks",
+            "detail": "",
+            "meta": {},
+            "task_id": None,
+            "updated_at_ms": now,
+        },
+    }
+
+
 @dataclass
 class ConversationState:
     conversation_id: str
@@ -403,6 +484,9 @@ class ConversationState:
     task_order: list[str] = field(default_factory=list)
     pending_question: PendingQuestion | None = None
     slot_state: ConversationSlotState = field(default_factory=ConversationSlotState)
+    app_context: ApplicationContext = field(default_factory=ApplicationContext)
+    entity_context: EntityContext = field(default_factory=EntityContext)
+    streams: dict[str, dict[str, Any]] = field(default_factory=_default_stream_states)
     recent_entities: list[str] = field(default_factory=list)
     recent_options: list[str] = field(default_factory=list)
     last_raw_entity_span: str = ""
@@ -423,9 +507,17 @@ class ConversationState:
             return None
         return self.tasks.get(self.active_task_id)
 
+    def live_tasks(self) -> list[TaskPlan]:
+        return [
+            self.tasks[tid]
+            for tid in reversed(self.task_order)
+            if tid in self.tasks and self.tasks[tid].status not in TERMINAL_TASK_STATUSES
+        ]
+
     def to_snapshot(self) -> dict[str, Any]:
         active = self.active_task()
-        recent_tasks = [self.tasks[tid].to_dict() for tid in self.task_order[-5:] if tid in self.tasks]
+        recent_tasks = [self.tasks[tid].to_dict() for tid in self.task_order[-8:] if tid in self.tasks]
+        active_tasks = [t.to_dict() for t in self.live_tasks()[:6]]
         return {
             "conversation_id": self.conversation_id,
             "revision": self.revision,
@@ -433,9 +525,13 @@ class ConversationState:
             "current_intent": self.current_intent,
             "active_task_id": self.active_task_id,
             "active_task": active.to_dict() if active else None,
+            "active_tasks": active_tasks,
             "recent_tasks": recent_tasks,
             "pending_question": self.pending_question.to_dict() if self.pending_question else None,
             "slot_state": self.slot_state.to_dict(),
+            "app_context": self.app_context.to_dict(),
+            "entity_context": self.entity_context.to_dict(),
+            "streams": {k: dict(v) for k, v in self.streams.items()},
             "recent_entities": list(self.recent_entities[-8:]),
             "recent_options": list(self.recent_options[-6:]),
             "turns": [t.to_dict() for t in self.turns[-16:]],
@@ -680,7 +776,10 @@ class ConversationInterpreter:
             )
 
         # 5. Mid-task addition ("Also check whether Chrome is consuming too much memory", "Also check packet loss")
-        if active_task is not None and (
+        # Only fold into the active task when it is a diagnostic investigation! If the user has an unrelated
+        # app/media task (e.g. Spotify open) and says "Also check my network status", let it run as an
+        # independent concurrent task below.
+        if active_task is not None and active_task.domain in {"pc_diagnostics", "network_diagnostics"} and (
             _ADDITION_RE.search(clean)
             or (has_live_task and re.search(r"\b(?:too|as\s+well)\s*[.!?]*$", low))
         ):
@@ -1958,7 +2057,10 @@ class ConversationCoordinator:
         conversation_id: str,
         *,
         source: str = "coordinator",
+        stream_id: str = "coordinator",
+        status: str = "",
         task_id: str | None = None,
+        parent_task_id: str | None = None,
         turn_id: str | None = None,
         plan_version: int | None = None,
         payload: dict[str, Any] | None = None,
@@ -1969,6 +2071,9 @@ class ConversationCoordinator:
             st.revision += 1
             st.updated_at_ms = _now_ms()
             self._seq += 1
+            eff_parent = parent_task_id
+            if eff_parent is None and task_id and task_id in st.tasks:
+                eff_parent = st.tasks[task_id].parent_task_id
             ev = CoordinatorEvent(
                 seq=self._seq,
                 event_id=f"cev-{uuid.uuid4().hex[:12]}",
@@ -1977,7 +2082,10 @@ class ConversationCoordinator:
                 revision=st.revision,
                 occurred_at_ms=st.updated_at_ms,
                 source=source,
+                stream_id=stream_id,
+                status=status,
                 task_id=task_id,
+                parent_task_id=eff_parent,
                 turn_id=turn_id,
                 plan_version=plan_version,
                 payload=dict(payload or {}),
@@ -2013,6 +2121,84 @@ class ConversationCoordinator:
                 _LOG.debug("event_fabric_mirror_skipped type=%s err=%s", event_type, exc)
         return ev
 
+    def _update_stream(
+        self,
+        state: ConversationState,
+        stream_id: str,
+        *,
+        status: str,
+        headline: str,
+        detail: str = "",
+        meta: dict[str, Any] | None = None,
+        task_id: str | None = None,
+        emit_event: str | None = None,
+        turn_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = _now_ms()
+        entry = {
+            "stream_id": stream_id,
+            "status": status,
+            "headline": headline[:140],
+            "detail": detail[:240],
+            "meta": dict(meta or {}),
+            "task_id": task_id,
+            "updated_at_ms": now,
+        }
+        with self._state_lock:
+            state.streams[stream_id] = entry
+        if emit_event:
+            self._emit(
+                emit_event,
+                state.conversation_id,
+                source=stream_id,
+                stream_id=stream_id,
+                status=status,
+                task_id=task_id,
+                turn_id=turn_id,
+                payload={
+                    "stream": entry,
+                    **dict(meta or {}),
+                },
+            )
+        return entry
+
+    def register_app_context(
+        self,
+        conversation_id: str,
+        *,
+        app_name: str,
+        action: str = "launched",
+        verified: bool = True,
+        foreground_app: str | None = None,
+        running_apps: list[str] | None = None,
+        registered_protocols: list[str] | None = None,
+        source: str = "desktop_notch",
+    ) -> dict[str, Any]:
+        """Allow fast local app launches/activations to register directly in ApplicationContext."""
+        st = self.get_or_create_state(conversation_id)
+        with self._state_lock:
+            st.app_context.update_desktop_telemetry(
+                foreground_app=foreground_app,
+                running_apps=running_apps,
+                registered_protocols=registered_protocols,
+            )
+            if action == "launched":
+                canonical = st.app_context.record_launched(app_name, verified=verified, source=source)
+                if "spotify" not in canonical.lower() and st.slot_state.active_domain == "music":
+                    st.slot_state.clear()
+            else:
+                canonical = st.app_context.record_requested(app_name)
+        self._update_stream(
+            st,
+            "understanding",
+            status="completed",
+            headline=f"Active app: {canonical}",
+            detail=f"Context updated ({action})",
+            meta={"target_app": canonical, "context_source": "previous_app_launch" if verified else "explicit_utterance"},
+            emit_event="understanding.target_resolved",
+        )
+        return {"ok": True, "conversation_id": st.conversation_id, "app_context": st.app_context.to_dict()}
+
     def _emit_dialogue(
         self,
         state: ConversationState,
@@ -2025,16 +2211,30 @@ class ConversationCoordinator:
         task_id: str | None = None,
         preempt_progress: bool = False,
         mode: Literal["normal", "wake_ack", "short_ack"] | None = None,
+        technical_detail: str = "",
     ) -> dict[str, Any]:
+        last_user = next((t.raw_transcript for t in reversed(state.turns) if t.role == "user"), "")
+        response_style = ResponseStylePolicy.detect_style(
+            last_user,
+            is_failure=category == "important_warning",
+            is_ongoing=category == "progress_update",
+        )
+        allow_tech = response_style in {"troubleshooting", "diagnostics"}
+        natural_spoken = ResponseStylePolicy.sanitize_for_speech(
+            spoken_override if spoken_override is not None else display_text,
+            allow_technical=allow_tech,
+        )
         dlg = DialogueManager.compose_dialogue(
             category=category,
             display_text=display_text,
-            spoken_override=spoken_override,
+            spoken_override=natural_spoken,
             priority=priority,
         )
+        dlg["response_style"] = response_style
+        if technical_detail:
+            dlg["technical_detail"] = technical_detail
         # Apply cost-aware response length shaping & sentence-level speech chunking (never trims warnings!)
         if dlg["speakable"] and dlg["spoken_text"]:
-            last_user = next((t.raw_transcript for t in reversed(state.turns) if t.role == "user"), "")
             shaped = ResponseLengthPolicyEngine.shape_for_speech(
                 dlg["spoken_text"],
                 user_text=last_user,
@@ -2082,9 +2282,27 @@ class ConversationCoordinator:
             if category == "progress_update" and dlg["speakable"]:
                 state.last_progress_spoken_ms = _now_ms()
 
+        self._update_stream(
+            state,
+            "dialogue",
+            status="awaiting_clarification" if category == "clarification_question" else "speaking" if dlg["speakable"] else "completed",
+            headline=dlg["display_text"],
+            detail=response_style,
+            meta={
+                "response_id": dlg["response_id"],
+                "category": category,
+                "response_style": response_style,
+                "technical_detail": technical_detail,
+            },
+            task_id=task_id,
+            emit_event="dialogue.response_started",
+            turn_id=turn_id,
+        )
         self._emit(
             "dialogue.response_ready",
             state.conversation_id,
+            stream_id="dialogue",
+            status="ready",
             task_id=task_id,
             turn_id=turn_id,
             payload=dlg,
@@ -2105,10 +2323,20 @@ class ConversationCoordinator:
         self.register_client(conversation_id, client_id=client_id, surface=surface)
         if first_partial_ms is not None:
             self.metrics.last_time_to_first_partial_ms = round(float(first_partial_ms), 2)
+        self._update_stream(
+            self.get_or_create_state(conversation_id),
+            "audio_perception",
+            status="partial_transcript",
+            headline=partial_text[:120],
+            detail="Speech recognition in progress",
+            meta={"partial_text": partial_text[:300], "client_id": client_id},
+        )
         ev = self._emit(
             "audio.partial_transcript",
             conversation_id,
             source=surface,
+            stream_id="audio_perception",
+            status="partial_transcript",
             payload={"partial_text": partial_text[:300], "client_id": client_id},
         )
         return {"ok": True, "seq": ev.seq}
@@ -2188,20 +2416,38 @@ class ConversationCoordinator:
                 st.speaking_active = True
                 st.speaking_response_id = response_id
                 ev_type = "voice.playback_started"
+                dlg_ev = "dialogue.response_started"
+                dlg_status = "speaking"
             elif state == "interrupted":
                 st.speaking_active = False
                 if st.speaking_response_id == response_id:
                     st.speaking_response_id = None
                 ev_type = "voice.playback_interrupted"
+                dlg_ev = "dialogue.response_interrupted"
+                dlg_status = "interrupted"
             else:
                 st.speaking_active = False
                 if st.speaking_response_id == response_id:
                     st.speaking_response_id = None
                 ev_type = "voice.playback_completed"
+                dlg_ev = "dialogue.response_completed"
+                dlg_status = "completed"
+        self._update_stream(
+            st,
+            "dialogue",
+            status=dlg_status,
+            headline=st.streams.get("dialogue", {}).get("headline") or "Ready",
+            detail=reason or dlg_status,
+            meta={"response_id": response_id, "client_id": client_id},
+            task_id=st.active_task_id,
+            emit_event=dlg_ev,
+        )
         ev = self._emit(
             ev_type,
             conversation_id,
             source=surface,
+            stream_id="dialogue",
+            status=dlg_status,
             task_id=st.active_task_id,
             payload={"response_id": response_id, "client_id": client_id, "reason": reason},
         )
@@ -2221,6 +2467,9 @@ class ConversationCoordinator:
         asr_confidence: float = 0.92,
         asr_alternatives: list[str] | None = None,
         installed_apps: list[str] | None = None,
+        foreground_app: str | None = None,
+        running_apps: list[str] | None = None,
+        registered_protocols: list[str] | None = None,
     ) -> dict[str, Any]:
         t_start = time.perf_counter()
         st = self.get_or_create_state(conversation_id)
@@ -2235,19 +2484,36 @@ class ConversationCoordinator:
             with self._state_lock:
                 st.playback_owner_client_id = client_id
                 st.playback_owner_surface = surface
-        if recent_options:
-            with self._state_lock:
+        with self._state_lock:
+            if recent_options:
                 st.recent_options = list(recent_options[:6])
+            st.app_context.update_desktop_telemetry(
+                foreground_app=foreground_app,
+                running_apps=running_apps,
+                installed_apps=installed_apps,
+                registered_protocols=registered_protocols,
+            )
 
         turn_id = f"turn-{uuid.uuid4().hex[:10]}"
         self.metrics.utterances_total += 1
+        self._update_stream(
+            st,
+            "audio_perception",
+            status="completed",
+            headline=raw_transcript[:120],
+            detail=f"Confidence {int(round(asr_confidence * 100))}%",
+            meta={"raw_transcript": raw_transcript, "asr_confidence": asr_confidence, "client_id": client_id},
+            task_id=st.active_task_id,
+        )
         self._emit(
             "audio.final_transcript",
             conversation_id,
             source=surface,
+            stream_id="audio_perception",
+            status="completed",
             turn_id=turn_id,
             task_id=st.active_task_id,
-            payload={"raw_transcript": raw_transcript, "client_id": client_id},
+            payload={"raw_transcript": raw_transcript, "client_id": client_id, "asr_confidence": asr_confidence},
         )
 
         # Stream B (Phase 1–3): Contextual Phonetic Entity Resolution & Controlled Learning
@@ -2377,7 +2643,138 @@ class ConversationCoordinator:
             return out
 
         effective_text = resolution.normalized_transcript or clean_for_slots
-        slot_res = SlotFillingEngine.evaluate(effective_text, st.slot_state, is_partial=False)
+        phonetic_artist_followup = bool(
+            st.slot_state.active_domain == "music"
+            and any(r.changed and r.category == "music" for r in resolution.resolved_entities)
+            and not re.search(r"\b(?:on|in)\s+(?:spotify|youtube)\b|\balbum\b|\bplaylist\b", effective_text, re.I)
+        )
+        has_duration_or_incomplete = bool(
+            st.slot_state.awaiting_continuation
+            or phonetic_artist_followup
+            or re.search(r"\b(?:longer|more|shorter|less|over|under)\s+than\b|\bmake\s+it\s+a\s+playlist\b", effective_text, re.I)
+            or re.match(r"^\s*(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…)?\s*$", effective_text, re.I)
+            or (st.slot_state.active_domain == "music" and "duration_value" in st.slot_state.missing_slots)
+        )
+        slot_res = (
+            SlotFillingEngine.evaluate(effective_text, st.slot_state, is_partial=False)
+            if has_duration_or_incomplete
+            else SlotFillingEngine.evaluate("", st.slot_state, is_partial=False)
+        )
+
+        # Context-aware target resolution (6-level precedence) for app launch, media playback,
+        # media controls, pronouns ("their latest album", "skip this", "play it on YouTube"),
+        # search vs playback separation, and volume control.
+        if not slot_res.handled:
+            active_t = st.active_task()
+            active_task_app = active_t.target_app if active_t and active_t.status not in TERMINAL_TASK_STATUSES else None
+            ctx_res = ContextualTargetResolver.interpret(
+                effective_text,
+                app_context=st.app_context,
+                entity_context=st.entity_context,
+                active_task_app=active_task_app,
+            )
+            if ctx_res.matched:
+                self.record_stream_health("understanding", ok=True)
+                with self._state_lock:
+                    st.current_intent = f"{ctx_res.intent}:{ctx_res.entity or ctx_res.media_action or 'action'}"
+                    st.turns.append(
+                        ConversationTurn(
+                            turn_id=turn_id,
+                            role="user",
+                            raw_transcript=raw_transcript,
+                            interpreted_intent=st.current_intent,
+                            turn_kind="correction" if ctx_res.is_target_switch else "new_request",
+                            resolved_references=dict(ctx_res.resolved_references),
+                            confidence=ctx_res.target.confidence if ctx_res.target else asr_confidence,
+                            client_id=client_id,
+                            surface=surface,
+                        )
+                    )
+                    if len(st.turns) > 40:
+                        st.turns = st.turns[-40:]
+
+                target_meta = ctx_res.target.to_dict() if ctx_res.target else {}
+                self._update_stream(
+                    st,
+                    "understanding",
+                    status="awaiting_clarification" if ctx_res.needs_clarification else "completed",
+                    headline=f"{ctx_res.intent.replace('_', ' ').title()}{f' · {ctx_res.entity}' if ctx_res.entity else ''}",
+                    detail=(
+                        f"Target: {ctx_res.target.target_app} ({ctx_res.target.context_source.replace('_', ' ')})"
+                        if ctx_res.target and ctx_res.target.target_app
+                        else "Resolved"
+                    ),
+                    meta={
+                        "intent": ctx_res.intent,
+                        "entity": ctx_res.entity,
+                        "target": target_meta,
+                        "resolved_references": dict(ctx_res.resolved_references),
+                        "needs_clarification": ctx_res.needs_clarification,
+                    },
+                    emit_event="understanding.clarification_required" if ctx_res.needs_clarification else "understanding.intent_resolved",
+                    turn_id=turn_id,
+                )
+                if ctx_res.target and ctx_res.target.target_app:
+                    self._emit(
+                        "understanding.target_resolved",
+                        conversation_id,
+                        source=surface,
+                        stream_id="understanding",
+                        status="resolved",
+                        turn_id=turn_id,
+                        payload={
+                            "intent": ctx_res.intent,
+                            "entity": ctx_res.entity,
+                            "target_app": ctx_res.target.target_app,
+                            "app_id": ctx_res.target.app_id,
+                            "context_source": ctx_res.target.context_source,
+                            "explicit_override": ctx_res.target.explicit_override,
+                            "resolved_references": dict(ctx_res.resolved_references),
+                        },
+                    )
+                if ctx_res.needs_clarification:
+                    pq = PendingQuestion(
+                        question_id=f"q-{uuid.uuid4().hex[:8]}",
+                        prompt=ctx_res.clarification_prompt or "Could you clarify what you'd like me to do?",
+                        reason="missing_media_subject",
+                        original_utterance=raw_transcript,
+                        options=list(ctx_res.clarification_options),
+                    )
+                    with self._state_lock:
+                        st.pending_question = pq
+                    dlg = self._emit_dialogue(
+                        st,
+                        category="clarification_question",
+                        display_text=pq.prompt,
+                        turn_id=turn_id,
+                        priority="interactive",
+                        preempt_progress=True,
+                    )
+                    self._record_ack_latency(t_start)
+                    out = self._build_utterance_response(
+                        st,
+                        InterpretedUtterance(
+                            raw_transcript=raw_transcript,
+                            interpreted_intent=st.current_intent,
+                            turn_kind="clarification_needed",
+                            domain=ctx_res.intent,
+                            resolved_references=dict(ctx_res.resolved_references),
+                        ),
+                        dlg,
+                        turn_id,
+                    )
+                    out["keep_listening"] = True
+                    return out
+
+                return await self._start_contextual_plan(
+                    st=st,
+                    ctx_res=ctx_res,
+                    raw_transcript=raw_transcript,
+                    turn_id=turn_id,
+                    client_id=client_id,
+                    desktop_connected=desktop_connected,
+                    t_start=t_start,
+                )
 
         if slot_res.handled:
             self.record_stream_health("understanding", ok=True)
@@ -2977,19 +3374,27 @@ class ConversationCoordinator:
             return self._build_utterance_response(st, interpreted, dlg, turn_id)
 
         if interpreted.turn_kind == "cancel_task":
-            task = st.active_task()
+            live = st.live_tasks()
+            task = (
+                next((t for t in live if t.domain in {"media_playback", "music"}), None)
+                or st.active_task()
+                or (live[0] if live else None)
+            )
             if task:
                 res = self.cancel_task(conversation_id, task.task_id, reason="user_cancelled")
-                verified_cnt = sum(1 for s in task.steps if s.status == "verified")
-                msg = (
-                    f"Cancelled the remaining steps. {verified_cnt} earlier check{'s' if verified_cnt != 1 else ''} had already completed."
-                    if verified_cnt > 0
-                    else "Cancelled."
+                remaining_live = [t for t in st.live_tasks() if t.task_id != task.task_id]
+                with self._state_lock:
+                    if remaining_live:
+                        st.active_task_id = remaining_live[0].task_id
+                fmt = ResponseStylePolicy.format_cancellation(
+                    cancelled_goal=task.goal,
+                    kept_count=len(remaining_live),
                 )
                 dlg = self._emit_dialogue(
                     st,
                     category="short_ack",
-                    display_text=msg,
+                    display_text=fmt.display_text,
+                    spoken_override=fmt.spoken_text,
                     turn_id=turn_id,
                     task_id=task.task_id,
                     priority="interactive",
@@ -3127,6 +3532,10 @@ class ConversationCoordinator:
         self.record_stream_health("planner", ok=True)
 
         with self._state_lock:
+            if plan.domain == "simple_action" and plan.steps and plan.steps[0].capability == "local.launch_app":
+                tgt = str(plan.steps[0].args.get("target") or "")
+                if tgt:
+                    plan.target_app = st.app_context.record_requested(tgt, task_id=plan.task_id)
             st.tasks[plan.task_id] = plan
             st.task_order.append(plan.task_id)
             if len(st.task_order) > 25:
@@ -3137,9 +3546,22 @@ class ConversationCoordinator:
             st.pending_question = None
 
         self._persist_task_checkpoint(plan)
+        self._update_stream(
+            st,
+            "planning",
+            status="completed",
+            headline=plan.goal[:96],
+            detail=f"{len(plan.steps)} operation{'s' if len(plan.steps) != 1 else ''} ready",
+            meta={"task_id": plan.task_id, "step_count": len(plan.steps), "target_app": plan.target_app, "domain": plan.domain},
+            task_id=plan.task_id,
+            emit_event="planning.task_created",
+            turn_id=turn_id,
+        )
         self._emit(
             "plan.created",
             conversation_id,
+            stream_id="planning",
+            status="created",
             task_id=plan.task_id,
             turn_id=turn_id,
             plan_version=plan.plan_version,
@@ -3167,6 +3589,361 @@ class ConversationCoordinator:
             turn_id=turn_id,
             plan_version=plan.plan_version,
             payload={"goal": plan.goal, "step_count": len(plan.steps)},
+            persist_to_fabric=True,
+        )
+        await self._advance_task(plan)
+        return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+    async def _start_contextual_plan(
+        self,
+        *,
+        st: ConversationState,
+        ctx_res: ContextualIntentResult,
+        raw_transcript: str,
+        turn_id: str,
+        client_id: str,
+        desktop_connected: bool,
+        t_start: float,
+    ) -> dict[str, Any]:
+        """Build & run context-aware plans for app launch, media playback, search, media controls, and volume."""
+        conversation_id = st.conversation_id
+        exec_target: Literal["bridge", "desktop_local"] = "desktop_local" if desktop_connected else "bridge"
+        target_app = ctx_res.target.target_app if ctx_res.target else None
+        app_id = ctx_res.target.app_id if ctx_res.target else None
+
+        # 1. Explicit app launch ("Open Spotify", "Now open Discord")
+        if ctx_res.intent == "app_launch" and target_app:
+            if app_id != "spotify":
+                with self._state_lock:
+                    if st.slot_state.active_domain == "music":
+                        st.slot_state.clear()
+            interpreted = InterpretedUtterance(
+                raw_transcript=raw_transcript,
+                interpreted_intent=f"open_app:{target_app}",
+                turn_kind="new_request",
+                domain="simple_action",
+                entities={"action": "open_app", "target": target_app},
+            )
+            return await self._start_new_plan(
+                st=st,
+                interpreted=interpreted,
+                turn_id=turn_id,
+                client_id=client_id,
+                desktop_connected=desktop_connected,
+                t_start=t_start,
+            )
+
+        # 2. Volume control ("Lower the volume", "Set volume to 40%")
+        if ctx_res.intent == "volume_control":
+            interpreted = InterpretedUtterance(
+                raw_transcript=raw_transcript,
+                interpreted_intent="simple_volume_control",
+                turn_kind="new_request",
+                domain="simple_action",
+                entities={"action": "volume", **ctx_res.volume_action},
+            )
+            return await self._start_new_plan(
+                st=st,
+                interpreted=interpreted,
+                turn_id=turn_id,
+                client_id=client_id,
+                desktop_connected=desktop_connected,
+                t_start=t_start,
+            )
+
+        # 3. Media transport control ("Skip this", "Pause", "Resume", "Previous")
+        if ctx_res.intent == "media_control":
+            task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+            step = PlanStep(
+                step_id="s-media-ctrl",
+                title=f"{ctx_res.media_action.title()} playback" + (f" on {target_app}" if target_app else ""),
+                capability="local.media_control",
+                executor_target=exec_target,
+                args={"media_action": ctx_res.media_action, "target_app": target_app or ""},
+                risk_class="reversible_local",
+                completion_criteria="media_control_verified",
+                timeout_s=8.0,
+            )
+            plan = TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=step.title,
+                required_outcome=f"Playback {ctx_res.media_action} applied",
+                target_app=target_app,
+                domain="media_control",
+                fast_path=True,
+                steps=[step],
+                owner_client_id=client_id,
+            )
+            return await self._register_and_launch_plan(
+                st=st,
+                plan=plan,
+                interpreted=InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent=f"media_control:{ctx_res.media_action}",
+                    turn_kind="new_request",
+                    domain="media_control",
+                    entities={"media_action": ctx_res.media_action, "target_app": target_app},
+                    resolved_references=dict(ctx_res.resolved_references),
+                ),
+                ack_text="On it.",
+                turn_id=turn_id,
+                t_start=t_start,
+            )
+
+        # 4. Web / App Search ("Search for Alkaleri lyrics")
+        if ctx_res.intent == "search":
+            task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+            with self._state_lock:
+                st.entity_context.last_search_query = ctx_res.entity
+            if app_id == "spotify":
+                uri_info = APP_CAPABILITY_REGISTRY.build_spotify_uri(query=ctx_res.entity, kind="search")
+                step = PlanStep(
+                    step_id="s-search-app",
+                    title=f"Search {ctx_res.entity} in Spotify",
+                    capability="local.app.play_media",
+                    executor_target=exec_target,
+                    args={
+                        "target_app": "Spotify",
+                        "app_id": "spotify",
+                        "uri": uri_info["uri"],
+                        "adapter": uri_info["adapter"],
+                        "entity": ctx_res.entity,
+                        "search_only": True,
+                    },
+                    risk_class="reversible_local",
+                    completion_criteria="app_uri_opened",
+                    timeout_s=10.0,
+                )
+                plan_target = "Spotify"
+            else:
+                url = APP_CAPABILITY_REGISTRY.build_web_search_url(ctx_res.entity)
+                step = PlanStep(
+                    step_id="s-search-web",
+                    title=f"Search web for {ctx_res.entity}",
+                    capability="local.open_url",
+                    executor_target=exec_target,
+                    args={"url": url, "query": ctx_res.entity, "target_app": "Web Search"},
+                    risk_class="reversible_local",
+                    completion_criteria="search_opened",
+                    timeout_s=10.0,
+                )
+                plan_target = "Web Search"
+            plan = TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=f"Search {ctx_res.entity}",
+                required_outcome=f"Search results opened for {ctx_res.entity}",
+                target_app=plan_target,
+                domain="search",
+                fast_path=True,
+                steps=[step],
+                owner_client_id=client_id,
+            )
+            return await self._register_and_launch_plan(
+                st=st,
+                plan=plan,
+                interpreted=InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent=f"search:{ctx_res.entity}",
+                    turn_kind="new_request",
+                    domain="search",
+                    entities={"query": ctx_res.entity, "target_app": plan_target},
+                    resolved_references=dict(ctx_res.resolved_references),
+                ),
+                ack_text=f"Searching for {ctx_res.entity}.",
+                turn_id=turn_id,
+                t_start=t_start,
+            )
+
+        # 5. Media Playback / Playlist / Latest Album (Spotify native URI vs explicit YouTube override)
+        eff_target = target_app or "Spotify"
+        eff_app_id = app_id or APP_CAPABILITY_REGISTRY.normalize_app_id(eff_target) or "spotify"
+        parent_tid: str | None = None
+
+        with self._state_lock:
+            # Coordinate conflicting operations against the same media app (or explicit target switch)
+            # while NEVER cancelling unrelated tasks (like completed Spotify launch or network checks!).
+            for existing in st.live_tasks():
+                if existing.domain in {"media_playback", "music"} and (
+                    ctx_res.is_target_switch
+                    or (existing.target_app and existing.target_app.lower() == eff_target.lower())
+                ):
+                    for s in existing.steps:
+                        if s.status not in TERMINAL_STEP_STATUSES:
+                            s.status = "superseded"
+                            s.completed_at_ms = _now_ms()
+                            self._cancel_step_future(existing.task_id, s.step_id)
+                    existing.status = "superseded"
+                    existing.completed_at_ms = _now_ms()
+                    existing.updated_at_ms = _now_ms()
+            # Link parent launch task if Spotify was just opened
+            for tid in reversed(st.task_order):
+                t = st.tasks.get(tid)
+                if t and t.domain == "simple_action" and t.target_app and t.target_app.lower() == eff_target.lower():
+                    parent_tid = t.task_id
+                    break
+            st.entity_context.record_media(
+                query=ctx_res.entity,
+                artist=ctx_res.artist or ctx_res.entity,
+                track=ctx_res.track or None,
+                album=ctx_res.entity if ctx_res.album_request else None,
+                playlist=ctx_res.entity if ctx_res.playlist_request else None,
+                target_app=eff_target,
+            )
+            if ctx_res.explicit_app:
+                st.app_context.record_requested(eff_target)
+
+        task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+        kind = "album" if ctx_res.album_request else "playlist" if ctx_res.playlist_request else "track"
+        steps: list[PlanStep] = [
+            PlanStep(
+                step_id="s-media-resolve",
+                title=f"Resolve {ctx_res.entity} for {eff_target}",
+                capability="bridge.media.resolve_uri",
+                executor_target="bridge",
+                args={
+                    "query": ctx_res.entity,
+                    "artist": ctx_res.artist,
+                    "track": ctx_res.track,
+                    "kind": kind,
+                    "target_app": eff_target,
+                    "app_id": eff_app_id,
+                    "context_source": ctx_res.target.context_source if ctx_res.target else "conversation_context",
+                },
+                risk_class="read_only",
+                completion_criteria="media_uri_resolved",
+                timeout_s=7.0,
+            ),
+            PlanStep(
+                step_id="s-media-play",
+                title=f"Play in {eff_target}",
+                capability="local.app.play_media" if eff_app_id == "spotify" else "local.open_url",
+                executor_target=exec_target,
+                depends_on=["s-media-resolve"],
+                args={
+                    "target_app": eff_target,
+                    "app_id": eff_app_id,
+                    "entity": ctx_res.entity,
+                    "kind": kind,
+                    "adapter": "spotify_uri" if eff_app_id == "spotify" else "browser_url",
+                },
+                risk_class="reversible_local",
+                resource_lock_key=f"app:{eff_app_id}",
+                completion_criteria="playback_or_app_open_verified",
+                timeout_s=10.0,
+            ),
+        ]
+
+        plan = TaskPlan(
+            task_id=task_id,
+            parent_task_id=parent_tid,
+            target_app=eff_target,
+            conversation_id=conversation_id,
+            goal=f"Play {ctx_res.entity} on {eff_target}",
+            required_outcome=f"{ctx_res.entity} opened or playing in {eff_target}",
+            domain="media_playback",
+            steps=steps,
+            owner_client_id=client_id,
+        )
+        ack = (
+            f"Got it, switching to {eff_target}."
+            if ctx_res.is_target_switch
+            else f"Got it. I'll play {ctx_res.entity} in {eff_target}."
+        )
+        return await self._register_and_launch_plan(
+            st=st,
+            plan=plan,
+            interpreted=InterpretedUtterance(
+                raw_transcript=raw_transcript,
+                interpreted_intent=f"{ctx_res.intent}:{ctx_res.entity}",
+                turn_kind="correction" if ctx_res.is_target_switch else "new_request",
+                domain="media_playback",
+                entities={
+                    "entity": ctx_res.entity,
+                    "target_app": eff_target,
+                    "app_id": eff_app_id,
+                    "context_source": ctx_res.target.context_source if ctx_res.target else "conversation_context",
+                    "adapter": "spotify_uri" if eff_app_id == "spotify" else "browser_url",
+                },
+                resolved_references=dict(ctx_res.resolved_references),
+            ),
+            ack_text=ack,
+            turn_id=turn_id,
+            t_start=t_start,
+        )
+
+    async def _register_and_launch_plan(
+        self,
+        *,
+        st: ConversationState,
+        plan: TaskPlan,
+        interpreted: InterpretedUtterance,
+        ack_text: str,
+        turn_id: str,
+        t_start: float,
+    ) -> dict[str, Any]:
+        conversation_id = st.conversation_id
+        self.metrics.plans_created += 1
+        self.record_stream_health("planner", ok=True)
+        with self._state_lock:
+            st.tasks[plan.task_id] = plan
+            st.task_order.append(plan.task_id)
+            if len(st.task_order) > 25:
+                old_id = st.task_order.pop(0)
+                st.tasks.pop(old_id, None)
+            st.active_task_id = plan.task_id
+            st.active_topic = plan.goal[:96]
+            st.pending_question = None
+        self._persist_task_checkpoint(plan)
+        self._update_stream(
+            st,
+            "planning",
+            status="completed",
+            headline=plan.goal[:96],
+            detail=f"{len(plan.steps)} operation{'s' if len(plan.steps) != 1 else ''} ready",
+            meta={
+                "task_id": plan.task_id,
+                "parent_task_id": plan.parent_task_id,
+                "target_app": plan.target_app,
+                "step_count": len(plan.steps),
+                "domain": plan.domain,
+            },
+            task_id=plan.task_id,
+            emit_event="planning.task_created",
+            turn_id=turn_id,
+        )
+        self._emit(
+            "plan.created",
+            conversation_id,
+            stream_id="planning",
+            status="created",
+            task_id=plan.task_id,
+            turn_id=turn_id,
+            plan_version=plan.plan_version,
+            payload={"task": plan.to_dict()},
+            persist_to_fabric=True,
+        )
+        dlg = self._emit_dialogue(
+            st,
+            category="short_ack",
+            display_text=ack_text,
+            turn_id=turn_id,
+            task_id=plan.task_id,
+            priority="interactive",
+            preempt_progress=True,
+        )
+        self._record_ack_latency(t_start)
+        plan.status = "started"
+        self._emit(
+            "task.started",
+            conversation_id,
+            stream_id="execution",
+            status="started",
+            task_id=plan.task_id,
+            turn_id=turn_id,
+            plan_version=plan.plan_version,
+            payload={"goal": plan.goal, "step_count": len(plan.steps), "target_app": plan.target_app},
             persist_to_fabric=True,
         )
         await self._advance_task(plan)
@@ -3366,11 +4143,19 @@ class ConversationCoordinator:
         turn_id: str,
     ) -> dict[str, Any]:
         active = st.active_task()
-        pending_client_steps = (
-            [s.to_dict() for s in active.steps if s.status == "awaiting_client"]
-            if active
-            else []
-        )
+        live_tasks = st.live_tasks()
+        # Dispatch awaiting_client steps from the active task (and any newly spawned concurrent live task)
+        pending_client_steps: list[dict[str, Any]] = []
+        seen_step_keys: set[tuple[str, str]] = set()
+        for t in ([active] if active else []) + live_tasks:
+            if not t:
+                continue
+            for s in t.steps:
+                if s.status == "awaiting_client" and (t.task_id, s.step_id) not in seen_step_keys:
+                    seen_step_keys.add((t.task_id, s.step_id))
+                    sd = s.to_dict()
+                    sd["task_id"] = t.task_id
+                    pending_client_steps.append(sd)
         return {
             "ok": True,
             "conversation_id": st.conversation_id,
@@ -3385,9 +4170,14 @@ class ConversationCoordinator:
             },
             "dialogue": dialogue,
             "task": active.to_dict() if active else None,
+            "active_tasks": [t.to_dict() for t in live_tasks[:6]],
+            "recent_tasks": [st.tasks[tid].to_dict() for tid in st.task_order[-8:] if tid in st.tasks],
             "dispatch_to_client": pending_client_steps,
             "pending_question": st.pending_question.to_dict() if st.pending_question else None,
             "slot_state": st.slot_state.to_dict(),
+            "app_context": st.app_context.to_dict(),
+            "entity_context": st.entity_context.to_dict(),
+            "streams": {k: dict(v) for k, v in st.streams.items()},
             "recognition": st.last_recognition,
             "latest_seq": self._seq,
         }
@@ -3438,12 +4228,24 @@ class ConversationCoordinator:
             task.completed_at_ms = _now_ms()
             task.updated_at_ms = task.completed_at_ms
         self._persist_task_checkpoint(task)
+        self._update_stream(
+            st,
+            "execution",
+            status="cancelled",
+            headline=f"Stopped {task.goal[:72]}",
+            detail=reason,
+            meta={"task_id": task.task_id, "cancelled_steps": cancelled_ids},
+            task_id=task.task_id,
+            emit_event="execution.cancelled",
+        )
         self._emit(
             "task.cancelled",
             conversation_id,
+            stream_id="execution",
+            status="cancelled",
             task_id=task.task_id,
             plan_version=task.plan_version,
-            payload={"reason": reason, "cancelled_steps": cancelled_ids},
+            payload={"reason": reason, "cancelled_steps": cancelled_ids, "task": task.to_dict()},
             persist_to_fabric=True,
         )
         return {"ok": True, "task_id": task_id, "cancelled_steps": cancelled_ids, "task": task.to_dict()}
@@ -3550,11 +4352,41 @@ class ConversationCoordinator:
             if len(task.execution_ledger) > 40:
                 task.execution_ledger = task.execution_ledger[-40:]
             task.updated_at_ms = now
+            # Persist verified application launches immediately into ApplicationContext!
+            if verified and step.capability == "local.launch_app":
+                launched_target = str(evidence.get("app") or step.args.get("target") or "").strip()
+                if launched_target:
+                    canonical = st.app_context.record_launched(
+                        launched_target,
+                        task_id=task.task_id,
+                        verified=True,
+                        source=source,
+                        now_ms=now,
+                    )
+                    task.target_app = canonical
 
+        self._update_stream(
+            st,
+            "observer",
+            status="completed" if verified else "failed",
+            headline=f"{step.title}: {'Verified' if verified else 'Failed'}",
+            detail=summary[:180],
+            meta={
+                "step_id": step.step_id,
+                "capability": step.capability,
+                "target_app": task.target_app,
+                "verified": verified,
+                "evidence": evidence,
+            },
+            task_id=task.task_id,
+            emit_event="observer.verification_completed" if verified else "observer.verification_failed",
+        )
         self._emit(
             "observation.received",
             conversation_id,
             source=source,
+            stream_id="observer",
+            status="verified" if verified else "failed",
             task_id=task.task_id,
             plan_version=task.plan_version,
             payload={
@@ -3563,6 +4395,7 @@ class ConversationCoordinator:
                 "verified": verified,
                 "summary": summary,
                 "evidence": evidence,
+                "task": task.to_dict(),
             },
         )
         # Stream F — Meaningful milestone progress communication while other checks still run
@@ -3621,9 +4454,13 @@ class ConversationCoordinator:
         newly_awaiting_approval: list[PlanStep] = []
 
         with self._state_lock:
+            # Coordinate resource locks across ALL live tasks so concurrent tasks against the
+            # same app serialize safely while unrelated tasks run in parallel.
             active_locks = {
                 s.resource_lock_key
-                for s in task.steps
+                for t_other in st.tasks.values()
+                if t_other.status not in TERMINAL_TASK_STATUSES
+                for s in t_other.steps
                 if s.resource_lock_key and s.status in {"started", "running", "awaiting_client"}
             }
             ordered_steps = sorted(
@@ -3656,7 +4493,16 @@ class ConversationCoordinator:
                     if any(ds != "verified" for ds in dep_statuses):
                         continue
 
-                # Serialize conflicting operations sharing a resource_lock_key (e.g. GUI / network_config)
+                # Pass resolved media URI / URL / match title from `s-media-resolve` into `s-media-play`
+                if step.step_id == "s-media-play":
+                    res_step = task.get_step("s-media-resolve")
+                    rev = (res_step.verification_evidence if res_step else None) or {}
+                    if isinstance(rev, dict):
+                        for k in ("uri", "url", "adapter", "direct_match_title", "direct_entity", "query"):
+                            if rev.get(k) is not None:
+                                step.args[k] = rev[k]
+
+                # Serialize conflicting operations sharing a resource_lock_key (e.g. app:spotify / gui)
                 if step.resource_lock_key and step.resource_lock_key in active_locks:
                     continue
 
@@ -3698,24 +4544,54 @@ class ConversationCoordinator:
             task.updated_at_ms = _now_ms()
 
         for step in newly_client_dispatched:
+            self._update_stream(
+                st,
+                "execution",
+                status="waiting_external",
+                headline=step.title,
+                detail=f"Waiting for {task.target_app or 'desktop'}…",
+                meta={
+                    "step_id": step.step_id,
+                    "capability": step.capability,
+                    "target_app": task.target_app,
+                    "adapter": step.args.get("adapter"),
+                },
+                task_id=task.task_id,
+                emit_event="execution.started",
+            )
             self._emit(
                 "task.progress",
                 task.conversation_id,
+                stream_id="execution",
+                status="waiting_external",
                 task_id=task.task_id,
                 plan_version=task.plan_version,
                 payload={
                     "kind": "dispatch_client_step",
                     "step": step.to_dict(),
+                    "task": task.to_dict(),
                 },
             )
 
         for step in newly_awaiting_approval:
+            self._update_stream(
+                st,
+                "planning",
+                status="awaiting_clarification",
+                headline=f"Approval needed: {step.title}",
+                detail="Waiting for your confirmation",
+                meta={"step_id": step.step_id, "risk_class": step.risk_class},
+                task_id=task.task_id,
+                emit_event="planning.approval_required",
+            )
             self._emit(
                 "task.progress",
                 task.conversation_id,
+                stream_id="planning",
+                status="awaiting_approval",
                 task_id=task.task_id,
                 plan_version=task.plan_version,
-                payload={"kind": "awaiting_approval", "step": step.to_dict()},
+                payload={"kind": "awaiting_approval", "step": step.to_dict(), "task": task.to_dict()},
             )
             self._emit_dialogue(
                 st,
@@ -3726,12 +4602,24 @@ class ConversationCoordinator:
             )
 
         for step in to_spawn_bridge:
+            self._update_stream(
+                st,
+                "execution",
+                status="executing",
+                headline=step.title,
+                detail=task.target_app or step.capability,
+                meta={"step_id": step.step_id, "capability": step.capability, "target_app": task.target_app},
+                task_id=task.task_id,
+                emit_event="execution.started",
+            )
             self._emit(
                 "task.progress",
                 task.conversation_id,
+                stream_id="execution",
+                status="executing",
                 task_id=task.task_id,
                 plan_version=task.plan_version,
-                payload={"kind": "step_running", "step": step.to_dict()},
+                payload={"kind": "step_running", "step": step.to_dict(), "task": task.to_dict()},
             )
             fut = asyncio.create_task(self._run_bridge_step(task, step))
             self._running_futures[(task.task_id, step.step_id)] = fut
@@ -3739,28 +4627,79 @@ class ConversationCoordinator:
         # Emit final completion summary ONLY once all steps have settled & been verified
         if task.status in {"verified", "partially_completed", "failed"} and task.completed_at_ms is not None:
             self._persist_task_checkpoint(task)
+            last_user = next((t.raw_transcript for t in reversed(st.turns) if t.role == "user"), "")
+            tech_detail = ""
             if task.domain in {"pc_diagnostics", "network_diagnostics"}:
                 disp, spoken, nxt = ExecutionObserver.synthesize_findings(task, interim=False)
                 task.findings_summary = disp
                 task.recommended_next_step = nxt
             elif task.domain == "simple_action":
                 s0 = task.steps[0]
-                if s0.capability == "local.launch_app" and task.status == "verified":
+                if s0.capability == "local.launch_app":
                     app_name = str(s0.args.get("target") or "the app")
-                    post_app = self.dialogue_policy.on_app_verified_open(task.conversation_id, app_name)
-                    if post_app.get("followup_domain"):
-                        with self._state_lock:
-                            st.slot_state.set_context(
-                                str(post_app["followup_domain"]),
-                                {"platform": post_app.get("platform")},
-                            )
-                            if post_app.get("options"):
-                                st.recent_options = list(post_app["options"])
-                    disp = post_app["display_text"]
-                    spoken = post_app["spoken_text"]
+                    if task.status == "verified":
+                        post_app = self.dialogue_policy.on_app_verified_open(task.conversation_id, app_name)
+                        if post_app.get("followup_domain"):
+                            with self._state_lock:
+                                st.slot_state.set_context(
+                                    str(post_app["followup_domain"]),
+                                    {"platform": post_app.get("platform")},
+                                )
+                                if post_app.get("options"):
+                                    st.recent_options = list(post_app["options"])
+                        disp = post_app["display_text"]
+                        spoken = post_app["spoken_text"]
+                        tech_detail = f"Target: {app_name} · Verified launch"
+                    else:
+                        fmt = ResponseStylePolicy.format_app_failed(
+                            app_name, s0.error or s0.summary, user_text=last_user
+                        )
+                        disp, spoken, tech_detail = fmt.display_text, fmt.spoken_text, fmt.technical_detail
                 else:
-                    disp = s0.summary or (f"{task.goal} is done." if task.status == "verified" else f"{task.goal} failed.")
-                    spoken = disp
+                    disp = s0.summary or (f"{task.goal} is done." if task.status == "verified" else f"Couldn't finish {task.goal.lower()}.")
+                    spoken = ResponseStylePolicy.sanitize_for_speech(disp)
+                task.findings_summary = disp
+            elif task.domain == "media_playback":
+                play_step = task.get_step("s-media-play")
+                res_step = task.get_step("s-media-resolve")
+                pev = (play_step.verification_evidence if play_step else None) or {}
+                rev = (res_step.verification_evidence if res_step else None) or {}
+                target_app = str(task.target_app or (play_step.args.get("target_app") if play_step else "Spotify") or "Spotify")
+                entity = str((play_step.args.get("entity") if play_step else "") or task.goal)
+                direct_title = str(pev.get("direct_match_title") or rev.get("direct_match_title") or "")
+                fmt = ResponseStylePolicy.format_media_result(
+                    entity=entity,
+                    target_app=target_app,
+                    ok=task.status == "verified",
+                    playback_confirmed=bool(pev.get("playback_confirmed")),
+                    opened_in_app=bool(pev.get("opened_in_app", task.status == "verified")),
+                    direct_match_title=direct_title,
+                    raw_error=(play_step.error if play_step else None) or (res_step.error if res_step else None) or "",
+                    user_text=last_user,
+                )
+                disp, spoken, tech_detail = fmt.display_text, fmt.spoken_text, fmt.technical_detail
+                task.findings_summary = disp
+            elif task.domain == "media_control":
+                s0 = task.steps[0]
+                fmt = ResponseStylePolicy.format_media_control(
+                    str(s0.args.get("media_action") or "play_pause"),
+                    target_app=task.target_app,
+                    ok=task.status == "verified",
+                )
+                disp, spoken, tech_detail = fmt.display_text, fmt.spoken_text, f"Target: {task.target_app or 'Media'} · {s0.summary}"
+                task.findings_summary = disp
+            elif task.domain == "search":
+                s0 = task.steps[0]
+                q = str(s0.args.get("query") or s0.args.get("entity") or "that")
+                if task.status == "verified":
+                    if task.target_app and task.target_app != "Web Search":
+                        disp = f"Searched for {q} in {task.target_app}."
+                    else:
+                        disp = f"Pulled up search results for {q}."
+                else:
+                    disp = f"I couldn't open search results for {q}."
+                spoken = disp
+                tech_detail = s0.summary or s0.error or ""
                 task.findings_summary = disp
             elif task.domain == "music":
                 search_step = task.get_step("s-music-search")
@@ -3793,21 +4732,34 @@ class ConversationCoordinator:
             else:
                 verified_summaries = [s.summary for s in task.steps if s.status == "verified" and s.summary]
                 disp = " ".join(verified_summaries) or (
-                    "Finished." if task.status == "verified" else "The task could not be completed."
+                    "Finished." if task.status == "verified" else "I couldn't finish that."
                 )
                 spoken = disp
                 task.findings_summary = disp
 
+            self._update_stream(
+                st,
+                "execution",
+                status="completed" if task.status in {"verified", "partially_completed"} else "failed",
+                headline=task.goal[:96],
+                detail=tech_detail or task.findings_summary[:160],
+                meta={"task_id": task.task_id, "target_app": task.target_app, "status": task.status},
+                task_id=task.task_id,
+                emit_event="execution.completed" if task.status in {"verified", "partially_completed"} else "execution.failed",
+            )
             ev_type = "task.completed" if task.status in {"verified", "partially_completed"} else "task.failed"
             self._emit(
                 ev_type,
                 task.conversation_id,
+                stream_id="observer",
+                status=task.status,
                 task_id=task.task_id,
                 plan_version=task.plan_version,
                 payload={
                     "status": task.status,
                     "findings_summary": task.findings_summary,
                     "recommended_next_step": task.recommended_next_step,
+                    "technical_detail": tech_detail,
                     "task": task.to_dict(),
                 },
                 persist_to_fabric=True,
@@ -3819,6 +4771,7 @@ class ConversationCoordinator:
                 spoken_override=spoken,
                 task_id=task.task_id,
                 priority="interactive",
+                technical_detail=tech_detail,
             )
 
     async def _run_bridge_step(self, task: TaskPlan, step: PlanStep) -> None:
@@ -4051,6 +5004,68 @@ class ConversationCoordinator:
                 "ok": True,
                 "summary": f"Spotify Web API track selection isn't linked yet, so I haven't started automated {pref} playback — you can pick it directly in Spotify.",
                 "evidence": {"playback_verified": False, "reason": "spotify_api_not_configured", "preference": pref},
+            }
+
+        if cap == "bridge.media.resolve_uri":
+            query = str(step.args.get("query") or "").strip()
+            target_app = str(step.args.get("target_app") or "Spotify").strip()
+            app_id = str(step.args.get("app_id") or APP_CAPABILITY_REGISTRY.normalize_app_id(target_app) or "spotify")
+            kind = str(step.args.get("kind") or "track")
+            if app_id == "spotify":
+                spotify_web_url: str | None = None
+                direct_title = ""
+                try:
+                    import httpx
+                    from media_engine import _search_spotify
+
+                    async with httpx.AsyncClient(timeout=3.5) as client:
+                        hits = await _search_spotify(client, query, limit=3)
+                    for h in hits or []:
+                        u = str(h.get("url") or "")
+                        if "open.spotify.com/" in u and "/search/" not in u:
+                            spotify_web_url = u
+                            direct_title = str(h.get("title") or "").strip()
+                            break
+                except Exception as exc:
+                    _LOG.debug("spotify_uri_lookup_fallback query=%s err=%s", query, exc)
+                uri_info = APP_CAPABILITY_REGISTRY.build_spotify_uri(
+                    spotify_web_url=spotify_web_url,
+                    query=query,
+                    kind=kind,
+                )
+                return {
+                    "ok": True,
+                    "summary": f"Prepared Spotify URI for {direct_title or query}",
+                    "evidence": {
+                        "target_app": "Spotify",
+                        "app_id": "spotify",
+                        "uri": uri_info["uri"],
+                        "adapter": uri_info["adapter"],
+                        "direct_entity": bool(uri_info.get("direct_entity")),
+                        "direct_match_title": direct_title or query,
+                        "query": query,
+                    },
+                }
+            # Explicit YouTube / browser target
+            yt_url = APP_CAPABILITY_REGISTRY.build_youtube_url(query)
+            return {
+                "ok": True,
+                "summary": f"Prepared YouTube link for {query}",
+                "evidence": {
+                    "target_app": target_app,
+                    "app_id": app_id,
+                    "url": yt_url,
+                    "adapter": "youtube_url",
+                    "direct_match_title": query,
+                    "query": query,
+                },
+            }
+
+        if cap in {"local.app.play_media", "local.media_control", "local.open_url", "local.launch_app", "local.volume"}:
+            return {
+                "ok": False,
+                "error": f"Desktop companion is required to execute {cap}.",
+                "evidence": {"desktop_required": True, "capability": cap, "args": dict(step.args)},
             }
 
         if cap in {"bridge.aoi.respond", "bridge.aoi.subcheck"}:

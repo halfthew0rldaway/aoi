@@ -1,0 +1,1097 @@
+"""
+Friday — Context-Aware Application Context, Capability Registry & Target Resolution Engine.
+
+Separates:
+- ApplicationContext (requested, launched, foreground, task-bound, preferred, recent interactions, TTL)
+- EntityContext (active artist, track, album, playlist, media platform, search query, TTL)
+- AppCapabilityRegistry (launch mechanism, URI protocol support, supported operations, execution adapter)
+- ContextualTargetResolver with strict 6-level precedence:
+    1. Explicit application mentioned in the current utterance.
+    2. Explicit application referenced by the active task.
+    3. Strongly established application context from the active conversation (if semantically relevant).
+    4. Currently active/foreground application when semantically relevant.
+    5. User-confirmed application preference.
+    6. Verified available application integrations as a final fallback.
+
+Guarantees:
+- Never silently substitutes a browser when a desktop app target (e.g. Spotify) is clear.
+- Distinguishes conversational continuation from explicit target changes ("Play it on YouTube")
+  and non-playback intents ("Search for Alkaleri lyrics").
+- Expires or invalidates superseded/cancelled contexts cleanly.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+IntentCategory = Literal[
+    "app_launch",
+    "media_play",
+    "media_control",
+    "search",
+    "app_navigation",
+    "volume_control",
+    "playlist_select",
+    "artist_album_lookup",
+    "network_check",
+    "pc_diagnostics",
+    "cancel_task",
+    "general_question",
+]
+
+ContextSource = Literal[
+    "explicit_utterance",
+    "active_task",
+    "previous_app_launch",
+    "conversation_context",
+    "foreground_app",
+    "user_preference",
+    "integration_fallback",
+    "none",
+]
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+# ── Application Capability Registry ───────────────────────────────────────────
+
+@dataclass(frozen=True)
+class AppCapabilityProfile:
+    app_id: str
+    display_name: str
+    aliases: tuple[str, ...]
+    launch_mechanism: str  # "shell_execute" | "apps_folder" | "uri_protocol" | "web_url"
+    uri_protocols: tuple[str, ...] = ()
+    cli_capabilities: tuple[str, ...] = ()
+    supported_operations: tuple[str, ...] = ()
+    media_playback: bool = False
+    web_only: bool = False
+    execution_adapter: str = "local_launch"
+    preferred_play_adapter: str = ""
+
+    def supports(self, operation: str) -> bool:
+        return operation in self.supported_operations
+
+    def to_dict(self, *, running: bool = False, protocol_registered: bool | None = None) -> dict[str, Any]:
+        return {
+            "app_id": self.app_id,
+            "display_name": self.display_name,
+            "aliases": list(self.aliases),
+            "launch_mechanism": self.launch_mechanism,
+            "uri_protocols": list(self.uri_protocols),
+            "cli_capabilities": list(self.cli_capabilities),
+            "supported_operations": list(self.supported_operations),
+            "media_playback": self.media_playback,
+            "web_only": self.web_only,
+            "running": running,
+            "protocol_registered": protocol_registered,
+            "execution_adapter": self.execution_adapter,
+            "preferred_play_adapter": self.preferred_play_adapter,
+        }
+
+
+DEFAULT_APP_CAPABILITIES: dict[str, AppCapabilityProfile] = {
+    "spotify": AppCapabilityProfile(
+        app_id="spotify",
+        display_name="Spotify",
+        aliases=("spotify", "spotifay", "spotifi"),
+        launch_mechanism="shell_execute",
+        uri_protocols=("spotify:",),
+        cli_capabilities=("--protocol-uri",),
+        supported_operations=(
+            "app_launch",
+            "media_play",
+            "media_control",
+            "playlist_select",
+            "artist_album_lookup",
+            "app_navigation",
+        ),
+        media_playback=True,
+        execution_adapter="spotify_uri",
+        preferred_play_adapter="spotify_uri",
+    ),
+    "youtube": AppCapabilityProfile(
+        app_id="youtube",
+        display_name="YouTube",
+        aliases=("youtube", "yt", "you tube"),
+        launch_mechanism="web_url",
+        uri_protocols=("https:",),
+        supported_operations=("media_play", "search", "playlist_select", "artist_album_lookup", "app_navigation"),
+        media_playback=True,
+        web_only=True,
+        execution_adapter="browser_url",
+        preferred_play_adapter="youtube_url",
+    ),
+    "youtube_music": AppCapabilityProfile(
+        app_id="youtube_music",
+        display_name="YouTube Music",
+        aliases=("youtube music", "yt music"),
+        launch_mechanism="web_url",
+        uri_protocols=("https:",),
+        supported_operations=("media_play", "search", "playlist_select", "artist_album_lookup"),
+        media_playback=True,
+        web_only=True,
+        execution_adapter="browser_url",
+        preferred_play_adapter="youtube_music_url",
+    ),
+    "chrome": AppCapabilityProfile(
+        app_id="chrome",
+        display_name="Google Chrome",
+        aliases=("chrome", "google chrome", "browser"),
+        launch_mechanism="shell_execute",
+        uri_protocols=("https:", "http:"),
+        cli_capabilities=("--new-tab",),
+        supported_operations=("app_launch", "search", "app_navigation"),
+        media_playback=False,
+        execution_adapter="local_launch",
+    ),
+    "edge": AppCapabilityProfile(
+        app_id="edge",
+        display_name="Microsoft Edge",
+        aliases=("edge", "microsoft edge"),
+        launch_mechanism="shell_execute",
+        uri_protocols=("https:", "http:"),
+        supported_operations=("app_launch", "search", "app_navigation"),
+        media_playback=False,
+        execution_adapter="local_launch",
+    ),
+    "firefox": AppCapabilityProfile(
+        app_id="firefox",
+        display_name="Mozilla Firefox",
+        aliases=("firefox", "mozilla firefox"),
+        launch_mechanism="shell_execute",
+        uri_protocols=("https:", "http:"),
+        supported_operations=("app_launch", "search", "app_navigation"),
+        media_playback=False,
+        execution_adapter="local_launch",
+    ),
+    "discord": AppCapabilityProfile(
+        app_id="discord",
+        display_name="Discord",
+        aliases=("discord",),
+        launch_mechanism="shell_execute",
+        uri_protocols=("discord:",),
+        supported_operations=("app_launch", "app_navigation"),
+        media_playback=False,
+        execution_adapter="local_launch",
+    ),
+    "vscode": AppCapabilityProfile(
+        app_id="vscode",
+        display_name="Visual Studio Code",
+        aliases=("vs code", "vscode", "visual studio code", "code"),
+        launch_mechanism="shell_execute",
+        uri_protocols=("vscode:",),
+        cli_capabilities=("--reuse-window",),
+        supported_operations=("app_launch", "app_navigation"),
+        media_playback=False,
+        execution_adapter="local_launch",
+    ),
+    "vlc": AppCapabilityProfile(
+        app_id="vlc",
+        display_name="VLC Media Player",
+        aliases=("vlc", "vlc media player"),
+        launch_mechanism="shell_execute",
+        supported_operations=("app_launch", "media_control"),
+        media_playback=True,
+        execution_adapter="local_launch",
+    ),
+    "steam": AppCapabilityProfile(
+        app_id="steam",
+        display_name="Steam",
+        aliases=("steam",),
+        launch_mechanism="shell_execute",
+        uri_protocols=("steam:",),
+        supported_operations=("app_launch", "app_navigation"),
+        media_playback=False,
+        execution_adapter="local_launch",
+    ),
+    "notion": AppCapabilityProfile(
+        app_id="notion",
+        display_name="Notion",
+        aliases=("notion",),
+        launch_mechanism="shell_execute",
+        uri_protocols=("notion:",),
+        supported_operations=("app_launch", "app_navigation"),
+        media_playback=False,
+        execution_adapter="local_launch",
+    ),
+    "terminal": AppCapabilityProfile(
+        app_id="terminal",
+        display_name="Windows Terminal",
+        aliases=("terminal", "windows terminal", "wt"),
+        launch_mechanism="direct_spawn",
+        supported_operations=("app_launch",),
+        media_playback=False,
+        execution_adapter="local_launch",
+    ),
+}
+
+
+class AppCapabilityRegistry:
+    """Canonical registry combining static capability metadata with live desktop state."""
+
+    def __init__(self) -> None:
+        self._profiles: dict[str, AppCapabilityProfile] = dict(DEFAULT_APP_CAPABILITIES)
+
+    def normalize_app_id(self, name: str | None) -> str | None:
+        raw = (name or "").strip().lower()
+        if not raw:
+            return None
+        raw = re.sub(r"\.exe$", "", raw).strip()
+        if raw in self._profiles:
+            return raw
+        for app_id, prof in self._profiles.items():
+            if raw == prof.display_name.lower() or raw in prof.aliases:
+                return app_id
+        for app_id, prof in self._profiles.items():
+            if any(alias and re.search(rf"\b{re.escape(alias)}\b", raw) for alias in prof.aliases):
+                return app_id
+        return None
+
+    def get(self, name_or_id: str | None) -> AppCapabilityProfile | None:
+        app_id = self.normalize_app_id(name_or_id)
+        if not app_id:
+            return None
+        return self._profiles.get(app_id)
+
+    def display_name(self, name_or_id: str | None) -> str:
+        prof = self.get(name_or_id)
+        if prof:
+            return prof.display_name
+        return (name_or_id or "").strip()
+
+    def build_spotify_uri(
+        self,
+        *,
+        spotify_uri: str | None = None,
+        spotify_web_url: str | None = None,
+        query: str = "",
+        kind: str = "track",
+    ) -> dict[str, Any]:
+        """
+        Build a verified native `spotify:` deep-link URI so Windows routes playback directly
+        into the installed Spotify desktop app (`Spotify.exe --protocol-uri`) rather than a browser.
+        """
+        if spotify_uri and spotify_uri.lower().startswith("spotify:"):
+            return {
+                "uri": spotify_uri.strip(),
+                "adapter": "spotify_uri_direct",
+                "direct_entity": True,
+            }
+        if spotify_web_url:
+            m = re.search(
+                r"open\.spotify\.com/(track|album|artist|playlist|episode|show)/([A-Za-z0-9]+)",
+                spotify_web_url,
+                re.IGNORECASE,
+            )
+            if m:
+                ent_kind = m.group(1).lower()
+                ent_id = m.group(2)
+                return {
+                    "uri": f"spotify:{ent_kind}:{ent_id}",
+                    "adapter": "spotify_uri_direct",
+                    "direct_entity": True,
+                }
+        clean_q = re.sub(r"\s+", " ", (query or "").strip())
+        if clean_q:
+            encoded = urllib.parse.quote(clean_q, safe="")
+            # Spotify desktop native protocol supports `spotify:search:<query>` natively!
+            return {
+                "uri": f"spotify:search:{encoded}",
+                "adapter": "spotify_uri_search",
+                "direct_entity": False,
+                "query": clean_q,
+                "requested_kind": kind,
+            }
+        return {
+            "uri": "spotify:",
+            "adapter": "spotify_launch",
+            "direct_entity": False,
+        }
+
+    def build_youtube_url(self, query: str) -> str:
+        clean_q = re.sub(r"\s+", " ", (query or "").strip())
+        return f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(clean_q)}"
+
+    def build_web_search_url(self, query: str) -> str:
+        clean_q = re.sub(r"\s+", " ", (query or "").strip())
+        return f"https://www.google.com/search?q={urllib.parse.quote_plus(clean_q)}"
+
+
+APP_CAPABILITY_REGISTRY = AppCapabilityRegistry()
+
+
+# ── Separated Context Models ──────────────────────────────────────────────────
+
+@dataclass
+class AppInteractionRecord:
+    app_id: str
+    display_name: str
+    action: str  # "requested" | "launched" | "activated" | "media_play" | "closed"
+    source: str
+    timestamp_ms: int = field(default_factory=_now_ms)
+    task_id: str | None = None
+    verified: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "app_id": self.app_id,
+            "display_name": self.display_name,
+            "action": self.action,
+            "source": self.source,
+            "timestamp_ms": self.timestamp_ms,
+            "task_id": self.task_id,
+            "verified": self.verified,
+        }
+
+
+@dataclass
+class ApplicationContext:
+    """Explicit, expiring application context separated from task & entity contexts."""
+
+    DEFAULT_TTL_MS: int = 10 * 60 * 1000  # 10 minutes conversational continuity
+
+    last_requested_app: str | None = None
+    last_launched_app: str | None = None
+    foreground_app: str | None = None
+    task_bound_app: str | None = None
+    preferred_app_by_domain: dict[str, str] = field(default_factory=dict)
+    running_apps: list[str] = field(default_factory=list)
+    installed_apps: list[str] = field(default_factory=list)
+    registered_protocols: list[str] = field(default_factory=list)
+    recent_interactions: list[AppInteractionRecord] = field(default_factory=list)
+    confidence: float = 0.0
+    created_at_ms: int = 0
+    updated_at_ms: int = 0
+    expires_at_ms: int = 0
+    superseded_reason: str | None = None
+
+    def is_expired(self, now_ms: int | None = None) -> bool:
+        if not self.last_launched_app and not self.last_requested_app and not self.task_bound_app:
+            return True
+        now = now_ms if now_ms is not None else _now_ms()
+        return self.expires_at_ms > 0 and now > self.expires_at_ms
+
+    def record_requested(self, app_name: str, *, task_id: str | None = None, now_ms: int | None = None) -> str:
+        now = now_ms if now_ms is not None else _now_ms()
+        canonical = APP_CAPABILITY_REGISTRY.display_name(app_name)
+        app_id = APP_CAPABILITY_REGISTRY.normalize_app_id(app_name) or canonical.lower()
+        self.last_requested_app = canonical
+        self.task_bound_app = canonical
+        self.confidence = max(self.confidence, 0.80)
+        if not self.created_at_ms:
+            self.created_at_ms = now
+        self.updated_at_ms = now
+        self.expires_at_ms = now + self.DEFAULT_TTL_MS
+        self.superseded_reason = None
+        self._push_interaction(
+            AppInteractionRecord(
+                app_id=app_id,
+                display_name=canonical,
+                action="requested",
+                source="utterance",
+                timestamp_ms=now,
+                task_id=task_id,
+                verified=False,
+            )
+        )
+        return canonical
+
+    def record_launched(
+        self,
+        app_name: str,
+        *,
+        task_id: str | None = None,
+        verified: bool = True,
+        source: str = "desktop_launch",
+        now_ms: int | None = None,
+    ) -> str:
+        now = now_ms if now_ms is not None else _now_ms()
+        canonical = APP_CAPABILITY_REGISTRY.display_name(app_name)
+        app_id = APP_CAPABILITY_REGISTRY.normalize_app_id(app_name) or canonical.lower()
+        self.last_requested_app = canonical
+        if verified:
+            self.last_launched_app = canonical
+            self.task_bound_app = canonical
+            self.confidence = 0.96
+            if canonical not in self.running_apps:
+                self.running_apps.append(canonical)
+        self.created_at_ms = self.created_at_ms or now
+        self.updated_at_ms = now
+        self.expires_at_ms = now + self.DEFAULT_TTL_MS
+        self.superseded_reason = None
+        self._push_interaction(
+            AppInteractionRecord(
+                app_id=app_id,
+                display_name=canonical,
+                action="launched",
+                source=source,
+                timestamp_ms=now,
+                task_id=task_id,
+                verified=verified,
+            )
+        )
+        return canonical
+
+    def update_desktop_telemetry(
+        self,
+        *,
+        foreground_app: str | None = None,
+        running_apps: list[str] | None = None,
+        installed_apps: list[str] | None = None,
+        registered_protocols: list[str] | None = None,
+    ) -> None:
+        if foreground_app is not None and foreground_app.strip():
+            self.foreground_app = APP_CAPABILITY_REGISTRY.display_name(foreground_app)
+        if running_apps is not None:
+            self.running_apps = [APP_CAPABILITY_REGISTRY.display_name(a) for a in running_apps if a and a.strip()][:30]
+        if installed_apps is not None and installed_apps:
+            self.installed_apps = [a.strip() for a in installed_apps if a and a.strip()][:120]
+        if registered_protocols is not None:
+            self.registered_protocols = [p.strip().lower() for p in registered_protocols if p and p.strip()]
+
+    def set_user_preference(self, domain: str, app_name: str) -> None:
+        self.preferred_app_by_domain[domain.strip().lower()] = APP_CAPABILITY_REGISTRY.display_name(app_name)
+
+    def invalidate(self, reason: str) -> None:
+        self.last_requested_app = None
+        self.last_launched_app = None
+        self.task_bound_app = None
+        self.confidence = 0.0
+        self.expires_at_ms = 0
+        self.superseded_reason = reason
+        self.updated_at_ms = _now_ms()
+
+    def _push_interaction(self, rec: AppInteractionRecord) -> None:
+        self.recent_interactions.append(rec)
+        if len(self.recent_interactions) > 12:
+            self.recent_interactions = self.recent_interactions[-12:]
+
+    def is_app_running(self, app_name: str) -> bool:
+        target_id = APP_CAPABILITY_REGISTRY.normalize_app_id(app_name) or app_name.lower()
+        for r in self.running_apps:
+            rid = APP_CAPABILITY_REGISTRY.normalize_app_id(r) or r.lower()
+            if rid == target_id:
+                return True
+        if self.foreground_app:
+            fid = APP_CAPABILITY_REGISTRY.normalize_app_id(self.foreground_app) or self.foreground_app.lower()
+            if fid == target_id:
+                return True
+        return False
+
+    def has_protocol(self, protocol: str) -> bool | None:
+        if not self.registered_protocols:
+            return None
+        clean = protocol.lower().rstrip(":") + ":"
+        return clean in {p.lower().rstrip(":") + ":" for p in self.registered_protocols}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "last_requested_app": self.last_requested_app,
+            "last_launched_app": self.last_launched_app,
+            "foreground_app": self.foreground_app,
+            "task_bound_app": self.task_bound_app,
+            "preferred_app_by_domain": dict(self.preferred_app_by_domain),
+            "running_apps": list(self.running_apps[:12]),
+            "registered_protocols": list(self.registered_protocols[:10]),
+            "confidence": round(self.confidence, 2),
+            "expired": self.is_expired(),
+            "created_at_ms": self.created_at_ms,
+            "updated_at_ms": self.updated_at_ms,
+            "expires_at_ms": self.expires_at_ms,
+            "superseded_reason": self.superseded_reason,
+            "recent_interactions": [r.to_dict() for r in self.recent_interactions[-6:]],
+        }
+
+
+@dataclass
+class EntityContext:
+    """Tracks conversational media/search entities for pronoun & follow-up resolution."""
+
+    DEFAULT_TTL_MS: int = 10 * 60 * 1000
+
+    last_artist: str | None = None
+    last_track: str | None = None
+    last_album: str | None = None
+    last_playlist: str | None = None
+    last_media_query: str | None = None
+    last_media_target_app: str | None = None
+    last_search_query: str | None = None
+    previous_media_query: str | None = None
+    updated_at_ms: int = 0
+    expires_at_ms: int = 0
+
+    def is_expired(self, now_ms: int | None = None) -> bool:
+        now = now_ms if now_ms is not None else _now_ms()
+        return self.expires_at_ms > 0 and now > self.expires_at_ms
+
+    def record_media(
+        self,
+        *,
+        query: str | None = None,
+        artist: str | None = None,
+        track: str | None = None,
+        album: str | None = None,
+        playlist: str | None = None,
+        target_app: str | None = None,
+        now_ms: int | None = None,
+    ) -> None:
+        now = now_ms if now_ms is not None else _now_ms()
+        if query and query.strip():
+            clean_q = query.strip()
+            if self.last_media_query and self.last_media_query.lower() != clean_q.lower():
+                self.previous_media_query = self.last_media_query
+            self.last_media_query = clean_q
+        if artist and artist.strip():
+            self.last_artist = artist.strip()
+        if track and track.strip():
+            self.last_track = track.strip()
+        if album and album.strip():
+            self.last_album = album.strip()
+        if playlist and playlist.strip():
+            self.last_playlist = playlist.strip()
+        if target_app and target_app.strip():
+            self.last_media_target_app = APP_CAPABILITY_REGISTRY.display_name(target_app)
+        self.updated_at_ms = now
+        self.expires_at_ms = now + self.DEFAULT_TTL_MS
+
+    def active_subject(self) -> str | None:
+        if self.is_expired():
+            return None
+        return self.last_artist or self.last_track or self.last_media_query or self.last_playlist
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "last_artist": self.last_artist,
+            "last_track": self.last_track,
+            "last_album": self.last_album,
+            "last_playlist": self.last_playlist,
+            "last_media_query": self.last_media_query,
+            "last_media_target_app": self.last_media_target_app,
+            "previous_media_query": self.previous_media_query,
+            "last_search_query": self.last_search_query,
+            "expired": self.is_expired(),
+            "updated_at_ms": self.updated_at_ms,
+        }
+
+
+# ── Contextual Target Resolution & Follow-up Intent Parser ────────────────────
+
+@dataclass
+class TargetResolution:
+    target_app: str | None
+    app_id: str | None
+    context_source: ContextSource
+    confidence: float
+    capability_profile: AppCapabilityProfile | None = None
+    explicit_override: bool = False
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target_app": self.target_app,
+            "app_id": self.app_id,
+            "context_source": self.context_source,
+            "confidence": round(self.confidence, 2),
+            "explicit_override": self.explicit_override,
+            "adapter": self.capability_profile.execution_adapter if self.capability_profile else None,
+            "reason": self.reason,
+        }
+
+
+@dataclass
+class ContextualIntentResult:
+    matched: bool
+    intent: IntentCategory
+    entity: str = ""
+    artist: str = ""
+    track: str = ""
+    album_request: bool = False
+    playlist_request: bool = False
+    similar_request: bool = False
+    media_action: str = ""  # "next" | "previous" | "pause" | "resume" | "play_pause"
+    volume_action: dict[str, Any] = field(default_factory=dict)
+    explicit_app: str | None = None
+    target: TargetResolution | None = None
+    resolved_references: dict[str, str] = field(default_factory=dict)
+    needs_clarification: bool = False
+    clarification_prompt: str = ""
+    clarification_options: list[str] = field(default_factory=list)
+    is_target_switch: bool = False
+    raw_text: str = ""
+
+
+_EXPLICIT_APP_CLAUSE_RE = re.compile(
+    r"\b(?:on|in|using|via|with|through|to)\s+(spotify|youtube\s+music|youtube|yt|google\s+chrome|chrome|edge|firefox|discord|vs\s*code|visual\s+studio\s+code|vlc|steam|notion)\b",
+    re.IGNORECASE,
+)
+_SWITCH_TARGET_RE = re.compile(
+    r"^\s*(?:wait|actually|no|instead|sorry|hold\s+on)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that|this)?\s*on|open\s+it\s+in|try)\s+(spotify|youtube\s+music|youtube|yt|chrome|edge|firefox|vlc)\b",
+    re.IGNORECASE,
+)
+_SEARCH_WEB_RE = re.compile(
+    r"^\s*(?:(?:can|could)\s+you\s+|please\s+)?(?:search(?:\s+(?:the\s+web|online|google))?(?:\s+for)?|look\s+up|google)\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_PLAY_MEDIA_RE = re.compile(
+    r"^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|please|can\s+you|could\s+you)[,.\s]+)*"
+    r"(?:play|put\s+on|listen\s+to|queue)\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_MEDIA_CONTROL_RE = re.compile(
+    r"^\s*(?:(?:please|can\s+you|could\s+you|ok(?:ay)?)[,.\s]+)*"
+    r"(?:(skip(?:\s+(?:this|that|it|song|track))?|next(?:\s+(?:song|track|one))?)|"
+    r"(previous(?:\s+(?:song|track|one))?|go\s+back(?:\s+a\s+(?:song|track))?|play\s+the\s+previous\s+one)|"
+    r"(pause(?:\s+(?:it|this|that|the\s+music|spotify|playback))?)|"
+    r"(resume(?:\s+(?:it|this|that|the\s+music|spotify|playback))?|unpause(?:\s+(?:it|the\s+music))?))\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_VOLUME_NATURAL_RE = re.compile(
+    r"\b(?:(lower|turn\s+down|decrease|quieter|softer)\s+(?:the\s+)?(?:volume|sound|audio)?|"
+    r"(raise|turn\s+up|increase|louder|bump\s+up)\s+(?:the\s+)?(?:volume|sound|audio)?|"
+    r"set\s+(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*%?|"
+    r"(mute|unmute)(?:\s+(?:the\s+)?(?:volume|sound|audio|it))?)\b",
+    re.IGNORECASE,
+)
+_OPEN_NOW_RE = re.compile(
+    r"^\s*(?:(?:now|ok(?:ay)?|alright|next|please|can\s+you|could\s+you)[,.\s]+)*"
+    r"(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_PRONOUN_LATEST_ALBUM_RE = re.compile(
+    r"\b(?:their|his|her|its|the)\s+(?:latest|newest|new|last)\s+album\b",
+    re.IGNORECASE,
+)
+_PRONOUN_SIMILAR_RE = re.compile(
+    r"\b(?:something\s+similar|similar\s+(?:songs?|tracks?|music|artists?)|more\s+like\s+(?:this|that))\b",
+    re.IGNORECASE,
+)
+_PRONOUN_DIRECT_RE = re.compile(
+    r"^(?:it|that|this|the\s+song|that\s+song|this\s+song|the\s+track|that\s+track)$",
+    re.IGNORECASE,
+)
+_LYRICS_OR_INFO_RE = re.compile(r"\b(?:lyrics|meaning|biography|wiki|news|chords|tabs|review|release\s+date)\b", re.IGNORECASE)
+
+
+class ContextualTargetResolver:
+    """
+    Applies the strict 6-level target resolution precedence and resolves follow-up pronouns
+    against `ApplicationContext`, `EntityContext`, and active task context.
+    """
+
+    @classmethod
+    def resolve_target(
+        cls,
+        *,
+        intent: IntentCategory,
+        explicit_app: str | None,
+        app_context: ApplicationContext,
+        active_task_app: str | None = None,
+        now_ms: int | None = None,
+    ) -> TargetResolution:
+        # Precedence 1: Explicit application mentioned in the current utterance
+        if explicit_app:
+            prof = APP_CAPABILITY_REGISTRY.get(explicit_app)
+            name = prof.display_name if prof else explicit_app.strip()
+            app_id = prof.app_id if prof else name.lower()
+            return TargetResolution(
+                target_app=name,
+                app_id=app_id,
+                context_source="explicit_utterance",
+                confidence=0.99,
+                capability_profile=prof,
+                explicit_override=True,
+                reason=f"Explicitly requested {name}",
+            )
+
+        # Search intent defaults to web search unless user explicitly asked for an app (e.g. "Search ... on Spotify")
+        if intent == "search":
+            return TargetResolution(
+                target_app="Web Search",
+                app_id="web_search",
+                context_source="integration_fallback",
+                confidence=0.92,
+                capability_profile=None,
+                reason="Web search request without explicit media app override",
+            )
+
+        # Precedence 2: Explicit application referenced by the active task
+        if active_task_app:
+            prof = APP_CAPABILITY_REGISTRY.get(active_task_app)
+            if prof and prof.supports(intent):
+                return TargetResolution(
+                    target_app=prof.display_name,
+                    app_id=prof.app_id,
+                    context_source="active_task",
+                    confidence=0.95,
+                    capability_profile=prof,
+                    reason=f"Active task target ({prof.display_name})",
+                )
+
+        # Precedence 3: Strongly established application context from active conversation (non-expired)
+        if not app_context.is_expired(now_ms):
+            for candidate, src in (
+                (app_context.last_launched_app, "previous_app_launch"),
+                (app_context.task_bound_app, "conversation_context"),
+                (app_context.last_requested_app, "conversation_context"),
+            ):
+                if not candidate:
+                    continue
+                prof = APP_CAPABILITY_REGISTRY.get(candidate)
+                if prof and prof.supports(intent):
+                    return TargetResolution(
+                        target_app=prof.display_name,
+                        app_id=prof.app_id,
+                        context_source=src,  # type: ignore[arg-type]
+                        confidence=max(0.88, app_context.confidence),
+                        capability_profile=prof,
+                        reason=f"Previous {prof.display_name} context",
+                    )
+
+        # Precedence 4: Currently active / foreground application when semantically relevant
+        if app_context.foreground_app:
+            prof = APP_CAPABILITY_REGISTRY.get(app_context.foreground_app)
+            if prof and prof.supports(intent):
+                return TargetResolution(
+                    target_app=prof.display_name,
+                    app_id=prof.app_id,
+                    context_source="foreground_app",
+                    confidence=0.84,
+                    capability_profile=prof,
+                    reason=f"Active foreground app ({prof.display_name})",
+                )
+
+        # Precedence 5: User-confirmed application preference
+        domain_key = "media" if intent in {"media_play", "playlist_select", "artist_album_lookup"} else intent
+        pref = app_context.preferred_app_by_domain.get(domain_key)
+        if pref:
+            prof = APP_CAPABILITY_REGISTRY.get(pref)
+            if prof and prof.supports(intent):
+                return TargetResolution(
+                    target_app=prof.display_name,
+                    app_id=prof.app_id,
+                    context_source="user_preference",
+                    confidence=0.82,
+                    capability_profile=prof,
+                    reason=f"User preference ({prof.display_name})",
+                )
+
+        # Precedence 6: Available verified application integrations as final fallback
+        if intent in {"media_play", "playlist_select", "artist_album_lookup"}:
+            # Prefer installed/running Spotify desktop over browser if present!
+            spotify_installed = any("spotify" in a.lower() for a in app_context.installed_apps)
+            if app_context.is_app_running("spotify") or spotify_installed or app_context.has_protocol("spotify:"):
+                prof = APP_CAPABILITY_REGISTRY.get("spotify")
+                return TargetResolution(
+                    target_app="Spotify",
+                    app_id="spotify",
+                    context_source="integration_fallback",
+                    confidence=0.76,
+                    capability_profile=prof,
+                    reason="Installed Spotify desktop integration",
+                )
+            # Only fall back to YouTube web if no local media app is available
+            prof = APP_CAPABILITY_REGISTRY.get("youtube")
+            return TargetResolution(
+                target_app="YouTube",
+                app_id="youtube",
+                context_source="integration_fallback",
+                confidence=0.68,
+                capability_profile=prof,
+                reason="Fallback media integration",
+            )
+
+        return TargetResolution(
+            target_app=None,
+            app_id=None,
+            context_source="none",
+            confidence=0.5,
+            reason="No specialized application target required",
+        )
+
+    @classmethod
+    def interpret(
+        cls,
+        clean_text: str,
+        *,
+        app_context: ApplicationContext,
+        entity_context: EntityContext,
+        active_task_app: str | None = None,
+        now_ms: int | None = None,
+    ) -> ContextualIntentResult:
+        txt = (clean_text or "").strip()
+        if not txt:
+            return ContextualIntentResult(matched=False, intent="general_question", raw_text=txt)
+
+        # 1. Explicit target-switch correction ("Wait, use YouTube instead", "Actually, play it on YouTube")
+        m_sw = _SWITCH_TARGET_RE.match(txt)
+        if m_sw:
+            explicit_app = m_sw.group(1).strip()
+            subject = entity_context.active_subject()
+            target = cls.resolve_target(
+                intent="media_play",
+                explicit_app=explicit_app,
+                app_context=app_context,
+                active_task_app=active_task_app,
+                now_ms=now_ms,
+            )
+            refs: dict[str, str] = {"target_switch": target.target_app or explicit_app}
+            if subject:
+                refs["entity"] = subject
+            return ContextualIntentResult(
+                matched=True,
+                intent="media_play",
+                entity=subject or "",
+                artist=entity_context.last_artist or "",
+                track=entity_context.last_track or "",
+                explicit_app=explicit_app,
+                target=target,
+                resolved_references=refs,
+                is_target_switch=True,
+                needs_clarification=not bool(subject),
+                clarification_prompt=(
+                    f"What would you like me to play on {target.target_app}?"
+                    if not subject
+                    else ""
+                ),
+                raw_text=txt,
+            )
+
+        # 2. Search intent ("Search for Alkaleri lyrics" -> stays search unless explicit app like "on Spotify")
+        m_search = _SEARCH_WEB_RE.match(txt)
+        if m_search:
+            raw_q = m_search.group(1).strip()
+            exp_m = _EXPLICIT_APP_CLAUSE_RE.search(raw_q)
+            explicit_app = exp_m.group(1).strip() if exp_m else None
+            clean_q = _EXPLICIT_APP_CLAUSE_RE.sub("", raw_q).strip(" .,!?")
+            target = cls.resolve_target(
+                intent="search",
+                explicit_app=explicit_app,
+                app_context=app_context,
+                active_task_app=active_task_app,
+                now_ms=now_ms,
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="search",
+                entity=clean_q,
+                explicit_app=explicit_app,
+                target=target,
+                raw_text=txt,
+            )
+
+        # 3. Media transport control ("Skip this", "Pause", "Resume", "Play the previous one")
+        m_mc = _MEDIA_CONTROL_RE.match(txt)
+        if m_mc:
+            action = (
+                "next"
+                if m_mc.group(1)
+                else "previous"
+                if m_mc.group(2)
+                else "pause"
+                if m_mc.group(3)
+                else "resume"
+            )
+            exp_m = _EXPLICIT_APP_CLAUSE_RE.search(txt)
+            explicit_app = exp_m.group(1).strip() if exp_m else None
+            target = cls.resolve_target(
+                intent="media_control",
+                explicit_app=explicit_app,
+                app_context=app_context,
+                active_task_app=active_task_app,
+                now_ms=now_ms,
+            )
+            refs = {}
+            if entity_context.active_subject():
+                refs["active_media"] = entity_context.active_subject() or ""
+            return ContextualIntentResult(
+                matched=True,
+                intent="media_control",
+                entity=entity_context.active_subject() or "",
+                media_action=action,
+                explicit_app=explicit_app,
+                target=target,
+                resolved_references=refs,
+                raw_text=txt,
+            )
+
+        # 4. Natural volume control ("Lower the volume", "Turn down the volume", "Set volume to 40%")
+        m_vol = _VOLUME_NATURAL_RE.search(txt)
+        if m_vol and len(txt.split()) <= 8 and not re.search(r"\b(?:play|open|search|check)\b", txt, re.I):
+            vol_spec: dict[str, Any] = {}
+            if m_vol.group(1):
+                vol_spec = {"direction": "down", "delta": -10}
+            elif m_vol.group(2):
+                vol_spec = {"direction": "up", "delta": 10}
+            elif m_vol.group(3):
+                vol_spec = {"level": max(0, min(100, int(m_vol.group(3))))}
+            elif m_vol.group(4):
+                vol_spec = {"mute": m_vol.group(4).lower()}
+            return ContextualIntentResult(
+                matched=True,
+                intent="volume_control",
+                volume_action=vol_spec,
+                raw_text=txt,
+            )
+
+        # 5. Play media / Playlist / Artist album / Pronoun follow-up ("Play Alkaleri", "Play their latest album", "Play it on YouTube")
+        m_play = _PLAY_MEDIA_RE.match(txt)
+        if m_play:
+            tail = m_play.group(1).strip()
+            exp_m = _EXPLICIT_APP_CLAUSE_RE.search(tail)
+            explicit_app = exp_m.group(1).strip() if exp_m else None
+            core = _EXPLICIT_APP_CLAUSE_RE.sub("", tail).strip(" .,!?")
+            is_switch = bool(explicit_app and re.match(r"^\s*(?:actually|wait|no|instead)\b", txt, re.I))
+
+            # Guard: don't hijack lyrics searches phrased casually
+            if _LYRICS_OR_INFO_RE.search(core) and not explicit_app:
+                return ContextualIntentResult(matched=False, intent="general_question", raw_text=txt)
+
+            refs: dict[str, str] = {}
+            album_req = False
+            playlist_req = bool(re.search(r"\bplaylist\b", core, re.I))
+            similar_req = False
+            resolved_entity = core
+            resolved_artist = ""
+            resolved_track = ""
+
+            if _PRONOUN_LATEST_ALBUM_RE.search(core):
+                album_req = True
+                subj = entity_context.last_artist or entity_context.active_subject()
+                if not subj:
+                    return ContextualIntentResult(
+                        matched=True,
+                        intent="artist_album_lookup",
+                        album_request=True,
+                        needs_clarification=True,
+                        clarification_prompt="Which artist's latest album would you like me to play?",
+                        raw_text=txt,
+                    )
+                resolved_artist = subj
+                resolved_entity = f"{subj} latest album"
+                refs["pronoun:their"] = subj
+            elif _PRONOUN_SIMILAR_RE.search(core):
+                similar_req = True
+                subj = entity_context.active_subject()
+                if not subj:
+                    return ContextualIntentResult(
+                        matched=True,
+                        intent="media_play",
+                        similar_request=True,
+                        needs_clarification=True,
+                        clarification_prompt="What artist or song should I base that on?",
+                        raw_text=txt,
+                    )
+                resolved_artist = subj
+                resolved_entity = f"{subj} radio"
+                refs["pronoun:similar"] = subj
+            elif _PRONOUN_DIRECT_RE.match(core):
+                subj = entity_context.active_subject()
+                if not subj:
+                    return ContextualIntentResult(
+                        matched=True,
+                        intent="media_play",
+                        needs_clarification=True,
+                        clarification_prompt="What would you like me to play?",
+                        raw_text=txt,
+                    )
+                resolved_entity = subj
+                resolved_artist = entity_context.last_artist or subj
+                resolved_track = entity_context.last_track or ""
+                refs[f"pronoun:{core.lower()}"] = subj
+            elif re.match(r"^(?:the\s+)?previous\s+(?:one|song|track)$", core, re.I):
+                prev = entity_context.previous_media_query or entity_context.active_subject()
+                if prev:
+                    resolved_entity = prev
+                    refs["pronoun:previous"] = prev
+                else:
+                    return ContextualIntentResult(
+                        matched=True,
+                        intent="media_control",
+                        media_action="previous",
+                        target=cls.resolve_target(
+                            intent="media_control",
+                            explicit_app=explicit_app,
+                            app_context=app_context,
+                            active_task_app=active_task_app,
+                            now_ms=now_ms,
+                        ),
+                        raw_text=txt,
+                    )
+            else:
+                # Extract "track by artist" if present
+                m_by = re.match(r"^(?:the\s+song\s+)?(.+?)\s+by\s+(.+)$", core, re.I)
+                if m_by:
+                    resolved_track = m_by.group(1).strip(" .,!?")
+                    resolved_artist = m_by.group(2).strip(" .,!?")
+                    resolved_entity = f"{resolved_track} {resolved_artist}"
+                else:
+                    # Clean trailing filler like "song" or "music"
+                    cleaned_ent = re.sub(r"^(?:some|a|the)\s+(?:playlist\s+(?:of|by)\s+)?", "", core, flags=re.I).strip()
+                    resolved_entity = cleaned_ent or core
+                    if not playlist_req:
+                        resolved_artist = resolved_entity
+
+            intent_cat: IntentCategory = (
+                "artist_album_lookup"
+                if album_req
+                else "playlist_select"
+                if playlist_req
+                else "media_play"
+            )
+            target = cls.resolve_target(
+                intent=intent_cat,
+                explicit_app=explicit_app,
+                app_context=app_context,
+                active_task_app=active_task_app,
+                now_ms=now_ms,
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent=intent_cat,
+                entity=resolved_entity,
+                artist=resolved_artist,
+                track=resolved_track,
+                album_request=album_req,
+                playlist_request=playlist_req,
+                similar_request=similar_req,
+                explicit_app=explicit_app,
+                target=target,
+                resolved_references=refs,
+                is_target_switch=is_switch,
+                raw_text=txt,
+            )
+
+        # 6. Explicit app launch / switch ("Now open Discord", "Open Spotify")
+        m_open = _OPEN_NOW_RE.match(txt)
+        if m_open:
+            raw_target = m_open.group(1).strip()
+            # Guard against multi-clause compound phrases like "Spotify and play Alkaleri"
+            if not re.search(r"\b(?:and\s+play|and\s+then|then\s+play|and\s+check)\b", raw_target, re.I):
+                prof = APP_CAPABILITY_REGISTRY.get(raw_target)
+                canonical = prof.display_name if prof else raw_target
+                target = TargetResolution(
+                    target_app=canonical,
+                    app_id=prof.app_id if prof else canonical.lower(),
+                    context_source="explicit_utterance",
+                    confidence=0.98,
+                    capability_profile=prof,
+                    explicit_override=True,
+                    reason=f"Explicit app launch ({canonical})",
+                )
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="app_launch",
+                    entity=canonical,
+                    explicit_app=canonical,
+                    target=target,
+                    raw_text=txt,
+                )
+
+        return ContextualIntentResult(matched=False, intent="general_question", raw_text=txt)

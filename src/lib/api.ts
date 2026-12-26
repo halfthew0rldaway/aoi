@@ -3881,8 +3881,20 @@ export interface ConversationPlanStep {
   error?: string | null;
 }
 
+export interface ConversationStreamEntry {
+  stream_id: "audio_perception" | "understanding" | "planning" | "execution" | "dialogue" | "observer";
+  status: string;
+  headline: string;
+  detail: string;
+  meta?: Record<string, unknown>;
+  task_id?: string | null;
+  updated_at_ms: number;
+}
+
 export interface ConversationTaskPlan {
   task_id: string;
+  parent_task_id?: string | null;
+  target_app?: string | null;
   conversation_id: string;
   goal: string;
   required_outcome: string;
@@ -3893,7 +3905,9 @@ export interface ConversationTaskPlan {
   steps: ConversationPlanStep[];
   findings_summary: string;
   recommended_next_step: string;
+  created_at_ms?: number;
   updated_at_ms: number;
+  completed_at_ms?: number | null;
 }
 
 export interface ConversationSnapshot {
@@ -3903,6 +3917,17 @@ export interface ConversationSnapshot {
   current_intent: string;
   active_task_id: string | null;
   active_task: ConversationTaskPlan | null;
+  active_tasks?: ConversationTaskPlan[];
+  recent_tasks?: ConversationTaskPlan[];
+  app_context?: {
+    last_launched_app: string | null;
+    last_requested_app: string | null;
+    foreground_app: string | null;
+    task_bound_app: string | null;
+    confidence: number;
+    expired: boolean;
+  };
+  streams?: Record<string, ConversationStreamEntry>;
   playback_owner_client_id: string;
   playback_owner_surface: string;
   speaking_response_id: string | null;
