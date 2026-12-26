@@ -15,6 +15,7 @@ import {
   PinOff,
   Plus,
   Settings,
+  Sparkles,
   Upload,
   Volume2,
   VolumeX,
@@ -3210,20 +3211,46 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                   <span className="fd-floating-pill-label">
                     {effectiveMode === "idle" ? "Friday" : modeTheme.shortLabel}
                   </span>
-                  {voiceSnap.wakeOperational && !voiceSnap.privacyPaused && !voiceSnap.globallyMuted && (
-                    <span
-                      title={`"${settings.wakePhrase || "Hey Friday"}" wake ready (local)`}
-                      aria-label="Wake word ready"
-                      style={{
-                        width: 5,
-                        height: 5,
-                        borderRadius: "50%",
-                        background: "#22c55e",
-                        opacity: 0.85,
-                        flexShrink: 0,
-                      }}
-                    />
-                  )}
+                  {!voiceSnap.privacyPaused && !voiceSnap.globallyMuted && (() => {
+                    const rec = voiceSnap.recoveryState;
+                    const sub = voiceSnap.recoveryTargetSubsystem;
+                    const recovering =
+                      rec === "REINITIALIZE_CAPTURE" ||
+                      rec === "RESTART_DETECTOR" ||
+                      rec === "VERIFY_FRAME_FLOW" ||
+                      rec === "STALLED_DETECTED";
+                    const failed = rec === "RECOVERY_FAILED" || rec === "BACKOFF_RETRY";
+                    const ready =
+                      voiceSnap.wakeOperational &&
+                      voiceSnap.framesArriving &&
+                      voiceSnap.wakeInferenceActive &&
+                      rec === "HEALTHY";
+                    if (!ready && !recovering && !failed) return null;
+                    const color = ready ? "#22c55e" : recovering ? "#f59e0b" : "#ef4444";
+                    const label = ready
+                      ? `Ready · "${settings.wakePhrase || "Hey Friday"}" (local)`
+                      : recovering
+                        ? sub === "detector"
+                          ? "Recovering wake detector"
+                          : "Recovering microphone"
+                        : sub === "detector"
+                          ? "Wake detector unavailable"
+                          : "Microphone unavailable";
+                    return (
+                      <span
+                        title={label}
+                        aria-label={label}
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: "50%",
+                          background: color,
+                          opacity: 0.9,
+                          flexShrink: 0,
+                        }}
+                      />
+                    );
+                  })()}
                 </div>
                 <strong className="fd-notch-time">{clock.time}</strong>
               </div>
@@ -3250,20 +3277,46 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                     />
                   )
                 )}
-                {voiceSnap.wakeOperational && !voiceSnap.privacyPaused && !voiceSnap.globallyMuted && (
-                  <span
-                    title={`"${settings.wakePhrase || "Hey Friday"}" wake ready (local)`}
-                    aria-label="Wake word ready"
-                    style={{
-                      width: 5,
-                      height: 5,
-                      borderRadius: "50%",
-                      background: "#22c55e",
-                      opacity: 0.85,
-                      flexShrink: 0,
-                    }}
-                  />
-                )}
+                {!voiceSnap.privacyPaused && !voiceSnap.globallyMuted && (() => {
+                  const rec = voiceSnap.recoveryState;
+                  const sub = voiceSnap.recoveryTargetSubsystem;
+                  const recovering =
+                    rec === "REINITIALIZE_CAPTURE" ||
+                    rec === "RESTART_DETECTOR" ||
+                    rec === "VERIFY_FRAME_FLOW" ||
+                    rec === "STALLED_DETECTED";
+                  const failed = rec === "RECOVERY_FAILED" || rec === "BACKOFF_RETRY";
+                  const ready =
+                    voiceSnap.wakeOperational &&
+                    voiceSnap.framesArriving &&
+                    voiceSnap.wakeInferenceActive &&
+                    rec === "HEALTHY";
+                  if (!ready && !recovering && !failed) return null;
+                  const color = ready ? "#22c55e" : recovering ? "#f59e0b" : "#ef4444";
+                  const label = ready
+                    ? `Ready · "${settings.wakePhrase || "Hey Friday"}" (local)`
+                    : recovering
+                      ? sub === "detector"
+                        ? "Recovering wake detector"
+                        : "Recovering microphone"
+                      : sub === "detector"
+                        ? "Wake detector unavailable"
+                        : "Microphone unavailable";
+                  return (
+                    <span
+                      title={label}
+                      aria-label={label}
+                      style={{
+                        width: 5,
+                        height: 5,
+                        borderRadius: "50%",
+                        background: color,
+                        opacity: 0.9,
+                        flexShrink: 0,
+                      }}
+                    />
+                  );
+                })()}
                 <span className="fd-notch-date">{clock.date.split(",")[0]}</span>
                 <strong className="fd-notch-time">{clock.time}</strong>
               </div>
@@ -3516,18 +3569,28 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                     voiceSnap.globallyMuted
                       ? "Microphone globally muted · right-click to unmute"
                       : voiceSnap.privacyPaused
-                        ? `Wake paused (${voiceSnap.privacyPauseReason === "discord_voice" ? "Discord Voice" : "Game Mode"}) · click for Push-to-Talk`
+                        ? `Wake paused (${voiceSnap.privacyPauseReason === "discord_voice" ? "Discord Voice" : voiceSnap.privacyPauseReason === "lock_screen" ? "Lock Screen" : "Game Mode"}) · click for Push-to-Talk`
                         : voiceSnap.state === "listening"
-                          ? "Stop listening (right-click to mute mic)"
+                          ? "Listening · click to stop (right-click to mute mic)"
                           : voiceSnap.state === "speaking"
                             ? "Interrupt Friday & speak (Barge-in)"
-                            : settings.permissions.microphone
-                              ? voiceSnap.wakeActive
-                                ? `Acoustic wake armed ("${settings.wakePhrase || "Hey Friday"}") · click for Push-to-Talk · right-click to mute`
-                                : voiceSnap.engineUsed === "daemon_unavailable"
-                                  ? "Wake daemon offline · click for Push-to-Talk"
-                                  : "Push-to-Talk with Friday · right-click to mute"
-                              : "Enable Microphone in Settings → Voice"
+                            : voiceSnap.recoveryState === "REINITIALIZE_CAPTURE" ||
+                                (voiceSnap.recoveryState === "VERIFY_FRAME_FLOW" && voiceSnap.recoveryTargetSubsystem !== "detector")
+                              ? "Recovering microphone automatically…"
+                              : voiceSnap.recoveryState === "RESTART_DETECTOR" ||
+                                  (voiceSnap.recoveryState === "VERIFY_FRAME_FLOW" && voiceSnap.recoveryTargetSubsystem === "detector")
+                                ? "Recovering wake detector automatically…"
+                                : voiceSnap.recoveryState === "RECOVERY_FAILED" || voiceSnap.recoveryState === "BACKOFF_RETRY"
+                                  ? voiceSnap.recoveryTargetSubsystem === "detector"
+                                    ? `Wake detector unavailable${voiceSnap.lastFailureReason ? ` (${voiceSnap.lastFailureReason})` : ""}`
+                                    : `Microphone unavailable${voiceSnap.lastFailureReason ? ` (${voiceSnap.lastFailureReason})` : ""}`
+                                  : settings.permissions.microphone
+                                    ? voiceSnap.wakeActive && voiceSnap.wakeOperational && voiceSnap.framesArriving && voiceSnap.wakeInferenceActive
+                                      ? `Ready · "${settings.wakePhrase || "Hey Friday"}" · click for Push-to-Talk · right-click to mute`
+                                      : voiceSnap.engineUsed === "daemon_unavailable"
+                                        ? "Wake daemon offline · click for Push-to-Talk"
+                                        : "Push-to-Talk with Friday · right-click to mute"
+                                    : "Enable Microphone in Settings → Voice"
                   }
                   aria-label="Friday Voice Push-to-Talk"
                 >
@@ -3791,10 +3854,11 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 </button>
               </div>
 
-              {/* Single passive suggestion strip anchored neatly above the dock (never stacks with mascot bubble!) */}
+              {/* Cohesive contextual assistant recommendation banner anchored cleanly above the dock */}
               {showSuggestionBar && activeSuggestionVisible && overlayPolicy.suggestedMode && suggestionKey && (
                 <div className="fd-suggest-bar fd-suggest-bottom">
                   <div className="fd-mode-strip-left">
+                    <Sparkles size={11} className="fd-suggest-icon" aria-hidden="true" />
                     <span className="fd-truncate">{overlayPolicy.suggestedReason}</span>
                   </div>
                   <div className="fd-suggest-actions">
@@ -3825,6 +3889,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               {showSuggestionBar && !activeSuggestionVisible && proactiveVisible && proactiveSug && (
                 <div className="fd-suggest-bar fd-suggest-bottom">
                   <div className="fd-mode-strip-left">
+                    <Sparkles size={11} className="fd-suggest-icon" aria-hidden="true" />
                     <span className="fd-truncate">{proactiveSug.title}</span>
                   </div>
                   <div className="fd-suggest-actions">

@@ -454,13 +454,13 @@ export function QuickLauncher({
 
   const renderTileIcon = (app: RankedLauncherApp, size: "tile" | "row" | "chip" = "tile") => {
     const uri = iconDataCache.get(app.entry.id);
-    const px = size === "tile" ? 20 : size === "row" ? 16 : 13;
+    const px = size === "tile" ? 22 : size === "row" ? 18 : 14;
     return (
       <span className={`fd-ql-icon-box ${size}`}>
         {uri ? (
           <img src={uri} alt="" width={px} height={px} decoding="async" />
         ) : (
-          <AppWindow size={Math.max(11, px - 3)} className="fd-ql-icon-fallback" />
+          <AppWindow size={Math.max(12, px - 3)} className="fd-ql-icon-fallback" />
         )}
         {app.running && (
           <span
@@ -577,7 +577,8 @@ export function QuickLauncher({
                 disabled={launchingWorkflowId === topWorkflow.workflowId}
                 onClick={() => void launchWorkflowPair(topWorkflow)}
               >
-                <Layers size={10} className="fd-ql-wf-icon" />
+                <Layers size={11} className="fd-ql-wf-icon" />
+                <span className="fd-ql-wf-tag">Workflow</span>
                 <span className="fd-truncate">{topWorkflow.shortLabel}</span>
               </button>
               <button

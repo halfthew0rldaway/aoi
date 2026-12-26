@@ -1,5 +1,72 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use tauri::{window::Color, LogicalPosition, LogicalSize, WebviewWindow};
+
+static WORKSTATION_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Genuine Windows Lock Screen / Secure Desktop detection.
+/// Unlike `SHQueryUserNotificationState() == QUNS_NOT_PRESENT` (which also fires during ordinary
+/// desktop idle, screensaver, and display power-off), this ONLY returns true when the workstation
+/// is actually locked (`WTS_SESSION_LOCK` or Winlogon secure input desktop).
+pub fn is_workstation_locked() -> bool {
+    if WORKSTATION_LOCKED.load(Ordering::SeqCst) {
+        return true;
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED};
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenInputDesktop(dw_flags: u32, f_inherit: i32, dw_desired_access: u32) -> *mut c_void;
+            fn CloseDesktop(h_desktop: *mut c_void) -> i32;
+            fn GetUserObjectInformationW(
+                h_obj: *mut c_void,
+                n_index: i32,
+                pv_info: *mut c_void,
+                n_length: u32,
+                lpn_length_needed: *mut u32,
+            ) -> i32;
+        }
+
+        const DESKTOP_READOBJECTS: u32 = 0x0001;
+        const UOI_NAME: i32 = 2;
+
+        let hdesk = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if hdesk.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut buf = [0u16; 128];
+        let mut needed: u32 = 0;
+        let ok = GetUserObjectInformationW(
+            hdesk,
+            UOI_NAME,
+            buf.as_mut_ptr() as *mut c_void,
+            (buf.len() * std::mem::size_of::<u16>()) as u32,
+            &mut needed,
+        );
+        let _ = CloseDesktop(hdesk);
+        if ok != 0 {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let name = String::from_utf16_lossy(&buf[..end]);
+            return name.eq_ignore_ascii_case("Winlogon");
+        }
+    }
+    false
+}
+
+/// Native Windows power, display, session-lock, and CoreAudio capture endpoint lifecycle event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemLifecycleEvent {
+    pub event_type: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub role: String,
+    pub state: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -425,15 +492,17 @@ pub fn inspect_foreground_environment() -> ForegroundEnvironment {
             PROCESS_QUERY_LIMITED_INFORMATION,
         };
         use windows::Win32::UI::Shell::{
-            SHQueryUserNotificationState, QUNS_NOT_PRESENT, QUNS_RUNNING_D3D_FULL_SCREEN,
+            SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
             GetWindowThreadProcessId, IsZoomed, GWL_STYLE, WS_CAPTION,
         };
 
-        let quns = SHQueryUserNotificationState().ok();
-        if quns == Some(QUNS_NOT_PRESENT) {
+        // Only treat genuine Windows Lock Screen / Winlogon secure desktop as LockScreen.
+        // Do NOT use QUNS_NOT_PRESENT, which also triggers on idle/screensaver/display-off
+        // and would erroneously pause/close the wake-word microphone!
+        if is_workstation_locked() {
             return ForegroundEnvironment {
                 kind: ForegroundKind::LockScreen,
                 exe_name: "lockscreen".to_string(),
@@ -441,6 +510,8 @@ pub fn inspect_foreground_environment() -> ForegroundEnvironment {
                 is_friday_self: false,
             };
         }
+
+        let quns = SHQueryUserNotificationState().ok();
 
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
@@ -1697,6 +1768,358 @@ where
     {
         let _ = on_trigger;
     }
+}
+
+/// Spawn a lightweight native Windows listener combining:
+/// 1. CoreAudio `IMMNotificationClient` (default capture device change, device state/add/remove, format change)
+/// 2. Hidden top-level Win32 message window for `WM_POWERBROADCAST` (sleep/resume/display-off/on)
+///    and `WM_WTSSESSION_CHANGE` (`WTS_SESSION_LOCK` / `WTS_SESSION_UNLOCK`).
+pub fn spawn_windows_audio_power_watcher() -> Receiver<SystemLifecycleEvent> {
+    let (tx, rx) = mpsc::sync_channel::<SystemLifecycleEvent>(64);
+
+    #[cfg(windows)]
+    {
+        std::thread::Builder::new()
+            .name("friday-win-audio-power".to_string())
+            .spawn(move || unsafe {
+                use std::ffi::c_void;
+                use std::sync::OnceLock;
+                use windows::core::{implement, w, GUID, PCWSTR};
+                use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+                use windows::Win32::Media::Audio::{
+                    eCapture, eCommunications, eConsole, EDataFlow, ERole, IMMDeviceEnumerator,
+                    IMMEndpoint, IMMNotificationClient, IMMNotificationClient_Impl,
+                    MMDeviceEnumerator, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
+                    DEVICE_STATE_NOTPRESENT, DEVICE_STATE_UNPLUGGED,
+                };
+                use windows::Win32::System::Com::{
+                    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+                    STGM_READ,
+                };
+                use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+                use windows::Win32::System::Power::{
+                    RegisterPowerSettingNotification, POWERBROADCAST_SETTING,
+                };
+                use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
+                    RegisterClassW, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
+                    WM_POWERBROADCAST, WNDCLASSW, WS_OVERLAPPED,
+                };
+
+                #[link(name = "wtsapi32")]
+                extern "system" {
+                    fn WTSRegisterSessionNotification(hwnd: *mut c_void, dw_flags: u32) -> i32;
+                }
+
+                const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+                const WTS_SESSION_LOCK: usize = 0x7;
+                const WTS_SESSION_UNLOCK: usize = 0x8;
+                const PBT_APMSUSPEND: usize = 0x0004;
+                const PBT_APMRESUMESUSPEND: usize = 0x0007;
+                const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+                const PBT_POWERSETTINGCHANGE: usize = 0x8013;
+
+                // GUID_CONSOLE_DISPLAY_STATE {6FE69556-704A-47A0-8F24-C28D936FDA47}
+                const GUID_CONSOLE_DISPLAY_STATE: GUID =
+                    GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+
+                // PKEY_Device_FriendlyName {A45C254E-DF1C-4EFD-8020-67D146A850E0}, 14
+                const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+                    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+                    pid: 14,
+                };
+                // PKEY_AudioEngine_DeviceFormat {F19F064D-082C-4E27-BC73-6882A1BB8E4C}, 0
+                const PKEY_AUDIO_DEVICE_FORMAT: PROPERTYKEY = PROPERTYKEY {
+                    fmtid: GUID::from_u128(0xf19f064d_082c_4e27_bc73_6882a1bb8e4c),
+                    pid: 0,
+                };
+
+                static POWER_TX: OnceLock<SyncSender<SystemLifecycleEvent>> = OnceLock::new();
+                let _ = POWER_TX.set(tx.clone());
+
+                fn resolve_capture_device_info(
+                    enumerator: &IMMDeviceEnumerator,
+                    dev_id: PCWSTR,
+                ) -> (bool, String, String) {
+                    unsafe {
+                        let id_str = if dev_id.is_null() {
+                            String::new()
+                        } else {
+                            dev_id.to_string().unwrap_or_default()
+                        };
+                        if id_str.is_empty() {
+                            return (false, id_str, String::new());
+                        }
+                        let Ok(dev) = enumerator.GetDevice(dev_id) else {
+                            return (false, id_str, String::new());
+                        };
+                        let is_capture = windows::core::Interface::cast::<IMMEndpoint>(&dev)
+                            .and_then(|ep| ep.GetDataFlow())
+                            .map(|flow| flow == eCapture)
+                            .unwrap_or(false);
+                        let friendly = dev
+                            .OpenPropertyStore(STGM_READ)
+                            .ok()
+                            .and_then(|store: IPropertyStore| {
+                                store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).ok()
+                            })
+                            .map(|pv| pv.to_string())
+                            .unwrap_or_default();
+                        (is_capture, id_str, friendly)
+                    }
+                }
+
+                #[implement(IMMNotificationClient)]
+                struct AudioNotificationSink {
+                    tx: SyncSender<SystemLifecycleEvent>,
+                    enumerator: IMMDeviceEnumerator,
+                }
+
+                impl IMMNotificationClient_Impl for AudioNotificationSink_Impl {
+                    fn OnDeviceStateChanged(
+                        &self,
+                        pwstrdeviceid: &PCWSTR,
+                        dwnewstate: DEVICE_STATE,
+                    ) -> windows::core::Result<()> {
+                        let (is_cap, dev_id, dev_name) =
+                            resolve_capture_device_info(&self.enumerator, *pwstrdeviceid);
+                        if !is_cap && !dev_id.is_empty() {
+                            return Ok(());
+                        }
+                        let state = if dwnewstate == DEVICE_STATE_ACTIVE {
+                            "active"
+                        } else if dwnewstate == DEVICE_STATE_DISABLED {
+                            "disabled"
+                        } else if dwnewstate == DEVICE_STATE_NOTPRESENT {
+                            "not_present"
+                        } else if dwnewstate == DEVICE_STATE_UNPLUGGED {
+                            "unplugged"
+                        } else {
+                            "changed"
+                        };
+                        let _ = self.tx.try_send(SystemLifecycleEvent {
+                            event_type: "device_state_changed".to_string(),
+                            device_id: dev_id,
+                            device_name: dev_name,
+                            role: String::new(),
+                            state: state.to_string(),
+                        });
+                        Ok(())
+                    }
+
+                    fn OnDeviceAdded(&self, pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+                        let (is_cap, dev_id, dev_name) =
+                            resolve_capture_device_info(&self.enumerator, *pwstrdeviceid);
+                        if !is_cap {
+                            return Ok(());
+                        }
+                        let _ = self.tx.try_send(SystemLifecycleEvent {
+                            event_type: "device_added".to_string(),
+                            device_id: dev_id,
+                            device_name: dev_name,
+                            role: String::new(),
+                            state: "active".to_string(),
+                        });
+                        Ok(())
+                    }
+
+                    fn OnDeviceRemoved(&self, pwstrdeviceid: &PCWSTR) -> windows::core::Result<()> {
+                        let id_str = if pwstrdeviceid.is_null() {
+                            String::new()
+                        } else {
+                            unsafe { pwstrdeviceid.to_string().unwrap_or_default() }
+                        };
+                        let _ = self.tx.try_send(SystemLifecycleEvent {
+                            event_type: "device_removed".to_string(),
+                            device_id: id_str,
+                            device_name: String::new(),
+                            role: String::new(),
+                            state: "removed".to_string(),
+                        });
+                        Ok(())
+                    }
+
+                    fn OnDefaultDeviceChanged(
+                        &self,
+                        flow: EDataFlow,
+                        role: ERole,
+                        pwstrdefaultdeviceid: &PCWSTR,
+                    ) -> windows::core::Result<()> {
+                        if flow != eCapture || (role != eConsole && role != eCommunications) {
+                            return Ok(());
+                        }
+                        let (_is_cap, dev_id, dev_name) =
+                            resolve_capture_device_info(&self.enumerator, *pwstrdefaultdeviceid);
+                        let role_s = if role == eConsole {
+                            "console"
+                        } else {
+                            "communications"
+                        };
+                        let _ = self.tx.try_send(SystemLifecycleEvent {
+                            event_type: "default_device_changed".to_string(),
+                            device_id: dev_id,
+                            device_name: dev_name,
+                            role: role_s.to_string(),
+                            state: "active".to_string(),
+                        });
+                        Ok(())
+                    }
+
+                    fn OnPropertyValueChanged(
+                        &self,
+                        pwstrdeviceid: &PCWSTR,
+                        key: &PROPERTYKEY,
+                    ) -> windows::core::Result<()> {
+                        if key.fmtid != PKEY_AUDIO_DEVICE_FORMAT.fmtid
+                            || key.pid != PKEY_AUDIO_DEVICE_FORMAT.pid
+                        {
+                            return Ok(());
+                        }
+                        let (is_cap, dev_id, dev_name) =
+                            resolve_capture_device_info(&self.enumerator, *pwstrdeviceid);
+                        if !is_cap {
+                            return Ok(());
+                        }
+                        let _ = self.tx.try_send(SystemLifecycleEvent {
+                            event_type: "device_format_changed".to_string(),
+                            device_id: dev_id,
+                            device_name: dev_name,
+                            role: String::new(),
+                            state: "format_changed".to_string(),
+                        });
+                        Ok(())
+                    }
+                }
+
+                unsafe extern "system" fn power_wnd_proc(
+                    hwnd: HWND,
+                    msg: u32,
+                    wparam: WPARAM,
+                    lparam: LPARAM,
+                ) -> LRESULT {
+                    if msg == WM_WTSSESSION_CHANGE {
+                        if wparam.0 == WTS_SESSION_LOCK {
+                            WORKSTATION_LOCKED.store(true, Ordering::SeqCst);
+                        } else if wparam.0 == WTS_SESSION_UNLOCK {
+                            WORKSTATION_LOCKED.store(false, Ordering::SeqCst);
+                        }
+                    } else if msg == WM_POWERBROADCAST {
+                        if let Some(sender) = POWER_TX.get() {
+                            match wparam.0 {
+                                PBT_APMSUSPEND => {
+                                    let _ = sender.try_send(SystemLifecycleEvent {
+                                        event_type: "system_suspend".to_string(),
+                                        device_id: String::new(),
+                                        device_name: String::new(),
+                                        role: String::new(),
+                                        state: "suspended".to_string(),
+                                    });
+                                }
+                                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                                    let _ = sender.try_send(SystemLifecycleEvent {
+                                        event_type: "system_resume".to_string(),
+                                        device_id: String::new(),
+                                        device_name: String::new(),
+                                        role: String::new(),
+                                        state: "resumed".to_string(),
+                                    });
+                                }
+                                PBT_POWERSETTINGCHANGE => {
+                                    let pbs = lparam.0 as *const POWERBROADCAST_SETTING;
+                                    if !pbs.is_null()
+                                        && (*pbs).PowerSetting == GUID_CONSOLE_DISPLAY_STATE
+                                        && (*pbs).DataLength >= 4
+                                    {
+                                        let val = *((*pbs).Data.as_ptr() as *const u32);
+                                        let etype = if val == 0 {
+                                            "display_off"
+                                        } else {
+                                            "display_on"
+                                        };
+                                        let _ = sender.try_send(SystemLifecycleEvent {
+                                            event_type: etype.to_string(),
+                                            device_id: String::new(),
+                                            device_name: String::new(),
+                                            role: String::new(),
+                                            state: etype.to_string(),
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+
+                // Keep COM enumerator & notification client alive for the lifetime of this thread!
+                let _audio_reg: Option<(IMMDeviceEnumerator, IMMNotificationClient)> =
+                    CoCreateInstance::<_, IMMDeviceEnumerator>(
+                        &MMDeviceEnumerator,
+                        None,
+                        CLSCTX_ALL,
+                    )
+                    .ok()
+                    .and_then(|enumerator| {
+                        let client: IMMNotificationClient = AudioNotificationSink {
+                            tx: tx.clone(),
+                            enumerator: enumerator.clone(),
+                        }
+                        .into();
+                        if enumerator
+                            .RegisterEndpointNotificationCallback(&client)
+                            .is_ok()
+                        {
+                            Some((enumerator, client))
+                        } else {
+                            None
+                        }
+                    });
+
+                let hinst = GetModuleHandleW(None).unwrap_or_default();
+                let class_name = w!("FridayAudioPowerWatcherClass");
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(power_wnd_proc),
+                    hInstance: hinst.into(),
+                    lpszClassName: class_name,
+                    ..Default::default()
+                };
+                let _ = RegisterClassW(&wc);
+
+                if let Ok(hwnd) = CreateWindowExW(
+                    Default::default(),
+                    class_name,
+                    w!("FridayAudioPowerWatcher"),
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND(std::ptr::null_mut()),
+                    None,
+                    hinst,
+                    None,
+                ) {
+                    let _ = WTSRegisterSessionNotification(hwnd.0, 0);
+                    let _pwr_reg = RegisterPowerSettingNotification(
+                        HANDLE(hwnd.0),
+                        &GUID_CONSOLE_DISPLAY_STATE,
+                        DEVICE_NOTIFY_WINDOW_HANDLE,
+                    );
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            })
+            .ok();
+    }
+
+    rx
 }
 
 #[cfg(test)]

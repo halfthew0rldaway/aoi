@@ -445,8 +445,8 @@ export const desktopBridge = {
   ) =>
     invokeSafe<string>("aoi_voice_tts", {
       text,
-      lang: lang ?? "en-GB",
-      voiceId: voiceId ?? "gemini:Aoede",
+      lang: lang ?? "",
+      voiceId: voiceId ?? "",
       rate: rate ?? null,
       responseId: responseId ?? null,
       clientId: clientId ?? null,
@@ -759,7 +759,28 @@ export const desktopBridge = {
       micConnected: boolean;
       audioFramesArriving: boolean;
       wakeModelInitialized: boolean;
+      wakeInferenceActive?: boolean;
       wakeDetectionOperational: boolean;
+      recoveryState?: string;
+      targetSubsystem?: string | null;
+      failureDiagnosis?: string;
+      recoveryAttempts?: number;
+      nextRetryInMs?: number | null;
+      audioCondition?: string;
+      captureThreadState?: string;
+      inferenceThreadState?: string;
+      deviceState?: string;
+      frameSeq?: number;
+      processedSeq?: number;
+      inferenceSeq?: number;
+      lastFrameAgeMs?: number | null;
+      lastProcessedAgeMs?: number | null;
+      lastInferenceAgeMs?: number | null;
+      bufferOccupancy?: number;
+      droppedFrames?: number;
+      bufferOverruns?: number;
+      processingLatencyMs?: number;
+      preferredDeviceMissing?: boolean;
       policyReason: string;
       micOpen: boolean;
       micMuted: boolean;
@@ -787,7 +808,28 @@ export const desktopBridge = {
       micConnected: false,
       audioFramesArriving: false,
       wakeModelInitialized: false,
+      wakeInferenceActive: false,
       wakeDetectionOperational: false,
+      recoveryState: "HEALTHY",
+      targetSubsystem: null,
+      failureDiagnosis: "",
+      recoveryAttempts: 0,
+      nextRetryInMs: null,
+      audioCondition: "",
+      captureThreadState: "stopped",
+      inferenceThreadState: "stopped",
+      deviceState: "unknown",
+      frameSeq: 0,
+      processedSeq: 0,
+      inferenceSeq: 0,
+      lastFrameAgeMs: null,
+      lastProcessedAgeMs: null,
+      lastInferenceAgeMs: null,
+      bufferOccupancy: 0,
+      droppedFrames: 0,
+      bufferOverruns: 0,
+      processingLatencyMs: 0,
+      preferredDeviceMissing: false,
       policyReason: "offline",
       micOpen: false,
       micMuted: false,
@@ -863,6 +905,8 @@ export const desktopBridge = {
     invokeSafe<string | null>("voice_daemon_tts", { text, voiceId: voiceId ?? null, rate: rate ?? null }, null),
   voiceDaemonSetStream: (enabled: boolean) =>
     invokeSafe<void>("voice_daemon_set_stream", { enabled }, undefined),
+  voiceDaemonTriggerRecovery: (target: "auto" | "capture" | "detector" = "auto", reason = "manual_trigger") =>
+    invokeSafe<Record<string, unknown>>("voice_daemon_trigger_recovery", { target, reason }, {}),
   listenVoiceDaemonEvent: (cb: (evt: Record<string, unknown>) => void) =>
     desktopBridge.listen<Record<string, unknown>>("voice-daemon-event", cb),
   voiceSttTranscribe: (

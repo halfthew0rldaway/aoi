@@ -27,7 +27,7 @@ use std::os::windows::process::CommandExt;
 
 const VOICE_DAEMON_PORT: u16 = 18792;
 const VOICE_DAEMON_BASE: &str = "http://127.0.0.1:18792";
-pub const EXPECTED_DAEMON_VERSION: &str = "2.3.0";
+pub const EXPECTED_DAEMON_VERSION: &str = "2.4.0";
 
 fn is_port_open(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -54,7 +54,49 @@ pub struct VoiceDaemonHealth {
     pub mic_connected: bool,
     pub audio_frames_arriving: bool,
     pub wake_model_initialized: bool,
+    #[serde(default)]
+    pub wake_inference_active: bool,
     pub wake_detection_operational: bool,
+    #[serde(default)]
+    pub recovery_state: String,
+    #[serde(default)]
+    pub target_subsystem: Option<String>,
+    #[serde(default)]
+    pub failure_diagnosis: String,
+    #[serde(default)]
+    pub recovery_attempts: u32,
+    #[serde(default)]
+    pub next_retry_in_ms: Option<u64>,
+    #[serde(default)]
+    pub audio_condition: String,
+    #[serde(default)]
+    pub capture_thread_state: String,
+    #[serde(default)]
+    pub inference_thread_state: String,
+    #[serde(default)]
+    pub device_state: String,
+    #[serde(default)]
+    pub frame_seq: u64,
+    #[serde(default)]
+    pub processed_seq: u64,
+    #[serde(default)]
+    pub inference_seq: u64,
+    #[serde(default)]
+    pub last_frame_age_ms: Option<f64>,
+    #[serde(default)]
+    pub last_processed_age_ms: Option<f64>,
+    #[serde(default)]
+    pub last_inference_age_ms: Option<f64>,
+    #[serde(default)]
+    pub buffer_occupancy: u32,
+    #[serde(default)]
+    pub dropped_frames: u64,
+    #[serde(default)]
+    pub buffer_overruns: u64,
+    #[serde(default)]
+    pub processing_latency_ms: f64,
+    #[serde(default)]
+    pub preferred_device_missing: bool,
     pub policy_reason: String,
     pub mic_open: bool,
     pub mic_muted: bool,
@@ -741,8 +783,71 @@ impl VoiceDaemonBridge {
                             .get("wake_model_initialized")
                             .and_then(|x| x.as_bool())
                             .unwrap_or_else(|| v.get("kws_ready").and_then(|x| x.as_bool()).unwrap_or(false)),
+                        wake_inference_active: v
+                            .get("wake_inference_active")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false),
                         wake_detection_operational: v
                             .get("wake_detection_operational")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false),
+                        recovery_state: v
+                            .get("recovery_state")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("HEALTHY")
+                            .to_string(),
+                        target_subsystem: v
+                            .get("target_subsystem")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string()),
+                        failure_diagnosis: v
+                            .get("failure_diagnosis")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        recovery_attempts: v
+                            .get("recovery_attempts")
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(0) as u32,
+                        next_retry_in_ms: v.get("next_retry_in_ms").and_then(|x| x.as_u64()),
+                        audio_condition: v
+                            .get("audio_condition")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        capture_thread_state: v
+                            .get("capture_thread_state")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        inference_thread_state: v
+                            .get("inference_thread_state")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        device_state: v
+                            .get("device_state")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        frame_seq: v.get("frame_seq").and_then(|x| x.as_u64()).unwrap_or(0),
+                        processed_seq: v.get("processed_seq").and_then(|x| x.as_u64()).unwrap_or(0),
+                        inference_seq: v.get("inference_seq").and_then(|x| x.as_u64()).unwrap_or(0),
+                        last_frame_age_ms: v.get("last_frame_age_ms").and_then(|x| x.as_f64()),
+                        last_processed_age_ms: v.get("last_processed_age_ms").and_then(|x| x.as_f64()),
+                        last_inference_age_ms: v.get("last_inference_age_ms").and_then(|x| x.as_f64()),
+                        buffer_occupancy: v
+                            .get("buffer_occupancy")
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(0) as u32,
+                        dropped_frames: v.get("dropped_frames").and_then(|x| x.as_u64()).unwrap_or(0),
+                        buffer_overruns: v.get("buffer_overruns").and_then(|x| x.as_u64()).unwrap_or(0),
+                        processing_latency_ms: v
+                            .get("processing_latency_ms")
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(0.0),
+                        preferred_device_missing: v
+                            .get("preferred_device_missing")
                             .and_then(|x| x.as_bool())
                             .unwrap_or(false),
                         policy_reason: v
@@ -846,6 +951,8 @@ impl VoiceDaemonBridge {
             | "/control/emergency-stop"
             | "/control/cancel-tts"
             | "/control/diagnostic-test"
+            | "/control/system-event"
+            | "/control/recover"
             | "/control/shutdown" => path,
             _ => return Err("Unsupported voice daemon path".to_string()),
         };
@@ -1179,7 +1286,27 @@ impl VoiceDaemonBridge {
                         let mut stream = resp.bytes_stream();
                         let mut buf = String::new();
                         while running.load(Ordering::SeqCst) {
-                            match stream.next().await {
+                            // Watchdog read timeout (35s): daemon sends `: keepalive\n\n` every 12s,
+                            // so 35s of total silence proves a half-open / stalled loopback SSE socket!
+                            let next_item = match tokio::time::timeout(
+                                Duration::from_secs(35),
+                                stream.next(),
+                            )
+                            .await
+                            {
+                                Ok(item) => item,
+                                Err(_elapsed) => {
+                                    let _ = app.emit(
+                                        "voice-daemon-event",
+                                        serde_json::json!({
+                                            "type": "sse_stalled_reconnecting",
+                                            "reason": "sse_keepalive_timeout"
+                                        }),
+                                    );
+                                    break;
+                                }
+                            };
+                            match next_item {
                                 Some(Ok(chunk)) => {
                                     buf.push_str(&String::from_utf8_lossy(&chunk));
                                     while let Some(pos) = buf.find("\n\n") {

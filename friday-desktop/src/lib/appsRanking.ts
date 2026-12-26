@@ -590,7 +590,7 @@ export function buildLauncherViewModel(params: {
   for (const wf of intel?.workflows || []) {
     if (wf.status === "rejected") continue;
     if (wf.status !== "confirmed" && wf.occurrences < 4) continue;
-    if (wf.appIds.length < 2 || wf.appNames.length < 2) continue;
+    if (!Array.isArray(wf.appIds) || !Array.isArray(wf.appNames) || wf.appIds.length < 2 || wf.appNames.length < 2) continue;
 
     const appA =
       byTrackedId.get(wf.appIds[0]) || byCleanNorm.get(normKey(wf.appNames[0]));

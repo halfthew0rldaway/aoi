@@ -320,14 +320,46 @@ class SherpaOnnxWakeWordEngine:
                 self._stream = None
                 self._load_unlocked()
 
-    def reset(self) -> None:
+    def reset(self) -> bool:
         if self._spotter is None:
-            return
-        if not self._lock.acquire(blocking=False):
-            return
+            return False
+        if not self._lock.acquire(timeout=0.5):
+            return False
         try:
             if self._spotter is not None:
                 self._stream = self._spotter.create_stream()
+                return True
+            return False
+        finally:
+            self._lock.release()
+
+    def restart(self) -> bool:
+        """Recreate the KeywordSpotter and stream cleanly without touching audio capture."""
+        with self._lock:
+            self._spotter = None
+            self._stream = None
+            self._load_error = None
+            return self._load_unlocked()
+
+    def health_probe(self) -> bool:
+        """Run a lightweight isolated ONNX decode probe (<2ms) without disturbing the live stream."""
+        if not self._lock.acquire(timeout=0.5):
+            return False
+        try:
+            if self._spotter is None or self._stream is None:
+                if not self._load_unlocked():
+                    return False
+            probe = self._spotter.create_stream()
+            # 640 samples (40ms @ 16kHz) of digital silence exercises feature extraction cleanly
+            probe.accept_waveform(SAMPLE_RATE, np.zeros(640, dtype=np.float32))
+            while self._spotter.is_ready(probe):
+                self._spotter.decode_stream(probe)
+                _ = self._spotter.get_result(probe)
+            return True
+        except Exception as exc:
+            self._load_error = f"kws_probe_failed:{exc}"
+            _LOG.warning("kws_health_probe_failed error=%s", exc)
+            return False
         finally:
             self._lock.release()
 

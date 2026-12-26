@@ -6,6 +6,7 @@ import {
   Check,
   CheckCheck,
   CheckCircle2,
+  ChevronDown,
   Disc3,
   Droplets,
   Moon,
@@ -137,6 +138,17 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
 }: GlanceAlertsViewProps) {
   const [filter, setFilter] = React.useState<AlertFilter>("all");
   const [hoveredBucket, setHoveredBucket] = React.useState<ActivityBucket | null>(null);
+  const [expandedId, setExpandedId] = React.useState<string | null>(null);
+  const [dismissingIds, setDismissingIds] = React.useState<Record<string, boolean>>({});
+  const dismissTimersRef = React.useRef<number[]>([]);
+
+  React.useEffect(() => {
+    return () => {
+      for (const id of dismissTimersRef.current) window.clearTimeout(id);
+      dismissTimersRef.current = [];
+    };
+  }, []);
+
   const unreadCount = React.useMemo(() => notifList.filter((n) => !n.read).length, [notifList]);
 
   const availableFilters: AlertFilter[] = React.useMemo(() => {
@@ -169,7 +181,7 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
     [activityBuckets],
   );
 
-  // Determine overall semantic summary state strictly from real notification urgency
+  // Overall semantic summary state strictly derived from real notification urgency
   const summaryState: { urgency: NotificationUrgency; label: string } = React.useMemo(() => {
     if (notifList.length === 0) return { urgency: "normal", label: "All Clear" };
     const unreadItems = notifList.filter((n) => !n.read);
@@ -181,15 +193,35 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
     }
     const labels: Record<NotificationUrgency, string> = {
       critical: "Critical",
-      important: "Important",
+      important: "Attention",
       unread: "Unread",
       resolved: "Resolved",
-      normal: "Acknowledged",
+      normal: "Caught Up",
     };
     return { urgency: highest, label: labels[highest] };
   }, [notifList]);
 
   const latestTs = notifList[0]?.timestampMs ?? null;
+
+  const dismissSmoothly = React.useCallback(
+    (id: string) => {
+      if (settings.reducedMotion) {
+        notificationHistory.dismiss(id);
+        return;
+      }
+      setDismissingIds((prev) => ({ ...prev, [id]: true }));
+      const tid = window.setTimeout(() => {
+        notificationHistory.dismiss(id);
+        setDismissingIds((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }, 150);
+      dismissTimersRef.current.push(tid);
+    },
+    [settings.reducedMotion],
+  );
 
   const inspectSystemIncident = (n: StoredNotification) => {
     notificationHistory.markRead(n.id);
@@ -207,14 +239,14 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
 
   return (
     <div className="fd-ga-layout">
-      {/* Left: Restrained semantic summary + real 12h chronological bar timeline */}
-      <div className={`fd-ga-summary urgency-${summaryState.urgency}`}>
-        <div className="fd-row-between" style={{ gap: 4 }}>
+      {/* Left: Restrained semantic overview + proportional 12h chronological histogram */}
+      <aside className={`fd-ga-summary urgency-${summaryState.urgency}`}>
+        <div className="fd-ga-summary-head">
           <span className={`fd-ga-status-chip urgency-${summaryState.urgency}`}>
             <span className="fd-ga-status-dot" aria-hidden="true" />
             {summaryState.label}
           </span>
-          <div className="fd-row-gap" style={{ gap: 3 }}>
+          <div className="fd-ga-summary-actions">
             {unreadCount > 0 && (
               <button
                 type="button"
@@ -226,7 +258,7 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
                 title="Mark all as read (keeps history)"
                 aria-label="Mark all notifications as read"
               >
-                <CheckCheck size={11} />
+                <CheckCheck size={12} />
               </button>
             )}
             {notifList.length > 0 && (
@@ -240,20 +272,22 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
                 title="Dismiss all from inbox (preserves incident logs)"
                 aria-label="Dismiss all notifications"
               >
-                <X size={11} />
+                <X size={12} />
               </button>
             )}
           </div>
         </div>
 
         <div className="fd-ga-metrics">
-          <div className="fd-ga-big-num">{unreadCount > 0 ? unreadCount : notifList.length}</div>
-          <div className="fd-ga-num-sub">
-            {notifList.length === 0
-              ? "No recent activity"
-              : unreadCount > 0
-                ? `unread · ${notifList.length} total`
-                : `${notifList.length} read · caught up`}
+          <div className="fd-ga-count-row">
+            <span className="fd-ga-big-num">{unreadCount > 0 ? unreadCount : notifList.length}</span>
+            <span className="fd-ga-num-sub">
+              {notifList.length === 0
+                ? "alerts"
+                : unreadCount > 0
+                  ? `unread of ${notifList.length}`
+                  : "in history"}
+            </span>
           </div>
           <div className="fd-ga-latest-ts">
             {hoveredBucket
@@ -262,11 +296,11 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
                 : `${hoveredBucket.hourLabel} WIB · quiet`
               : latestTs
                 ? `Latest ${formatJakartaTime(latestTs)} WIB`
-                : "12h activity"}
+                : "12-hour activity"}
           </div>
         </div>
 
-        {/* Real 12-hour hourly bar timeline (empty hours = quiet hairline, zero fabricated dots) */}
+        {/* Real 12-hour hourly bar timeline (empty hours = hairline, zero fabricated bars) */}
         <div
           className="fd-ga-timeline"
           role="img"
@@ -276,7 +310,7 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
           <div className="fd-ga-bars-field">
             {activityBuckets.map((b) => {
               const heightPx =
-                b.count === 0 ? 2 : Math.max(6, Math.round((b.count / maxBucketCount) * 28));
+                b.count === 0 ? 2 : Math.max(7, Math.round((b.count / maxBucketCount) * 38));
               return (
                 <button
                   key={b.index}
@@ -305,31 +339,36 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
             <span className="fd-ga-axis-now">Now</span>
           </div>
         </div>
-      </div>
+      </aside>
 
-      {/* Right: filter pills + structured notification feed */}
+      {/* Right: Clean filter bar + structured naturally-growing notification feed */}
       <div className="fd-ga-right">
-        <div className="fd-ga-filters">
+        <div className="fd-ga-filters" role="tablist" aria-label="Filter notifications">
           {availableFilters.map((f) => {
             const count = f === "all" ? notifList.length : notifList.filter((n) => n.source === f).length;
             return (
               <button
                 key={f}
                 type="button"
+                role="tab"
+                aria-selected={filter === f}
                 className={`fd-ga-pill ${filter === f ? "active" : ""}`}
                 onClick={() => setFilter(f)}
               >
-                {FILTER_LABELS[f]}
-                {f === "all" && count > 0 ? ` · ${count}` : ""}
+                <span>{FILTER_LABELS[f]}</span>
+                {count > 0 && <span className="fd-ga-pill-count">{count}</span>}
               </button>
             );
           })}
         </div>
 
         {filtered.length === 0 ? (
-          <div className="fd-nc-empty fd-ga-empty">
-            <Bell size={16} className="fd-muted" />
-            <span>All caught up · System, Network, Todo, Water, Prayer &amp; Media alerts appear here</span>
+          <div className="fd-ga-empty">
+            <Bell size={16} className="fd-ga-empty-icon" />
+            <div className="fd-ga-empty-copy">
+              <strong>All caught up</strong>
+              <span>System health, network incidents, tasks, prayer, water &amp; media updates appear here.</span>
+            </div>
           </div>
         ) : (
           <div className="fd-ga-list fd-chat-scroll">
@@ -340,36 +379,49 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
               const logoOk = appLogo && !brokenNotifImg[appLogo];
               const primarySrc = artOk ? n.artworkDataUrl! : logoOk ? appLogo! : null;
               const urgency = resolveNotificationUrgency(n);
+              const isExpanded = expandedId === n.id;
+              const isDismissing = Boolean(dismissingIds[n.id]);
+              const hasLongBody = Boolean(n.body && n.body.length > 68);
+              const hasInlineActions = Boolean(n.source === "system" || n.incidentId || n.reminderId || n.taskId);
+
               return (
-                <div
+                <article
                   key={n.id}
-                  className={`fd-nc-item fd-ga-item urgency-${urgency} ${n.read ? "read" : ""}`}
-                  onClick={() => inspectSystemIncident(n)}
+                  className={`fd-alert-card urgency-${urgency} ${n.read ? "is-read" : "is-unread"} ${isExpanded ? "is-expanded" : ""} ${isDismissing ? "is-dismissing" : ""}`}
+                  onClick={() => {
+                    if (hasLongBody && !isExpanded) {
+                      notificationHistory.markRead(n.id);
+                      setExpandedId(n.id);
+                    } else {
+                      inspectSystemIncident(n);
+                    }
+                  }}
                 >
-                  <span className="fd-nc-icon fd-ga-icon fd-ga-icon-wrap">
+                  {/* Icon slot: artwork/app logo uses clean rounded frame; vector icons stay standalone without heavy boxes */}
+                  <div className={`fd-alert-icon ${primarySrc ? "has-media" : `standalone urgency-${urgency}`}`}>
                     {primarySrc ? (
                       <img
                         src={primarySrc}
                         alt=""
-                        className="fd-nc-icon-img"
+                        className="fd-alert-icon-img"
                         onError={() => onMarkBrokenImg(primarySrc)}
                       />
                     ) : n.category === "network_incident" ? (
-                      <WifiOff size={13} className={urgency === "critical" ? "fd-err" : "fd-warn"} />
+                      <WifiOff size={14} />
                     ) : n.category === "network_recovered" ? (
-                      <CheckCircle2 size={13} className="fd-ok" />
+                      <CheckCircle2 size={14} />
                     ) : n.category === "system_resource" ? (
-                      <AlertTriangle size={13} className={urgency === "critical" ? "fd-err" : "fd-warn"} />
+                      <AlertTriangle size={14} />
                     ) : n.category === "media_track" ? (
-                      <Disc3 size={13} className="fd-accent" />
+                      <Disc3 size={14} />
                     ) : n.source === "water" ? (
-                      <Droplets size={13} className="fd-accent" />
+                      <Droplets size={14} />
                     ) : n.source === "prayer" ? (
-                      <Moon size={13} className="fd-ok" />
+                      <Moon size={14} />
                     ) : n.source === "system" ? (
-                      <Activity size={13} className="fd-accent" />
+                      <Activity size={14} />
                     ) : (
-                      <CheckCircle2 size={13} className="fd-ok" />
+                      <CheckCircle2 size={14} />
                     )}
                     {artOk && logoOk && (
                       <img
@@ -379,132 +431,164 @@ export const GlanceAlertsView = React.memo(function GlanceAlertsView({
                         onError={() => onMarkBrokenImg(appLogo!)}
                       />
                     )}
-                  </span>
-                  <div className="fd-nc-body">
-                    <div className="fd-nc-top fd-ga-top-row">
-                      <strong className="fd-ga-title fd-truncate">{n.title}</strong>
-                      <div className="fd-ga-right-meta">
+                  </div>
+
+                  {/* Structured Content Body */}
+                  <div className="fd-alert-content">
+                    <div className="fd-alert-head">
+                      <div className="fd-alert-title-group">
+                        <strong className="fd-alert-title">{n.title}</strong>
+                        {(urgency === "critical" || urgency === "important") && (
+                          <span className={`fd-alert-sev-tag urgency-${urgency}`}>
+                            {urgency === "critical" ? "Critical" : "Alert"}
+                          </span>
+                        )}
+                      </div>
+                      <div className="fd-alert-meta">
                         {!n.read && <span className={`fd-ga-unread-dot urgency-${urgency}`} aria-label="Unread" />}
                         <span className="fd-ga-time" title={`${formatJakartaTime(n.timestampMs)} WIB`}>
                           {formatAgo(n.timestampMs)}
                         </span>
-                      </div>
-                    </div>
-                    {n.body && <div className="fd-ga-body-text fd-truncate">{n.body}</div>}
-                    {(n.source === "system" || n.incidentId) && (
-                      <div className="fd-row" style={{ gap: 4, marginTop: 4 }}>
                         <button
                           type="button"
-                          className="fd-chip"
-                          style={{ padding: "1px 6px", fontSize: 9 }}
+                          className="fd-alert-dismiss-btn"
                           onClick={(e) => {
                             e.stopPropagation();
-                            inspectSystemIncident(n);
+                            dismissSmoothly(n.id);
                           }}
+                          title="Dismiss (preserves incident history)"
+                          aria-label="Dismiss"
                         >
-                          Inspect Health
+                          <X size={11} />
                         </button>
+                      </div>
+                    </div>
+
+                    {n.body && (
+                      <p className={`fd-alert-desc ${isExpanded ? "expanded" : ""}`}>{n.body}</p>
+                    )}
+
+                    {/* Contextual Action Footer */}
+                    {(hasInlineActions || hasLongBody || !n.read) && (
+                      <div className={`fd-alert-actions ${hasInlineActions || isExpanded ? "always-show" : "hover-show"}`}>
+                        {(n.source === "system" || n.incidentId) && (
+                          <button
+                            type="button"
+                            className="fd-alert-act primary"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              inspectSystemIncident(n);
+                            }}
+                          >
+                            Inspect Health
+                          </button>
+                        )}
+                        {(n.reminderId || n.taskId) && (
+                          <>
+                            <button
+                              type="button"
+                              className="fd-alert-act primary"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (n.reminderId) {
+                                  void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/complete`, {
+                                    sync_task: true,
+                                    source_interface: "desktop",
+                                  });
+                                } else if (n.taskId) {
+                                  void desktopBridge.aoiPost(`/api/tasks/${encodeURIComponent(n.taskId)}/complete`, {});
+                                }
+                                dismissSmoothly(n.id);
+                                window.dispatchEvent(new Event("friday-tasks-updated"));
+                              }}
+                            >
+                              Done
+                            </button>
+                            <button
+                              type="button"
+                              className="fd-alert-act"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const snoozeMin = settings.todoSnoozeMin || 15;
+                                if (n.reminderId) {
+                                  void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/snooze`, {
+                                    minutes: snoozeMin,
+                                    source_interface: "desktop",
+                                  });
+                                } else if (n.taskId) {
+                                  void desktopBridge.aoiPost(`/api/tasks/${encodeURIComponent(n.taskId)}/snooze`, {
+                                    minutes: snoozeMin,
+                                    client_surface: "desktop_notch",
+                                  });
+                                }
+                                dismissSmoothly(n.id);
+                                window.dispatchEvent(new Event("friday-tasks-updated"));
+                              }}
+                            >
+                              +{settings.todoSnoozeMin || 15}m
+                            </button>
+                            <button
+                              type="button"
+                              className="fd-alert-act"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (n.reminderId) {
+                                  void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/ack`, {
+                                    via: "desktop",
+                                  });
+                                } else if (n.taskId) {
+                                  void desktopBridge.aoiPost("/api/tasks/reminders/ack", {
+                                    dedup_key: n.dedupKey,
+                                    task_id: n.taskId,
+                                    client_surface: "desktop_notch",
+                                  });
+                                }
+                                dismissSmoothly(n.id);
+                                window.dispatchEvent(new Event("friday-tasks-updated"));
+                              }}
+                            >
+                              Ack
+                            </button>
+                          </>
+                        )}
                         {!n.read && (
                           <button
                             type="button"
-                            className="fd-chip"
-                            style={{ padding: "1px 6px", fontSize: 9 }}
+                            className="fd-alert-act"
                             onClick={(e) => {
                               e.stopPropagation();
                               notificationHistory.markRead(n.id);
                             }}
                           >
-                            <Check size={8} /> Read
+                            <Check size={9} /> Read
                           </button>
+                        )}
+                        {hasLongBody && (
+                          <button
+                            type="button"
+                            className="fd-alert-act subtle"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedId((cur) => (cur === n.id ? null : n.id));
+                            }}
+                          >
+                            <ChevronDown
+                              size={10}
+                              style={{
+                                transform: isExpanded ? "rotate(180deg)" : undefined,
+                                transition: "transform 140ms ease",
+                              }}
+                            />
+                            {isExpanded ? "Less" : "Details"}
+                          </button>
+                        )}
+                        {isExpanded && (
+                          <span className="fd-alert-expanded-ts">{formatJakartaTime(n.timestampMs)} WIB</span>
                         )}
                       </div>
                     )}
-                    {(n.reminderId || n.taskId) && (
-                      <div className="fd-row" style={{ gap: 4, marginTop: 4 }}>
-                        <button
-                          type="button"
-                          className="fd-chip"
-                          style={{ padding: "1px 6px", fontSize: 9 }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (n.reminderId) {
-                              void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/ack`, {
-                                via: "desktop",
-                              });
-                            } else if (n.taskId) {
-                              void desktopBridge.aoiPost("/api/tasks/reminders/ack", {
-                                dedup_key: n.dedupKey,
-                                task_id: n.taskId,
-                                client_surface: "desktop_notch",
-                              });
-                            }
-                            notificationHistory.dismiss(n.id);
-                            window.dispatchEvent(new Event("friday-tasks-updated"));
-                          }}
-                        >
-                          Ack
-                        </button>
-                        <button
-                          type="button"
-                          className="fd-chip"
-                          style={{ padding: "1px 6px", fontSize: 9 }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const snoozeMin = settings.todoSnoozeMin || 15;
-                            if (n.reminderId) {
-                              void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/snooze`, {
-                                minutes: snoozeMin,
-                                source_interface: "desktop",
-                              });
-                            } else if (n.taskId) {
-                              void desktopBridge.aoiPost(`/api/tasks/${encodeURIComponent(n.taskId)}/snooze`, {
-                                minutes: snoozeMin,
-                                client_surface: "desktop_notch",
-                              });
-                            }
-                            notificationHistory.dismiss(n.id);
-                            window.dispatchEvent(new Event("friday-tasks-updated"));
-                          }}
-                        >
-                          +{settings.todoSnoozeMin || 15}m
-                        </button>
-                        <button
-                          type="button"
-                          className="fd-chip"
-                          style={{ padding: "1px 6px", fontSize: 9 }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (n.reminderId) {
-                              void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/complete`, {
-                                sync_task: true,
-                                source_interface: "desktop",
-                              });
-                            } else if (n.taskId) {
-                              void desktopBridge.aoiPost(`/api/tasks/${encodeURIComponent(n.taskId)}/complete`, {});
-                            }
-                            notificationHistory.dismiss(n.id);
-                            window.dispatchEvent(new Event("friday-tasks-updated"));
-                          }}
-                        >
-                          Done
-                        </button>
-                      </div>
-                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="fd-icon-btn"
-                    style={{ width: 18, height: 18 }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      notificationHistory.dismiss(n.id);
-                    }}
-                    title="Dismiss (preserves incident history)"
-                    aria-label="Dismiss"
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
+                </article>
               );
             })}
           </div>

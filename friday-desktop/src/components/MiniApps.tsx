@@ -2,39 +2,17 @@ import * as React from "react";
 import {
   Activity,
   AppWindow,
-  ArrowDown,
-  ArrowUp,
-  BatteryCharging,
   Bell,
-  Bluetooth,
-  Cable,
-  Camera,
   Check,
   CloudSun,
   Compass,
-  Cpu,
   Droplets,
   FolderOpen,
-  Gamepad2,
-  Gauge,
-  HardDrive,
   Laptop,
-  Leaf,
-  Lock,
-  MemoryStick,
-  Monitor,
   Pause,
   Play,
-  Plug,
   SlidersHorizontal,
-  Sparkles,
-  Sun,
   Timer,
-  Volume2,
-  VolumeX,
-  Wifi,
-  WifiOff,
-  Zap,
 } from "lucide-react";
 import { desktopBridge } from "../lib/bridge";
 import { notchDataCache, NOTCH_CACHE_POLICIES, runAfterSettle } from "../lib/notchDataCache";
@@ -46,7 +24,6 @@ import {
 import { resolveSourceAppIcons } from "../lib/sourceAppIcon";
 import { parseWeatherInspectResponse, type ParsedWeatherBrief } from "../lib/weatherFormat";
 import { playFridaySfx, soundManager } from "../lib/sfx";
-import { formatMhz, formatSessionDuration, getTempSeverity } from "../lib/gamingProfiles";
 import { getLocalDateKey } from "../lib/greetingMachine";
 import {
   addWaterEntry,
@@ -71,6 +48,8 @@ import type {
   SystemHealthDiagnostics,
 } from "../types";
 import { ActivityView } from "./ActivityView";
+import { ControlsPanel } from "./ControlsPanel";
+import { DeviceMonitorPanel } from "./DeviceMonitorPanel";
 import { GlanceAlertsView } from "./GlanceAlertsView";
 import { GlanceShelfView } from "./GlanceShelfView";
 import { GlanceTodoCalendarView } from "./GlanceTodoCalendarView";
@@ -129,12 +108,6 @@ export const MINI_APP_TABS: Array<{ id: MiniAppId; label: string; icon: React.Co
   { id: "prayer", label: "Prayer", icon: Compass },
   { id: "shelf", label: "Shelf", icon: FolderOpen },
 ];
-
-function formatNetSpeed(kbps: number): string {
-  if (!Number.isFinite(kbps) || kbps < 0.5) return "0K";
-  if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)}M`;
-  return `${Math.round(kbps)}K`;
-}
 
 // Module-level diagnostics hook (numeric counters only — zero private data or secrets)
 if (typeof window !== "undefined") {
@@ -1002,639 +975,37 @@ export function MiniApps({
     return <ActivityView settings={settings} onUpdateSettings={onUpdateSettings} />;
   }
 
-  // ── RENDER: This PC (Icon-First Local Windows Hardware Dashboard) ────────
+  // ── RENDER: This PC (Real-Time Hardware Monitoring Dashboard) ────────────
   if (activeTab === "device") {
-    if (deviceErr) {
-      return (
-        <div className="fd-empty-box">
-          <p className="fd-hint">{deviceErr}</p>
-        </div>
-      );
-    }
-    if (!device) {
-      return (
-        <div className="fd-empty-box">
-          <p className="fd-hint">Sampling local Windows hardware…</p>
-        </div>
-      );
-    }
-    const gpuPct =
-      device.gpu.available && device.gpu.utilizationPercent != null
-        ? Math.min(100, device.gpu.utilizationPercent)
-        : 0;
-    const cpuTempSev = getTempSeverity(device.cpuTempC);
-    const gpuTempSev = getTempSeverity(device.gpu.temperatureC);
-    const formatWib = (ts: number) => {
-      try {
-        return new Intl.DateTimeFormat("en-GB", {
-          timeZone: "Asia/Jakarta",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        }).format(new Date(ts));
-      } catch {
-        return "";
-      }
-    };
-    const netTone = !netHealth || netHealth.stale
-      ? "stale"
-      : netHealth.severity === "critical"
-        ? "critical"
-        : netHealth.severity === "important"
-          ? "warn"
-          : "healthy";
-    const netLabel = !netHealth
-      ? "Net —"
-      : netHealth.stale
-        ? "Stale"
-        : netHealth.state === "healthy" || netHealth.state === "recovered"
-          ? netHealth.avgRttMs != null
-            ? `${Math.round(netHealth.avgRttMs)}ms`
-            : "OK"
-          : netHealth.stateLabel;
-    const cacheDiag = notchDataCache.getDiagnostics();
-
     return (
-      <div className="fd-hw-layout">
-        {healthDrawer !== "none" ? (
-          <div className="fd-gs-popover fd-nh-drawer">
-            <div className="fd-row-between" style={{ marginBottom: 4, gap: 6 }}>
-              <div className="fd-row-gap" style={{ gap: 4 }}>
-                <button
-                  type="button"
-                  className={`fd-chip ${healthDrawer === "network" ? "active" : ""}`}
-                  style={{ padding: "1px 7px", fontSize: 9.5 }}
-                  onClick={() => setHealthDrawer("network")}
-                >
-                  Network{netHealth && netHealth.recentIncidents.length > 0 ? ` (${netHealth.recentIncidents.length})` : ""}
-                </button>
-                <button
-                  type="button"
-                  className={`fd-chip ${healthDrawer === "diag" ? "active" : ""}`}
-                  style={{ padding: "1px 7px", fontSize: 9.5 }}
-                  onClick={() => {
-                    setHealthDrawer("diag");
-                    void desktopBridge.getSystemHealthDiagnostics().then(setSysDiag).catch(() => {});
-                  }}
-                >
-                  Diagnostics
-                </button>
-                <button
-                  type="button"
-                  className="fd-chip"
-                  style={{ padding: "1px 7px", fontSize: 9.5 }}
-                  disabled={probingNet}
-                  onClick={() => {
-                    setProbingNet(true);
-                    void desktopBridge
-                      .runNetworkProbeNow()
-                      .then((snap) => {
-                        if (snap) setNetHealth(snap);
-                        return desktopBridge.getSystemHealthDiagnostics();
-                      })
-                      .then((d) => setSysDiag(d))
-                      .catch(() => {})
-                      .finally(() => setProbingNet(false));
-                  }}
-                >
-                  {probingNet ? "Probing…" : "Probe Now"}
-                </button>
-              </div>
-              <button
-                type="button"
-                className="fd-text-action dismiss"
-                onClick={() => setHealthDrawer("none")}
-              >
-                Back
-              </button>
-            </div>
-
-            {healthDrawer === "network" ? (
-              <div className="fd-nh-body fd-chat-scroll">
-                <div className="fd-nh-metrics-row">
-                  <span className={`fd-nh-badge tone-${netTone}`}>
-                    {netHealth?.stale ? "Stale" : netHealth?.stateLabel || "Checking"}
-                  </span>
-                  <span className="fd-nh-kv">GW {netHealth?.gatewayIp || "—"} ({netHealth?.gateway.avgRttMs != null ? `${netHealth.gateway.avgRttMs.toFixed(0)}ms` : "—"})</span>
-                  <span className="fd-nh-kv">RTT {netHealth?.avgRttMs != null ? `${netHealth.avgRttMs.toFixed(0)}ms` : "—"}</span>
-                  <span className="fd-nh-kv">Loss {netHealth ? `${netHealth.packetLossPct.toFixed(1)}%` : "—"}</span>
-                  <span className="fd-nh-kv">DNS {netHealth?.dns.sent ? (netHealth.dns.consecutiveFailures >= 2 ? "Fail" : `${Math.round(netHealth.dns.recentRttMs ?? 0)}ms`) : "—"}</span>
-                  <span className="fd-nh-kv">HTTPS {netHealth?.https.sent ? (netHealth.https.consecutiveFailures >= 2 ? "Fail" : `${Math.round(netHealth.https.recentRttMs ?? 0)}ms`) : "—"}</span>
-                  <span className="fd-nh-kv">Avail {netHealth ? `${netHealth.dailyAvailabilityPct.toFixed(1)}%` : "—"}</span>
-                </div>
-                {netHealth?.icmpFiltered && (
-                  <p className="fd-muted" style={{ fontSize: 9.5, margin: "2px 0" }}>
-                    ICMP filtered on this network; HTTPS health checks confirm internet connectivity.
-                  </p>
-                )}
-                {!netHealth || netHealth.recentIncidents.length === 0 ? (
-                  <p className="fd-hint" style={{ marginTop: 4 }}>No confirmed network incidents recorded.</p>
-                ) : (
-                  netHealth.recentIncidents.slice(0, 4).map((inc) => (
-                    <div key={inc.id} className={`fd-gs-row fd-nh-inc sev-${inc.severity}`}>
-                      <span className="fd-truncate" style={{ fontWeight: 600 }}>
-                        {inc.active ? "● " : "✓ "}
-                        {inc.evidenceSummary}
-                      </span>
-                      <span className="fd-muted" style={{ flexShrink: 0 }}>
-                        {formatWib(inc.detectedMs)} WIB · {inc.durationSec}s
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            ) : (
-              <div className="fd-nh-body fd-chat-scroll">
-                <div className="fd-nh-metrics-row">
-                  <span className="fd-nh-kv">Probes {sysDiag?.probeCount ?? 0} ({sysDiag?.probeErrorCount ?? 0} err)</span>
-                  <span className="fd-nh-kv">Exec {sysDiag?.lastProbeExecMs ?? 0}ms</span>
-                  <span className="fd-nh-kv">Poll {sysDiag?.samplingIntervalSec ?? netHealth?.monitoringIntervalSec ?? 10}s</span>
-                  <span className="fd-nh-kv">Friday {sysDiag ? `${sysDiag.fridayProcessRamMb.toFixed(1)} MB` : "—"}</span>
-                  <span className="fd-nh-kv">Storage {sysDiag ? `${sysDiag.storageTotalKb.toFixed(0)} KB` : "—"}</span>
-                  <span className="fd-nh-kv">Cache {cacheDiag.hits}h/{cacheDiag.misses}m</span>
-                </div>
-                {sysDiag && sysDiag.recentEvents.length > 0 ? (
-                  sysDiag.recentEvents.slice(0, 4).map((ev) => (
-                    <div key={ev.id} className="fd-gs-row">
-                      <span className="fd-truncate">{ev.eventType}: {ev.title}</span>
-                      <span className="fd-muted">{formatWib(ev.timestampMs)} WIB</span>
-                    </div>
-                  ))
-                ) : (
-                  <p className="fd-hint" style={{ marginTop: 4 }}>System health nominal · zero recent warnings.</p>
-                )}
-              </div>
-            )}
-          </div>
-        ) : gamingSessionsOpen ? (
-          <div className="fd-gs-popover">
-            <div className="fd-row-between" style={{ marginBottom: 4 }}>
-              <span className="fd-metric-label">RECENT GAMING SESSIONS</span>
-              <button
-                type="button"
-                className="fd-text-action dismiss"
-                onClick={() => setGamingSessionsOpen(false)}
-              >
-                Back to Stats
-              </button>
-            </div>
-            {gamingSessions.length === 0 ? (
-              <p className="fd-hint">No gaming sessions recorded yet.</p>
-            ) : (
-              gamingSessions.slice(0, 3).map((gs) => (
-                <div key={gs.id} className="fd-gs-row">
-                  <span className="fd-truncate" style={{ fontWeight: 600 }}>{gs.displayName}</span>
-                  <span className="fd-muted">{formatSessionDuration(gs.durationSec)}</span>
-                  <span>C{Math.round(gs.avgCpuPct)}%</span>
-                  <span>{gs.avgGpuPct != null ? `G${Math.round(gs.avgGpuPct)}%` : "G—"}</span>
-                  <span>{gs.maxGpuTempC != null ? `${Math.round(gs.maxGpuTempC)}°C` : "—"}</span>
-                </div>
-              ))
-            )}
-          </div>
-        ) : (
-          <div className="fd-hw-grid">
-            {/* CPU */}
-            <div
-              className="fd-solid-card fd-hw-card"
-              title={`${device.cpuBrand}${device.cpuFreqMhz ? ` · ${formatMhz(device.cpuFreqMhz)}` : ""}`}
-            >
-              <div className="fd-hw-top">
-                <span className="fd-hw-icon">
-                  <Cpu size={13} />
-                </span>
-                <strong className="fd-hw-val">{device.cpuPercent.toFixed(0)}%</strong>
-              </div>
-              <div className="fd-row-between">
-                <span className="fd-hw-label">
-                  CPU{device.cpuFreqMhz ? ` ${formatMhz(device.cpuFreqMhz).replace(" GHz", "G")}` : ""}
-                </span>
-                <span className={`fd-hw-sub temp-${cpuTempSev}`}>
-                  {device.cpuTempC != null ? `${device.cpuTempC.toFixed(0)}°C` : "—"}
-                </span>
-              </div>
-              <div className="fd-bar">
-                <div className="fd-bar-fill" style={{ width: `${Math.min(100, device.cpuPercent)}%` }} />
-              </div>
-            </div>
-
-            {/* Memory */}
-            <div
-              className="fd-solid-card fd-hw-card"
-              title={`${device.ramUsedGb.toFixed(1)} GB used of ${device.ramTotalGb.toFixed(1)} GB`}
-            >
-              <div className="fd-hw-top">
-                <span className="fd-hw-icon">
-                  <MemoryStick size={13} />
-                </span>
-                <strong className="fd-hw-val">{device.ramPercent.toFixed(0)}%</strong>
-              </div>
-              <div className="fd-row-between">
-                <span className="fd-hw-label">RAM</span>
-                <span className="fd-hw-sub">
-                  {device.ramUsedGb.toFixed(1)}/{device.ramTotalGb.toFixed(0)}G
-                </span>
-              </div>
-              <div className="fd-bar">
-                <div className="fd-bar-fill" style={{ width: `${Math.min(100, device.ramPercent)}%` }} />
-              </div>
-            </div>
-
-            {/* GPU */}
-            <div
-              className="fd-solid-card fd-hw-card"
-              title={`${device.gpu.name || "GPU"}${device.gpu.clockMhz ? ` · ${formatMhz(device.gpu.clockMhz)}` : ""}${device.gpu.memoryUsedMb != null ? ` · VRAM ${device.gpu.memoryUsedMb}/${device.gpu.memoryTotalMb ?? "?"} MB` : ""}${device.gpu.powerDrawW != null ? ` · ${device.gpu.powerDrawW.toFixed(0)}W` : ""}`}
-            >
-              <div className="fd-hw-top">
-                <span className="fd-hw-icon">
-                  <Monitor size={13} />
-                </span>
-                <strong className="fd-hw-val">
-                  {device.gpu.available && device.gpu.utilizationPercent != null
-                    ? `${device.gpu.utilizationPercent.toFixed(0)}%`
-                    : "—"}
-                </strong>
-              </div>
-              <div className="fd-row-between">
-                <span className="fd-hw-label">
-                  GPU{device.gpu.memoryUsedMb != null ? ` ${(device.gpu.memoryUsedMb / 1024).toFixed(1)}G` : ""}
-                </span>
-                <span className={`fd-hw-sub temp-${gpuTempSev}`}>
-                  {device.gpu.temperatureC != null ? `${device.gpu.temperatureC.toFixed(0)}°C` : "—"}
-                </span>
-              </div>
-              <div className="fd-bar">
-                <div className="fd-bar-fill" style={{ width: `${gpuPct}%` }} />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Compact Disks + Honest FPS status + Live Network + Gaming Sessions toggle */}
-        <div className="fd-hw-footer">
-          <div className="fd-hw-disks">
-            <span
-              className="fd-hw-pill"
-              title="No PresentMon or frame-capture hook configured — FPS is not estimated"
-            >
-              <span>FPS</span>
-              <strong>{device.fps != null ? `${Math.round(device.fps)}` : "N/A"}</strong>
-            </span>
-            <button
-              type="button"
-              className="fd-hw-pill fd-hw-pill-btn"
-              onClick={() => {
-                const next = !gamingSessionsOpen;
-                setGamingSessionsOpen(next);
-                if (next) {
-                  void desktopBridge.listGamingSessions().then(setGamingSessions).catch(() => {});
-                }
-              }}
-              title="View recorded gaming session telemetry"
-            >
-              <Gamepad2 size={9} />
-              <span>Sessions</span>
-            </button>
-            {device.disks.slice(0, 2).map((d) => (
-              <span key={d.mount} className="fd-hw-pill" title={`${d.mount} ${d.usedGb.toFixed(0)}/${d.totalGb.toFixed(0)} GB`}>
-                <HardDrive size={9} className="fd-muted" />
-                <span>{d.mount.replace(/\\$/, "")}</span>
-                <strong>{d.percent.toFixed(0)}%</strong>
-              </span>
-            ))}
-          </div>
-          <div className="fd-row-gap" style={{ gap: 4, flexShrink: 0 }}>
-            <button
-              type="button"
-              className={`fd-hw-pill fd-hw-pill-btn fd-nh-pill tone-${netTone}`}
-              onClick={() => {
-                setGamingSessionsOpen(false);
-                setHealthDrawer((prev) => (prev === "network" ? "none" : "network"));
-                void desktopBridge.getSystemHealthDiagnostics().then(setSysDiag).catch(() => {});
-              }}
-              title={`Network: ${netHealth?.stateLabel || "Checking"} · GW ${netHealth?.gatewayIp || "—"} · Loss ${netHealth ? `${netHealth.packetLossPct.toFixed(1)}%` : "—"} · Click for Incidents & Diagnostics`}
-            >
-              <span className={`fd-nh-dot tone-${netTone}`} aria-hidden="true" />
-              <span>{netLabel}</span>
-            </button>
-            <span className="fd-hw-pill fd-net-pill" title="Live Download / Upload speed">
-              <ArrowDown size={9} className="fd-ok" />
-              <span>{formatNetSpeed(device.netRxKbps)}</span>
-              <ArrowUp size={9} className="fd-accent" />
-              <span>{formatNetSpeed(device.netTxKbps)}</span>
-            </span>
-            <span className="fd-hw-pill" title={device.battery.statusLabel}>
-              {device.battery.present ? (
-                <BatteryCharging size={9} className="fd-ok" />
-              ) : (
-                <Plug size={9} className="fd-muted" />
-              )}
-              <span>
-                {device.battery.present && device.battery.percent != null
-                  ? `${device.battery.percent}%`
-                  : "AC"}
-              </span>
-            </span>
-          </div>
-        </div>
-      </div>
+      <DeviceMonitorPanel
+        device={device}
+        deviceErr={deviceErr}
+        netHealth={netHealth}
+        setNetHealth={setNetHealth}
+        sysDiag={sysDiag}
+        setSysDiag={setSysDiag}
+        healthDrawer={healthDrawer}
+        setHealthDrawer={setHealthDrawer}
+        gamingSessionsOpen={gamingSessionsOpen}
+        setGamingSessionsOpen={setGamingSessionsOpen}
+        gamingSessions={gamingSessions}
+        setGamingSessions={setGamingSessions}
+        probingNet={probingNet}
+        setProbingNet={setProbingNet}
+      />
     );
   }
 
-  // ── RENDER: Native Windows Quick Controls (Replaces old AOI VPS tab!) ────
+  // ── RENDER: Native Windows System Control Center ─────────────────────────
   if (activeTab === "controls" || activeTab === "aoi") {
-    const vol = qc?.muted ? 0 : (qc?.volume ?? 50);
-    const bright = qc?.brightness ?? 70;
-
-    const applyVolume = (raw: number) => {
-      const lvl = Math.max(0, Math.min(100, Math.round(raw)));
-      setQc((p) => (p ? { ...p, volume: lvl, muted: lvl === 0 } : p));
-      void desktopBridge.setSystemVolume(lvl);
-    };
-
-    const applyBrightness = (raw: number) => {
-      if (!qc?.brightnessSupported) return;
-      const lvl = Math.max(0, Math.min(100, Math.round(raw)));
-      setQc((p) => (p ? { ...p, brightness: lvl } : p));
-      void desktopBridge.setBrightness(lvl).catch(() => {});
-    };
-
-    const calcPctFromPointer = (el: HTMLElement, clientY: number) => {
-      const rect = el.getBoundingClientRect();
-      if (rect.height <= 0) return 0;
-      return Math.max(0, Math.min(100, Math.round(((rect.bottom - clientY) / rect.height) * 100)));
-    };
-
-    const cyclePowerPlan = () => {
-      const plans = qc?.powerPlans ?? [];
-      if (plans.length > 1) {
-        const curIdx = plans.findIndex((p) => p.guid === qc?.powerPlanGuid || p.active);
-        const nextPlan = plans[(curIdx + 1 + plans.length) % plans.length];
-        void desktopBridge
-          .setWindowsPowerPlan(nextPlan.guid)
-          .then((label) => {
-            setQc((p) =>
-              p
-                ? {
-                    ...p,
-                    powerPlan: label,
-                    powerPlanGuid: nextPlan.guid,
-                    powerPlans: p.powerPlans.map((x) => ({ ...x, active: x.guid === nextPlan.guid })),
-                  }
-                : p,
-            );
-            soundManager.playEvent("ui.click", settings);
-          })
-          .catch(() => {});
-        return;
-      }
-      const cur = (qc?.powerPlan || "Balanced").toLowerCase();
-      const next = cur.includes("saver") ? "balanced" : cur.includes("balanced") ? "performance" : "saver";
-      void desktopBridge
-        .setWindowsPowerPlan(next)
-        .then((label) => {
-          setQc((p) => (p ? { ...p, powerPlan: label } : p));
-          soundManager.playEvent("ui.click", settings);
-        })
-        .catch(() => {});
-    };
-
-    // Network tile: show whichever active connection the user actually uses (Wi-Fi OR Ethernet, else Offline)
-    const usingWifi = Boolean(qc?.wifiConnected);
-    const usingEthernet = !usingWifi && Boolean(qc?.ethernetConnected);
-    const netActive = usingWifi || usingEthernet;
-    const netTitle = usingWifi ? "Wi-Fi" : usingEthernet ? "Ethernet" : qc?.wifiAvailable ? "Wi-Fi" : "Network";
-    const netSubtitle = !qc
-      ? "…"
-      : usingWifi
-        ? qc.wifiSsid || "Connected"
-        : usingEthernet
-          ? qc.ethernetName || "Connected"
-          : "Offline";
-    const netUri = usingEthernet ? "ms-settings:network-ethernet" : "ms-settings:network-wifi";
-
-    const planLower = (qc?.powerPlan || "").toLowerCase();
-    const isHighPerf = planLower.includes("performance") || planLower.includes("ultimate");
-    const isSaver = planLower.includes("saver") || planLower.includes("eco");
-    const btConnected = Boolean(qc?.bluetoothDevices?.length);
-    const btSubtitle = !qc
-      ? "Checking…"
-      : qc.bluetoothDevices?.length > 1
-        ? `${qc.bluetoothDevices[0]} +${qc.bluetoothDevices.length - 1}`
-        : qc.bluetoothDevices?.length === 1
-          ? qc.bluetoothDevices[0]
-          : qc.bluetoothAvailable
-            ? qc.bluetoothEnabled
-              ? "Ready"
-              : "Off"
-            : "None";
-
     return (
-      <div className="fd-qc-layout-v2">
-        {/* Left: Tactile vertical capsule faders with live numeric readouts & dynamic icons */}
-        <div className="fd-qc-sliders-v2">
-          <div
-            role="slider"
-            tabIndex={qc?.brightnessSupported ? 0 : -1}
-            aria-label="Display brightness"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={qc?.brightnessSupported ? bright : 0}
-            className={`fd-fader ${qc?.brightnessSupported ? "" : "disabled"}`}
-            title={
-              qc?.brightnessSupported
-                ? `Display Brightness: ${bright}% (drag or scroll)`
-                : "External display does not expose Windows WMI brightness"
-            }
-            onPointerDown={(e) => {
-              if (!qc?.brightnessSupported) return;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              e.currentTarget.classList.add("dragging");
-              applyBrightness(calcPctFromPointer(e.currentTarget, e.clientY));
-            }}
-            onPointerMove={(e) => {
-              if (!qc?.brightnessSupported || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-              applyBrightness(calcPctFromPointer(e.currentTarget, e.clientY));
-            }}
-            onPointerUp={(e) => {
-              e.currentTarget.classList.remove("dragging");
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                e.currentTarget.releasePointerCapture(e.pointerId);
-              }
-            }}
-            onWheel={(e) => {
-              if (!qc?.brightnessSupported) return;
-              e.preventDefault();
-              e.stopPropagation();
-              applyBrightness(bright + (e.deltaY < 0 ? 5 : -5));
-            }}
-          >
-            <span className="fd-fader-val">{qc?.brightnessSupported ? `${bright}` : "—"}</span>
-            <div
-              className="fd-fader-fill warm"
-              style={{ height: `${qc?.brightnessSupported ? bright : 0}%` }}
-            />
-            <span
-              className="fd-fader-icon"
-              style={{ transform: qc?.brightnessSupported ? `rotate(${Math.round(bright * 0.9)}deg)` : undefined }}
-            >
-              <Sun size={12} />
-            </span>
-          </div>
-
-          <div
-            role="slider"
-            tabIndex={0}
-            aria-label="Master volume"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={vol}
-            className={`fd-fader ${qc?.muted || vol === 0 ? "muted" : ""}`}
-            title={`Master Volume: ${qc?.muted ? "Muted" : `${vol}%`} (drag or scroll)`}
-            onPointerDown={(e) => {
-              if ((e.target as HTMLElement).closest("button")) return;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              e.currentTarget.classList.add("dragging");
-              applyVolume(calcPctFromPointer(e.currentTarget, e.clientY));
-            }}
-            onPointerMove={(e) => {
-              if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-              applyVolume(calcPctFromPointer(e.currentTarget, e.clientY));
-            }}
-            onPointerUp={(e) => {
-              e.currentTarget.classList.remove("dragging");
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                e.currentTarget.releasePointerCapture(e.pointerId);
-              }
-            }}
-            onWheel={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              applyVolume(vol + (e.deltaY < 0 ? 4 : -4));
-            }}
-          >
-            <span className="fd-fader-val">{qc?.muted ? "M" : `${vol}`}</span>
-            <div className="fd-fader-fill cool" style={{ height: `${qc?.muted ? 0 : vol}%` }} />
-            <button
-              type="button"
-              className="fd-fader-icon-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                void desktopBridge.toggleSystemMute().then((muted) => {
-                  setQc((p) => (p ? { ...p, muted } : p));
-                  soundManager.playEvent("ui.click", settings);
-                });
-              }}
-              title={qc?.muted ? "Unmute" : "Mute"}
-              aria-label={qc?.muted ? "Unmute volume" : "Mute volume"}
-            >
-              {qc?.muted || vol === 0 ? <VolumeX size={12} /> : <Volume2 size={12} />}
-            </button>
-          </div>
-        </div>
-
-        {/* Right: Open-canvas Control Modules (circular icon badges, live dots, hover affordances) */}
-        <div className="fd-qc-main-v2">
-          <div className="fd-qc-grid-v2">
-            <button
-              type="button"
-              className={`fd-qc-mod net ${netActive ? "on" : ""}`}
-              onClick={() => void desktopBridge.openWindowsSettings(netUri)}
-              title={`${netTitle}: ${netSubtitle} · Click for Network Settings`}
-            >
-              <span className="fd-qc-badge">
-                {usingWifi ? <Wifi size={12} /> : usingEthernet ? <Cable size={12} /> : <WifiOff size={12} />}
-                {netActive && <i className="fd-qc-live-dot" aria-hidden="true" />}
-              </span>
-              <span className="fd-qc-mod-copy">
-                <strong>{netTitle}</strong>
-                <span className="fd-truncate">{netSubtitle}</span>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`fd-qc-mod bt ${qc?.bluetoothEnabled ? "on" : ""}`}
-              onClick={() => void desktopBridge.openWindowsSettings("ms-settings:bluetooth")}
-              title={
-                btConnected
-                  ? `Connected: ${qc!.bluetoothDevices.join(", ")} · Click for Bluetooth Settings`
-                  : "Open Windows Bluetooth Settings"
-              }
-            >
-              <span className="fd-qc-badge">
-                <Bluetooth size={12} />
-                {btConnected && <i className="fd-qc-live-dot" aria-hidden="true" />}
-              </span>
-              <span className="fd-qc-mod-copy">
-                <strong>Bluetooth</strong>
-                <span className="fd-truncate">{btSubtitle}</span>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`fd-qc-mod pwr ${isHighPerf ? "perf" : isSaver ? "saver" : "bal"}`}
-              onClick={cyclePowerPlan}
-              title={`Power Plan: ${qc?.powerPlan || "Balanced"} · Click to cycle plans`}
-            >
-              <span className="fd-qc-badge" key={qc?.powerPlan || "bal"}>
-                {isHighPerf ? <Gauge size={12} /> : isSaver ? <Leaf size={12} /> : <Zap size={12} />}
-              </span>
-              <span className="fd-qc-mod-copy">
-                <strong className="fd-truncate">{qc?.powerPlan || "Balanced"}</strong>
-                <span>{qc?.batteryPresent && qc.batteryPercent != null ? `${qc.batteryPercent}% · Switch` : "AC · Cycle"}</span>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="fd-qc-mod friday"
-              onClick={onOpenChat}
-              title="Open Friday AOI Intelligence (Alt+Space)"
-            >
-              <span className="fd-qc-badge">
-                <Sparkles size={12} className="fd-qc-sparkle" />
-              </span>
-              <span className="fd-qc-mod-copy">
-                <strong>Ask Friday</strong>
-                <span>Alt+Space</span>
-              </span>
-            </button>
-          </div>
-
-          {/* Sleek inline quick-action bar */}
-          <div className="fd-qc-actions-row">
-            <button
-              type="button"
-              className="fd-qc-mini-btn"
-              onClick={() => void desktopBridge.openWindowsSettings("ms-settings:sound")}
-              title="Open Sound Settings"
-            >
-              <Volume2 size={10} />
-              <span>Sound</span>
-            </button>
-            <button
-              type="button"
-              className="fd-qc-mini-btn"
-              onClick={() => void desktopBridge.localTakeScreenshot().catch(() => {})}
-              title="Capture screenshot"
-            >
-              <Camera size={10} />
-              <span>Snap</span>
-            </button>
-            <button
-              type="button"
-              className="fd-qc-mini-btn"
-              onClick={() => void desktopBridge.localLockPc().catch(() => {})}
-              title="Lock PC"
-            >
-              <Lock size={10} />
-              <span>Lock</span>
-            </button>
-          </div>
-        </div>
-      </div>
+      <ControlsPanel
+        qc={qc}
+        setQc={setQc}
+        settings={settings}
+        onOpenChat={onOpenChat}
+      />
     );
   }
 

@@ -110,7 +110,17 @@ export interface VoiceSnapshot {
   micLevel: number;
   wakeActive: boolean;
   wakeOperational: boolean;
+  wakeInferenceActive: boolean;
   framesArriving: boolean;
+  recoveryState: string;
+  recoveryTargetSubsystem: "capture" | "detector" | null;
+  failureDiagnosis: string | null;
+  recoveryAttempts: number;
+  nextRetryInMs: number | null;
+  audioCondition: string;
+  captureThreadState: string;
+  inferenceThreadState: string;
+  lastFrameAgeMs: number | null;
   lastFailureReason: string | null;
   privacyPaused: boolean;
   privacyPauseReason: string;
@@ -167,7 +177,17 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
     micLevel: 0,
     wakeActive: false,
     wakeOperational: false,
+    wakeInferenceActive: false,
     framesArriving: false,
+    recoveryState: "HEALTHY",
+    recoveryTargetSubsystem: null,
+    failureDiagnosis: null,
+    recoveryAttempts: 0,
+    nextRetryInMs: null,
+    audioCondition: "",
+    captureThreadState: "stopped",
+    inferenceThreadState: "stopped",
+    lastFrameAgeMs: null,
     lastFailureReason: null,
     privacyPaused: false,
     privacyPauseReason: "",
@@ -425,8 +445,6 @@ export class FridayVoiceController {
   private daemonActive = false;
   private daemonReachable = false;
   private privacyPollTimer: ReturnType<typeof setInterval> | null = null;
-  private lastPrivacyPausedSent: boolean | null = null;
-  private lastPrivacyReasonSent = "";
   private miniSkydiveFlags: MiniSkydiveDesktopFlags = { ...DEFAULT_MINISKYDIVE_FLAGS };
   private speculativeCoord = new SpeculativeTurnCoordinator();
   private conversationClient!: DesktopConversationClient;
@@ -3167,62 +3185,90 @@ export class FridayVoiceController {
     });
   }
 
-  private async pollPrivacyPolicy(): Promise<void> {
-    if (!this.daemonActive) return;
-    const health = await desktopBridge.voiceDaemonHealth();
+  private applyRuntimeHealth(
+    health: {
+      reachable?: boolean;
+      wakeDetectionOperational?: boolean;
+      audioFramesArriving?: boolean;
+      wakeInferenceActive?: boolean;
+      recoveryState?: string;
+      targetSubsystem?: string | null;
+      failureDiagnosis?: string;
+      recoveryAttempts?: number;
+      nextRetryInMs?: number | null;
+      audioCondition?: string;
+      captureThreadState?: string;
+      inferenceThreadState?: string;
+      lastFrameAgeMs?: number | null;
+      deviceName?: string;
+      lastFailureReason?: string | null;
+      privacyPaused?: boolean;
+      privacyPauseReason?: string;
+      micMuted?: boolean;
+      voiceProvider?: string;
+      sttProvider?: string;
+      ttsProvider?: string;
+      geminiVoiceStatus?: string;
+    },
+    policyOverrides?: { paused?: boolean; pauseReason?: string; muted?: boolean },
+  ): void {
     this.daemonReachable = Boolean(health.reachable);
     if (!health.reachable) {
       if (this.snapshot.wakeActive || this.snapshot.wakeOperational || this.snapshot.framesArriving) {
         this.emit({
           wakeActive: false,
           wakeOperational: false,
+          wakeInferenceActive: false,
           framesArriving: false,
+          recoveryState: "RECOVERY_FAILED",
+          recoveryTargetSubsystem: "capture",
           lastFailureReason: "Voice daemon unreachable",
         });
       }
       return;
     }
 
-    // Respect Rust Lock Screen pause unconditionally; otherwise align with centralized gaming/Discord policy
-    let shouldPause = false;
-    let reason = "";
-    if (health.privacyPaused && health.privacyPauseReason === "lock_screen") {
-      shouldPause = true;
-      reason = "lock_screen";
-    } else {
-      const sig = await desktopBridge.voicePrivacyProbe();
-      const autoPause = this.settings.voiceGameModeAutoPause !== false;
-      const manualOverride = Boolean(this.settings.voiceGameModeManualOverride);
-      const gameVoiceAllowed = this.settings.gameModeVoiceEnabled !== false;
-      if (sig.discordVoiceActive && autoPause && !manualOverride) {
-        shouldPause = true;
-        reason = "discord_voice";
-      } else if (sig.gameModeActive || sig.gameMicActive) {
-        if (!gameVoiceAllowed || (autoPause && !manualOverride)) {
-          shouldPause = true;
-          reason = sig.gameMicActive ? "game_voice" : "gaming";
-        }
-      }
-    }
-
-    if (shouldPause !== this.lastPrivacyPausedSent || reason !== this.lastPrivacyReasonSent) {
-      this.lastPrivacyPausedSent = shouldPause;
-      this.lastPrivacyReasonSent = reason;
-      if (reason !== "lock_screen") {
-        await desktopBridge.voiceDaemonCommand("/control/privacy-pause", { paused: shouldPause, reason });
-      }
-    }
-
-    const operational = Boolean(health.wakeDetectionOperational && !shouldPause);
+    const paused = policyOverrides?.paused ?? Boolean(health.privacyPaused);
+    const pauseReason = policyOverrides?.pauseReason ?? String(health.privacyPauseReason || "");
+    const muted = policyOverrides?.muted ?? Boolean(health.micMuted);
+    const recState = String(health.recoveryState || "HEALTHY");
+    const sub: "capture" | "detector" | null =
+      health.targetSubsystem === "detector"
+        ? "detector"
+        : health.targetSubsystem === "capture"
+          ? "capture"
+          : null;
+    const framesArriving = Boolean(health.audioFramesArriving);
+    const inferenceActive = Boolean(health.wakeInferenceActive ?? (framesArriving && recState === "HEALTHY"));
+    const operational = Boolean(
+      health.wakeDetectionOperational &&
+        framesArriving &&
+        inferenceActive &&
+        recState === "HEALTHY" &&
+        !paused &&
+        !muted,
+    );
     const vProv: "deepgram" | "gemini" = health.voiceProvider === "gemini" ? "gemini" : "deepgram";
     const ttsProv = health.ttsProvider || (vProv === "deepgram" ? "deepgram_jess" : "gemini_aoede");
     const vName = ttsProv.includes("sienna") ? "Sienna" : vProv === "gemini" ? "Aoede" : "Jess";
+
     this.emit({
-      privacyPaused: shouldPause,
-      privacyPauseReason: reason,
+      privacyPaused: paused,
+      privacyPauseReason: pauseReason,
+      globallyMuted: muted,
       wakeOperational: operational,
-      framesArriving: Boolean(health.audioFramesArriving),
+      wakeInferenceActive: inferenceActive,
+      framesArriving,
       wakeActive: operational,
+      recoveryState: recState,
+      recoveryTargetSubsystem: sub,
+      failureDiagnosis: health.failureDiagnosis || null,
+      recoveryAttempts: Number(health.recoveryAttempts ?? 0),
+      nextRetryInMs: typeof health.nextRetryInMs === "number" ? health.nextRetryInMs : null,
+      audioCondition: String(health.audioCondition || ""),
+      captureThreadState: String(health.captureThreadState || ""),
+      inferenceThreadState: String(health.inferenceThreadState || ""),
+      lastFrameAgeMs: typeof health.lastFrameAgeMs === "number" ? health.lastFrameAgeMs : null,
       deviceUsed: health.deviceName || this.snapshot.deviceUsed,
       lastFailureReason: health.lastFailureReason || null,
       voiceProvider: vProv,
@@ -3233,11 +3279,116 @@ export class FridayVoiceController {
     });
   }
 
+  private async pollPrivacyPolicy(): Promise<void> {
+    // Phase 4: Read-only health hydration only! Rust supervisor is the sole owner of
+    // daemon startup, SSE streaming, /config sync, and centralized privacy/mute policy.
+    if (!this.daemonActive) return;
+    const health = await desktopBridge.voiceDaemonHealth();
+    this.applyRuntimeHealth(health);
+  }
+
   private handleDaemonEvent(evt: Record<string, unknown>): void {
     const type = String(evt.type || "");
     if (!type || type === "keepalive") return;
     const sessId = typeof evt.session_id === "string" ? evt.session_id : this.snapshot.activeSessionId;
 
+    if (type === "runtime_health") {
+      const h = evt.health as Record<string, unknown> | undefined;
+      if (h && typeof h === "object") {
+        this.applyRuntimeHealth(h as Parameters<FridayVoiceController["applyRuntimeHealth"]>[0], {
+          paused: typeof evt.policyPaused === "boolean" ? evt.policyPaused : undefined,
+          pauseReason: typeof evt.policyPauseReason === "string" ? evt.policyPauseReason : undefined,
+          muted: typeof evt.policyMuted === "boolean" ? evt.policyMuted : undefined,
+        });
+      }
+      return;
+    }
+    if (type === "capture_recovering") {
+      this.emit({
+        wakeActive: false,
+        wakeOperational: false,
+        wakeInferenceActive: false,
+        recoveryState: String(evt.recovery_state || "REINITIALIZE_CAPTURE"),
+        recoveryTargetSubsystem: "capture",
+        failureDiagnosis: String(evt.diagnosis || "capture_stalled"),
+        recoveryAttempts: Number(evt.attempt ?? this.snapshot.recoveryAttempts + 1),
+      });
+      return;
+    }
+    if (type === "detector_recovering") {
+      this.emit({
+        wakeActive: false,
+        wakeOperational: false,
+        wakeInferenceActive: false,
+        recoveryState: String(evt.recovery_state || "RESTART_DETECTOR"),
+        recoveryTargetSubsystem: "detector",
+        failureDiagnosis: String(evt.diagnosis || "detector_stalled"),
+        recoveryAttempts: Number(evt.attempt ?? this.snapshot.recoveryAttempts + 1),
+      });
+      return;
+    }
+    if (type === "recovery_state_changed") {
+      const recState = String(evt.recovery_state || "HEALTHY");
+      const sub: "capture" | "detector" | null =
+        evt.target_subsystem === "detector"
+          ? "detector"
+          : evt.target_subsystem === "capture"
+            ? "capture"
+            : null;
+      const isHealthy = recState === "HEALTHY";
+      this.emit({
+        recoveryState: recState,
+        recoveryTargetSubsystem: isHealthy ? null : sub,
+        failureDiagnosis: typeof evt.diagnosis === "string" ? evt.diagnosis : this.snapshot.failureDiagnosis,
+        recoveryAttempts: typeof evt.attempt === "number" ? evt.attempt : this.snapshot.recoveryAttempts,
+        nextRetryInMs: typeof evt.next_retry_in_ms === "number" ? evt.next_retry_in_ms : null,
+        ...(isHealthy
+          ? {}
+          : {
+              wakeActive: false,
+              wakeOperational: false,
+              wakeInferenceActive: false,
+            }),
+      });
+      if (isHealthy) {
+        void this.pollPrivacyPolicy();
+      }
+      return;
+    }
+    if (type === "recovery_verified") {
+      this.emit({
+        recoveryState: "HEALTHY",
+        recoveryTargetSubsystem: null,
+        failureDiagnosis: null,
+        recoveryAttempts: 0,
+        nextRetryInMs: null,
+        errorText: this.snapshot.state === "error" ? null : this.snapshot.errorText,
+        lastFailureReason: null,
+        state: this.snapshot.state === "error" ? "idle" : this.snapshot.state,
+      });
+      void this.pollPrivacyPolicy();
+      return;
+    }
+    if (type === "wake_detector_unavailable") {
+      this.emit({
+        wakeActive: false,
+        wakeOperational: false,
+        wakeInferenceActive: false,
+        recoveryState: "RECOVERY_FAILED",
+        recoveryTargetSubsystem: "detector",
+        lastFailureReason: String(evt.error || "wake_detector_unavailable"),
+        nextRetryInMs: typeof evt.next_retry_in_ms === "number" ? evt.next_retry_in_ms : null,
+      });
+      return;
+    }
+    if (type === "sse_stalled_reconnecting") {
+      this.emit({
+        wakeActive: false,
+        wakeOperational: false,
+        lastFailureReason: "Reconnecting voice event stream…",
+      });
+      return;
+    }
     if (type === "connected" || type === "mic_ready" || type === "mic_recovered") {
       this.daemonReachable = true;
       this.emit({
@@ -3254,7 +3405,10 @@ export class FridayVoiceController {
       this.emit({
         wakeActive: false,
         wakeOperational: false,
+        wakeInferenceActive: false,
         framesArriving: false,
+        recoveryState: "RECOVERY_FAILED",
+        recoveryTargetSubsystem: "capture",
         lastFailureReason: String(evt.reason || "daemon_unavailable"),
         engineUsed: "daemon_unavailable",
       });
@@ -3264,10 +3418,17 @@ export class FridayVoiceController {
       this.emit({
         wakeActive: false,
         wakeOperational: false,
+        wakeInferenceActive: false,
         framesArriving: false,
+        recoveryState: "RECOVERY_FAILED",
+        recoveryTargetSubsystem: "capture",
         lastFailureReason: String(evt.error || "mic_unavailable"),
-        state: "error",
-        errorText: "Microphone unavailable — reconnect device or check Settings.",
+        nextRetryInMs: typeof evt.next_retry_in_ms === "number" ? evt.next_retry_in_ms : null,
+        state: this.snapshot.state === "listening" ? "error" : this.snapshot.state,
+        errorText:
+          this.snapshot.state === "listening"
+            ? "Microphone unavailable — reconnect device or check Settings."
+            : this.snapshot.errorText,
         micLevel: 0,
       });
       return;
@@ -3528,6 +3689,8 @@ export class FridayVoiceController {
   }
 
   public syncWakeListener(): void {
+    // Phase 4 & 9: The Notch is strictly a subscriber to the persistent native Rust audio runtime.
+    // Mounting, expanding, collapsing, or unmounting UI MUST NEVER start, stop, or own capture/wake!
     const wantsDaemon = Boolean(
       (this.settings.voiceMiniskydiveEnabled || this.settings.voiceStreamingEnabled || this.settings.wakeWordEnabled) &&
         this.settings.permissions.microphone,
@@ -3540,19 +3703,22 @@ export class FridayVoiceController {
       if (this.daemonActive) {
         this.daemonActive = false;
         this.daemonReachable = false;
-        void desktopBridge.voiceDaemonCommand("/config", { wake_enabled: false });
-        void desktopBridge.voiceDaemonSetStream(false);
         this.unlistenDaemon?.();
         this.unlistenDaemon = null;
       }
       if (this.snapshot.wakeActive || this.snapshot.privacyPaused) {
-        this.emit({ wakeActive: false, privacyPaused: false, privacyPauseReason: "" });
+        this.emit({
+          wakeActive: false,
+          wakeOperational: false,
+          wakeInferenceActive: false,
+          privacyPaused: false,
+          privacyPauseReason: "",
+        });
       }
       return;
     }
 
     this.daemonActive = true;
-    void desktopBridge.voiceDaemonEnsureStarted();
     if (!this.unlistenDaemon) {
       void desktopBridge
         .listenVoiceDaemonEvent((evt) => this.handleDaemonEvent(evt))
@@ -3560,24 +3726,7 @@ export class FridayVoiceController {
           this.unlistenDaemon = fn;
         });
     }
-    void desktopBridge.voiceDaemonSetStream(true);
-    void desktopBridge.voiceDaemonCommand("/config", {
-      wake_enabled: Boolean(this.settings.wakeWordEnabled),
-      mic_enabled: this.settings.permissions.microphone,
-      mic_muted: Boolean(this.settings.voiceGlobalMute),
-      wake_phrase: this.settings.wakePhrase || "Hey Friday",
-      sensitivity: this.settings.wakeSensitivity ?? 0.65,
-      silence_timeout_s: this.settings.voiceSilenceTimeoutSec ?? 6.5,
-      barge_in_enabled: this.settings.voiceBargeInEnabled !== false,
-      mic_device: this.settings.voiceMicDeviceId || null,
-      aoi_base_url: this.settings.aoiBaseUrl || "",
-      app_names: this.cachedAppNames.slice(0, 20),
-    });
-    if (!this.privacyPollTimer) {
-      this.privacyPollTimer = setInterval(() => {
-        void this.pollPrivacyPolicy();
-      }, 2500);
-    }
+    // Single read-only hydration; subsequent updates stream live from Rust supervisor's `runtime_health` & SSE events
     void this.pollPrivacyPolicy();
   }
 
@@ -3589,7 +3738,7 @@ export class FridayVoiceController {
     if (this.daemonActive) {
       this.daemonActive = false;
       this.daemonReachable = false;
-      void desktopBridge.voiceDaemonSetStream(false);
+      // NEVER stop Rust's persistent SSE stream on UI unmount!
       this.unlistenDaemon?.();
       this.unlistenDaemon = null;
     }

@@ -319,7 +319,28 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
     micConnected?: boolean;
     audioFramesArriving?: boolean;
     wakeModelInitialized?: boolean;
+    wakeInferenceActive?: boolean;
     wakeDetectionOperational?: boolean;
+    recoveryState?: string;
+    targetSubsystem?: string | null;
+    failureDiagnosis?: string;
+    recoveryAttempts?: number;
+    nextRetryInMs?: number | null;
+    audioCondition?: string;
+    captureThreadState?: string;
+    inferenceThreadState?: string;
+    deviceState?: string;
+    frameSeq?: number;
+    processedSeq?: number;
+    inferenceSeq?: number;
+    lastFrameAgeMs?: number | null;
+    lastProcessedAgeMs?: number | null;
+    lastInferenceAgeMs?: number | null;
+    bufferOccupancy?: number;
+    droppedFrames?: number;
+    bufferOverruns?: number;
+    processingLatencyMs?: number;
+    preferredDeviceMissing?: boolean;
     policyReason?: string;
     micOpen: boolean;
     kwsReady: boolean;
@@ -1605,10 +1626,14 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                     <span>Peak: {daemonHealth.peakDb?.toFixed(1) ?? "—"} dB</span>
                     <span>Floor: {daemonStatus?.noise_floor_db?.toFixed(1) ?? "—"} dB</span>
                     <span>Clips: {daemonHealth.clippingCount ?? 0}</span>
-                    <span>Policy: {daemonHealth.policyReason || "—"}</span>
-                    <span>Frames: {daemonStatus?.frames_received ?? 0}</span>
-                    <span>Wakes: {daemonStatus?.metrics?.wake_hits ?? 0}</span>
-                    <span>Reconnects: {daemonStatus?.metrics?.mic_reconnects ?? 0}</span>
+                    <span>Recovery: {daemonHealth.recoveryState || "HEALTHY"}</span>
+                    <span>Cond: {daemonHealth.audioCondition || "—"}</span>
+                    <span>Frame Age: {daemonHealth.lastFrameAgeMs != null ? `${Math.round(daemonHealth.lastFrameAgeMs)}ms` : "—"}</span>
+                    <span>Proc: {daemonHealth.processingLatencyMs != null ? `${daemonHealth.processingLatencyMs.toFixed(1)}ms` : "—"}</span>
+                    <span>Seq: {daemonHealth.frameSeq ?? daemonStatus?.frames_received ?? 0}/{daemonHealth.processedSeq ?? 0}/{daemonHealth.inferenceSeq ?? 0}</span>
+                    <span>Threads: {daemonHealth.captureThreadState || "—"}/{daemonHealth.inferenceThreadState || "—"}</span>
+                    <span>Buf/Drop: {daemonHealth.bufferOccupancy ?? 0}/{daemonHealth.droppedFrames ?? 0}</span>
+                    <span>Wakes/Rec: {daemonStatus?.metrics?.wake_hits ?? 0}/{daemonStatus?.metrics?.mic_reconnects ?? 0}</span>
                   </div>
                 )}
 

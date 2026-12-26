@@ -87,8 +87,8 @@ use workspace_monitor::{
     WorkspaceMonitor, WorkspaceTrigger,
 };
 
-const ISLAND_CANVAS_W: f64 = 820.0;
-const ISLAND_CANVAS_H: f64 = 380.0;
+const ISLAND_CANVAS_W: f64 = 840.0;
+const ISLAND_CANVAS_H: f64 = 420.0;
 
 #[derive(Clone)]
 struct TrayMenuHandles {
@@ -1623,8 +1623,39 @@ fn voice_daemon_set_stream(app: AppHandle, state: State<'_, AppState>, enabled: 
     if enabled {
         state.voice_daemon.start_event_stream(app);
     } else {
-        state.voice_daemon.stop_event_stream();
+        // Phase 4: Never let a UI surface unmount tear down the persistent Rust SSE stream
+        // while canonical desktop policy still wants wake/voice active!
+        let cfg = state.settings.lock().unwrap().clone();
+        let overlay = state.overlay.get_state();
+        let game_active = overlay.game_mode_active || overlay.active_mode == "gaming";
+        let policy = resolve_wake_policy(
+            &cfg,
+            &overlay.mode,
+            game_active,
+            &VoicePrivacySignal::default(),
+        );
+        if !policy.wants_daemon {
+            state.voice_daemon.stop_event_stream();
+        }
     }
+}
+
+#[tauri::command]
+async fn voice_daemon_trigger_recovery(
+    state: State<'_, AppState>,
+    target: Option<String>,
+    reason: Option<String>,
+) -> Result<Value, String> {
+    state
+        .voice_daemon
+        .post_json(
+            "/control/recover",
+            serde_json::json!({
+                "target": target.unwrap_or_else(|| "auto".to_string()),
+                "reason": reason.unwrap_or_else(|| "manual_trigger".to_string()),
+            }),
+        )
+        .await
 }
 
 /// Phase 7 Adaptive STT Router:
@@ -3184,11 +3215,40 @@ pub fn run() {
             if initial_settings.start_with_windows {
                 apply_start_with_windows(true);
             }
+            // 9a. Native Windows Power / Display / Session-Lock / CoreAudio IMMNotificationClient watcher
+            {
+                let pwr_handle = app.handle().clone();
+                std::thread::Builder::new()
+                    .name("friday-win-audio-power-bridge".to_string())
+                    .spawn(move || {
+                        let rx = crate::win_native::spawn_windows_audio_power_watcher();
+                        while let Ok(ev) = rx.recv() {
+                            let h = pwr_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Some(st) = h.try_state::<AppState>() {
+                                    let _ = st
+                                        .voice_daemon
+                                        .post_json(
+                                            "/control/system-event",
+                                            serde_json::json!({
+                                                "event_type": ev.event_type,
+                                                "device_id": ev.device_id,
+                                                "device_name": ev.device_name,
+                                                "role": ev.role,
+                                                "state": ev.state,
+                                            }),
+                                        )
+                                        .await;
+                                }
+                            });
+                        }
+                    })
+                    .ok();
+            }
+
             // Background Always-Available Wake-Word Supervisor (runs independently of Notch visibility/focus):
-            // - Starts or upgrades stale voice daemon cleanly at boot when wake/voice is enabled.
-            // - Keeps Rust SSE stream subscribed from boot so wake works even when Notch is collapsed/hidden.
-            // - Pushes saved DesktopSettings (/config) and enforces centralized wake policy (mute, Lock Screen,
-            //   Game Mode, Discord voice) with bounded-backoff watchdog restarts.
+            // - Sole owner of daemon startup, version upgrades, persistent SSE subscription, config push,
+            //   and centralized privacy/mute policy (UI surfaces only subscribe!).
             {
                 let sup_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -3270,7 +3330,7 @@ pub fn run() {
                                 let h_now = st.voice_daemon.health().await;
                                 if is_daemon_health_current(&h_now) {
                                     let cfg_fp = format!(
-                                        "{}|{}|{}|{}|{:.2}|{:.1}|{}|{}",
+                                        "{}|{}|{}|{}|{:.2}|{:.1}|{}|{}|{}",
                                         cfg.wake_word_enabled,
                                         cfg.permissions.microphone,
                                         cfg.voice_global_mute,
@@ -3278,7 +3338,8 @@ pub fn run() {
                                         cfg.wake_sensitivity,
                                         cfg.voice_silence_timeout_sec,
                                         cfg.voice_barge_in_enabled,
-                                        cfg.voice_mic_device_id
+                                        cfg.voice_mic_device_id,
+                                        cfg.aoi_base_url
                                     );
                                     if cfg_fp != last_cfg_fp {
                                         let mic_dev = if cfg.voice_mic_device_id.trim().is_empty() {
@@ -3295,7 +3356,7 @@ pub fn run() {
                                             "silence_timeout_s": cfg.voice_silence_timeout_sec,
                                             "barge_in_enabled": cfg.voice_barge_in_enabled,
                                             "mic_device": mic_dev,
-                                            "voice_id": "gemini:Aoede"
+                                            "aoi_base_url": cfg.aoi_base_url,
                                         });
                                         if st.voice_daemon.post_json("/config", cfg_body).await.is_ok() {
                                             last_cfg_fp = cfg_fp;
@@ -3326,8 +3387,23 @@ pub fn run() {
                                         }
                                     }
                                 }
+
+                                // Broadcast authoritative liveness & recovery health snapshot to UI subscribers
+                                let _ = sup_handle.emit(
+                                    "voice-daemon-event",
+                                    serde_json::json!({
+                                        "type": "runtime_health",
+                                        "health": h_now,
+                                        "policyPaused": policy.should_pause,
+                                        "policyPauseReason": policy.pause_reason,
+                                        "policyMuted": policy.should_mute,
+                                    }),
+                                );
                             }
                         } else {
+                            if let Some(st) = sup_handle.try_state::<AppState>() {
+                                st.voice_daemon.stop_event_stream();
+                            }
                             last_cfg_fp.clear();
                             last_pause = None;
                             last_mute = None;
@@ -3447,6 +3523,7 @@ pub fn run() {
             voice_daemon_command,
             voice_daemon_tts,
             voice_daemon_set_stream,
+            voice_daemon_trigger_recovery,
             get_quick_controls,
             set_brightness,
             set_windows_power_plan,

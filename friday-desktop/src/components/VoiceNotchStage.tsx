@@ -51,7 +51,7 @@ function statusLabelFor(mapped: NotchInteractionState, snap: VoiceSnapshot): str
     case "connecting_provider":
       return snap.voiceProvider === "deepgram" ? "Connecting to Deepgram…" : "Connecting voice…";
     case "wake_listening":
-      return "Wake Ready";
+      return "Ready";
     case "wake_detected":
       return "Hey Friday";
     case "listening":
@@ -76,8 +76,14 @@ function statusLabelFor(mapped: NotchInteractionState, snap: VoiceSnapshot): str
       return "Listening";
     case "completed":
       return "Verified";
+    case "recovering_microphone":
+      return "Recovering microphone";
+    case "recovering_wake_detector":
+      return "Recovering wake detector";
     case "mic_unavailable":
-      return "Mic Unavailable";
+      return "Microphone unavailable";
+    case "wake_detector_unavailable":
+      return "Wake detector unavailable";
     case "asr_unavailable":
       return "Speech Unavailable";
     case "provider_disconnected":
@@ -154,8 +160,11 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
     voiceSnap.state === "speech_detected" ||
     voiceSnap.state === "transcribing";
   const isSpeaking = voiceSnap.state === "speaking";
-  // Never display fake listening waveforms if mic is not actually delivering live audio frames
-  const hasRealMicSignal = voiceSnap.framesArriving && voiceSnap.micLevel > 0.005;
+  // Never display fake listening waveforms if mic is not delivering live audio frames or is recovering
+  const hasRealMicSignal =
+    voiceSnap.framesArriving &&
+    voiceSnap.recoveryState === "HEALTHY" &&
+    voiceSnap.micLevel > 0.005;
   const showReactiveWave = isWake || (isListening && hasRealMicSignal) || isSpeaking;
   const activeLevel = isListening
     ? Math.max(0.08, Math.min(1, voiceSnap.micLevel))

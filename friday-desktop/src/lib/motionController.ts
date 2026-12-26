@@ -41,7 +41,7 @@ export function getTargetExpandedDimensions(
     return { width: 396, height: 274, radiusBottom: 18 };
   }
   const extraH =
-    (options.contextStripRows === 2 ? 48 : options.contextStripRows === 1 ? 24 : 0) +
+    (options.contextStripRows === 2 ? 64 : options.contextStripRows === 1 ? 34 : 0) +
     (options.mascotBubbleOpen ? 44 : 0);
   // Editorial side-by-side Lyrics stage
   if (activeTab === "media" && options.lyricsOpen) {
@@ -55,17 +55,25 @@ export function getTargetExpandedDimensions(
   if (activeTab === "shelf") {
     return { width: 688, height: 282 + extraH, radiusBottom: 20 };
   }
-  // Glance-inspired Alerts summary + timeline + logo list
+  // Glance-inspired Alerts summary + timeline + structured notification feed
   if (activeTab === "notifications") {
-    return { width: 668, height: 256 + extraH, radiusBottom: 20 };
+    return { width: 688, height: 274 + extraH, radiusBottom: 20 };
   }
   // Glance-inspired 2-column Tasks & Calendar workspaces
   if (activeTab === "todo" || activeTab === "calendar") {
     return { width: 668, height: 258 + extraH, radiusBottom: 20 };
   }
-  // Adaptive Application Launcher (slim borderless packed 5x2 grid + recent strip + all-apps browser)
+  // Adaptive Application Launcher (refined search, aligned 5x2 tiles, recent & category browser)
   if (activeTab === "launcher") {
-    return { width: 648, height: 262 + extraH, radiusBottom: 20 };
+    return { width: 668, height: 302 + extraH, radiusBottom: 20 };
+  }
+  // Interactive System Control Center (tactile sliders, connectivity, power profiles & quick actions)
+  if (activeTab === "controls" || activeTab === "aoi") {
+    return { width: 572, height: 266 + extraH, radiusBottom: 19 };
+  }
+  // Real-time Hardware Monitoring Dashboard (CPU/RAM/GPU cards with live sparklines & health strip)
+  if (activeTab === "device") {
+    return { width: 624, height: 262 + extraH, radiusBottom: 19 };
   }
   // Curved sine-wave celestial arc (Prayer) & living liquid vessel (Water)
   if (activeTab === "prayer") {

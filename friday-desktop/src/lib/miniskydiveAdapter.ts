@@ -51,7 +51,10 @@ export type NotchInteractionState =
   | "awaiting_confirmation"
   | "completed"
   | "failed"
+  | "recovering_microphone"
+  | "recovering_wake_detector"
   | "mic_unavailable"
+  | "wake_detector_unavailable"
   | "asr_unavailable"
   | "provider_disconnected"
   | "connection_unavailable"
@@ -96,7 +99,19 @@ export interface ExecutionLedgerEntry {
 
 export function mapVoiceSnapshotToNotchState(
   snap: Pick<VoiceSnapshot, "state" | "partialTranscript" | "errorText"> &
-    Partial<Pick<VoiceSnapshot, "wakeActive" | "privacyPaused" | "globallyMuted">>,
+    Partial<
+      Pick<
+        VoiceSnapshot,
+        | "wakeActive"
+        | "wakeOperational"
+        | "framesArriving"
+        | "wakeInferenceActive"
+        | "recoveryState"
+        | "recoveryTargetSubsystem"
+        | "privacyPaused"
+        | "globallyMuted"
+      >
+    >,
   opts?: {
     micUnavailable?: boolean;
     asrUnavailable?: boolean;
@@ -110,6 +125,29 @@ export function mapVoiceSnapshotToNotchState(
   if (opts?.connectionUnavailable) return "connection_unavailable";
   if (snap.privacyPaused && snap.state === "idle") return "game_mode_paused";
   if (opts?.observing && snap.state === "executing") return "observing_verifying";
+
+  // Phase 9: Honest recovery & unavailability diagnostic states (never show Ready before verified frame flow!)
+  const rec = snap.recoveryState;
+  const sub = snap.recoveryTargetSubsystem;
+  if (snap.state === "idle" || snap.state === "error") {
+    if (
+      rec === "REINITIALIZE_CAPTURE" ||
+      (rec === "VERIFY_FRAME_FLOW" && sub !== "detector") ||
+      (rec === "STALLED_DETECTED" && sub === "capture")
+    ) {
+      return "recovering_microphone";
+    }
+    if (
+      rec === "RESTART_DETECTOR" ||
+      (rec === "VERIFY_FRAME_FLOW" && sub === "detector") ||
+      (rec === "STALLED_DETECTED" && sub === "detector")
+    ) {
+      return "recovering_wake_detector";
+    }
+    if (rec === "RECOVERY_FAILED" || rec === "BACKOFF_RETRY") {
+      return sub === "detector" ? "wake_detector_unavailable" : "mic_unavailable";
+    }
+  }
 
   const st: VoiceState = snap.state;
   switch (st) {
@@ -144,17 +182,27 @@ export function mapVoiceSnapshotToNotchState(
     case "completed":
       return "completed";
     case "error":
-      return /mic|audio|permission|no audio|input level/i.test(snap.errorText || "")
-        ? "mic_unavailable"
-        : /provider unavailable|asr|stt|transcription/i.test(snap.errorText || "")
-          ? "asr_unavailable"
-          : /network|offline|unreachable|connection|model/i.test(snap.errorText || "")
-            ? "connection_unavailable"
-            : "failed";
+      return /wake detector|kws|detector/i.test(snap.errorText || "")
+        ? "wake_detector_unavailable"
+        : /mic|audio|permission|no audio|input level/i.test(snap.errorText || "")
+          ? "mic_unavailable"
+          : /provider unavailable|asr|stt|transcription/i.test(snap.errorText || "")
+            ? "asr_unavailable"
+            : /network|offline|unreachable|connection|model/i.test(snap.errorText || "")
+              ? "connection_unavailable"
+              : "failed";
     case "idle":
     default:
       if (snap.privacyPaused) return "game_mode_paused";
-      if (snap.wakeActive) return "wake_listening";
+      if (
+        snap.wakeActive &&
+        snap.wakeOperational !== false &&
+        snap.framesArriving !== false &&
+        snap.wakeInferenceActive !== false &&
+        (!rec || rec === "HEALTHY")
+      ) {
+        return "wake_listening";
+      }
       return "idle";
   }
 }
