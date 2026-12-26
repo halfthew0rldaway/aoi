@@ -2708,6 +2708,8 @@ class ConversationCoordinator:
     ) -> dict[str, Any]:
         t_start = time.perf_counter()
         st = self.get_or_create_state(conversation_id)
+        # Reap any expired awaiting_client / running steps before planning so stale tasks never hold locks.
+        self.sweep_expired_steps(st)
         origin_dev: DeviceRecord | None = None
         if client_id or origin_device_id:
             existing_before = (

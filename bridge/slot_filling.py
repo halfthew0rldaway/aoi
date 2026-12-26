@@ -413,6 +413,11 @@ class SlotFillingEngine:
                     slots["track"] = head
 
 
+_MUSIC_CACHE_TTL_S = 120.0
+_MUSIC_CACHE_MAX = 64
+_MUSIC_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
 async def search_music_candidates(
     *,
     artist: str = "",
@@ -425,10 +430,19 @@ async def search_music_candidates(
     """
     Search genuine track metadata via the free public iTunes Search API (no API key).
     Never invents track titles; gracefully returns ok=False when offline/unreachable.
+    Uses a small 120s in-memory TTL cache to avoid repeated TLS/DNS round trips.
     """
     term = " ".join(part.strip() for part in (artist, track_hint) if part and part.strip()).strip()
     if not term:
         return {"ok": False, "error": "missing_music_query", "candidates": []}
+
+    cache_key = f"{term.lower()}|{duration_min_sec}|{duration_max_sec}|{limit}"
+    now_mono = time.monotonic()
+    cached = _MUSIC_CACHE.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) <= _MUSIC_CACHE_TTL_S:
+        out = dict(cached[1])
+        out["cache_hit"] = True
+        return out
 
     url = "https://itunes.apple.com/search"
     has_duration_filter = duration_min_sec is not None or duration_max_sec is not None
@@ -485,10 +499,15 @@ async def search_music_candidates(
         if len(matches) >= max(1, min(10, limit)):
             break
 
-    return {
+    result_payload = {
         "ok": True,
         "query": term,
         "count": len(matches),
         "candidates": matches,
         "source": "itunes_catalog",
     }
+    if len(_MUSIC_CACHE) >= _MUSIC_CACHE_MAX:
+        oldest_key = min(_MUSIC_CACHE, key=lambda k: _MUSIC_CACHE[k][0])
+        _MUSIC_CACHE.pop(oldest_key, None)
+    _MUSIC_CACHE[cache_key] = (time.monotonic(), dict(result_payload))
+    return result_payload
