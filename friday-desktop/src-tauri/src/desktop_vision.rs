@@ -326,9 +326,18 @@ impl DesktopVisionService {
                 }
             };
 
-        let dst_w = (src_w.max(1) as u32).min(max_width).max(160);
-        let aspect = (src_h.max(1) as f64) / (src_w.max(1) as f64);
-        let dst_h = ((dst_w as f64) * aspect).round().max(90.0) as u32;
+        // Bound the longest edge so portrait monitors (e.g. 1080×1920) don't emit 960×1707 frames.
+        let src_uw = src_w.max(1) as u32;
+        let src_uh = src_h.max(1) as u32;
+        let (dst_w, dst_h) = if src_uh > src_uw {
+            let dh = src_uh.min(max_width).max(160);
+            let dw = ((dh as f64) * (src_uw as f64 / src_uh as f64)).round().max(90.0) as u32;
+            (dw, dh)
+        } else {
+            let dw = src_uw.min(max_width).max(160);
+            let dh = ((dw as f64) * (src_uh as f64 / src_uw as f64)).round().max(90.0) as u32;
+            (dw, dh)
+        };
         let cursor = crate::win_native::get_cursor_position();
 
         let cap_t0 = Instant::now();
@@ -477,6 +486,7 @@ pub fn recommended_interval_ms(mode: &str, change_ratio: f32) -> u64 {
 
 /// Map normalized `[0..1]` preview coordinates inside the actual frame content area
 /// to exact physical Windows virtual-desktop coordinates (supports negative origins & portrait displays).
+#[allow(dead_code)]
 pub fn preview_to_desktop_physical(
     norm_x: f64,
     norm_y: f64,
@@ -493,6 +503,7 @@ pub fn preview_to_desktop_physical(
 }
 
 /// Inverse mapping for live overlay annotations (target highlight, cursor dot).
+#[allow(dead_code)]
 pub fn desktop_physical_to_preview(
     phys_x: i32,
     phys_y: i32,
@@ -504,6 +515,18 @@ pub fn desktop_physical_to_preview(
     let nx = (phys_x - src_x) as f64 / (src_w.max(1) as f64);
     let ny = (phys_y - src_y) as f64 / (src_h.max(1) as f64);
     (nx, ny)
+}
+
+pub fn is_likely_black_frame(bgr: &[u8], w: u32, h: u32, stride: usize) -> bool {
+    if bgr.is_empty() || w == 0 || h == 0 {
+        return true;
+    }
+    let grid = build_change_grid(bgr, w, h, stride);
+    if grid.is_empty() {
+        return true;
+    }
+    let max_lum = grid.iter().copied().max().unwrap_or(0);
+    max_lum == 0
 }
 
 fn build_change_grid(bgr: &[u8], w: u32, h: u32, stride: usize) -> Vec<u8> {
@@ -642,7 +665,7 @@ fn capture_region_bgr24(
 
         let stride = (((dst_w as usize) * 3 + 3) / 4) * 4;
         let mut pixels = vec![0u8; stride * (dst_h as usize)];
-        let lines = if blt_ok {
+        let mut lines = if blt_ok {
             GetDIBits(
                 hdc_dst,
                 hbm_dst,
@@ -655,6 +678,37 @@ fn capture_region_bgr24(
         } else {
             0
         };
+
+        // Hardware-accelerated apps (Chrome/Spotify/Discord/Electron) can return an all-black frame
+        // from PrintWindow; transparently fall back to BitBlt from the screen rectangle.
+        if captured_window && lines > 0 && is_likely_black_frame(&pixels, dst_w, dst_h, stride) {
+            let rop = windows::Win32::Graphics::Gdi::ROP_CODE(SRCCOPY.0 | CAPTUREBLT);
+            if StretchBlt(
+                hdc_dst,
+                0,
+                0,
+                dst_w as i32,
+                dst_h as i32,
+                hdc_screen,
+                src_x,
+                src_y,
+                src_w,
+                src_h,
+                rop,
+            )
+            .as_bool()
+            {
+                lines = GetDIBits(
+                    hdc_dst,
+                    hbm_dst,
+                    0,
+                    dst_h,
+                    Some(pixels.as_mut_ptr() as *mut _),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+            }
+        }
 
         SelectObject(hdc_dst, old_dst);
         let _ = DeleteObject(hbm_dst);
@@ -796,5 +850,48 @@ mod tests {
         let frame = svc.capture_frame(None, None, None, true);
         assert!(!frame.ok);
         assert_eq!(frame.blocked_reason.as_deref(), Some("not_authorized"));
+    }
+
+    #[test]
+    fn black_frame_detector_flags_empty_and_zero_frames() {
+        let black = vec![0u8; 64 * 36 * 3];
+        assert!(is_likely_black_frame(&black, 64, 36, 64 * 3));
+        let bright = vec![120u8; 64 * 36 * 3];
+        assert!(!is_likely_black_frame(&bright, 64, 36, 64 * 3));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_real_desktop_capture_all_targets() {
+        use base64::Engine;
+        let svc = DesktopVisionService::new();
+        svc.configure(true, "observe", "monitor", "primary", Some(960));
+        for (kind, target) in [
+            ("monitor", "primary"),
+            ("monitor", "second"),
+            ("all", "all"),
+            ("window", "chrome"),
+            ("window", "spotify"),
+        ] {
+            let f = svc.capture_frame(Some(kind), Some(target), Some(960), true);
+            println!(
+                "LIVE_CAP kind={kind} target={target} ok={} label={} src=({},{},{}x{}) out={}x{} cap={}ms enc={}ms bytes={} chg={} err={:?}",
+                f.ok, f.target_label, f.src_x, f.src_y, f.src_w, f.src_h, f.width, f.height, f.capture_ms, f.encode_ms, f.byte_len, f.change_ratio, f.error
+            );
+            assert!(f.ok, "Capture failed for {kind}:{target}: {:?}", f.error);
+            let b64 = f.data_base64.expect("expected JPEG payload on forced capture");
+            let raw = base64::engine::general_purpose::STANDARD.decode(b64).expect("valid base64");
+            assert!(raw.len() > 200 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF, "invalid JPEG header");
+        }
+        // Delta skip check
+        let f1 = svc.capture_frame(Some("monitor"), Some("second"), Some(960), true);
+        let f2 = svc.capture_frame(Some("monitor"), Some("second"), Some(960), false);
+        println!("LIVE_DELTA f1_bytes={} f2_changed={} f2_bytes={} f2_chg={}", f1.byte_len, f2.changed, f2.byte_len, f2.change_ratio);
+        // Immediate stop clears state
+        let stopped = svc.stop();
+        assert!(!stopped.authorized);
+        assert_eq!(stopped.mode, "idle");
+        let after = svc.capture_frame(Some("monitor"), Some("primary"), None, true);
+        assert!(!after.ok && after.blocked_reason.as_deref() == Some("not_authorized"));
     }
 }

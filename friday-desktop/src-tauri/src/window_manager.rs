@@ -12,7 +12,27 @@
 
 use crate::workspace_monitor::enumerate_monitors_native;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+static PREV_WINDOW_STATE: OnceLock<Mutex<HashMap<isize, ([i32; 4], bool)>>> = OnceLock::new();
+
+fn remember_window_state(hwnd: isize, bounds: [i32; 4], was_maximized: bool) {
+    // Never overwrite previous good bounds with minimized Win32 (-32000,-32000) placeholders
+    if bounds[0] <= -30000 || bounds[1] <= -30000 || bounds[2] <= 50 || bounds[3] <= 50 {
+        return;
+    }
+    let map = PREV_WINDOW_STATE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(hwnd, (bounds, was_maximized));
+    }
+}
+
+fn take_previous_window_state(hwnd: isize) -> Option<([i32; 4], bool)> {
+    let map = PREV_WINDOW_STATE.get_or_init(|| Mutex::new(HashMap::new()));
+    map.lock().ok().and_then(|mut g| g.remove(&hwnd))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -563,6 +583,8 @@ pub fn manage_window(
                 )
             }
             "maximize" => {
+                let was_max_prev = unsafe { IsZoomed(hwnd).as_bool() };
+                remember_window_state(target.hwnd, [target.x, target.y, target.width, target.height], was_max_prev);
                 unsafe {
                     if let Some(m_q) = target_monitor {
                         if let Some(mon) = resolve_monitor_selector(&mon_summary.monitors, m_q) {
@@ -598,6 +620,48 @@ pub fn manage_window(
                 let ok_r = unsafe { !IsIconic(hwnd).as_bool() && !IsZoomed(hwnd).as_bool() };
                 (ok_r, ok_r, format!("Restored {}.", target.title))
             }
+            "restore_previous" => {
+                let Some(([px, py, pw, ph], prev_max)) = take_previous_window_state(target.hwnd) else {
+                    return WindowActionResult {
+                        ok: false,
+                        verified: false,
+                        action: act,
+                        status: "no_previous_position".to_string(),
+                        message: format!("No previous saved position recorded for {}.", target.title),
+                        hwnd: Some(target.hwnd),
+                        window_title: Some(target.title),
+                        monitor_id: Some(target.monitor_id),
+                        monitor_label: Some(target.monitor_label),
+                        bounds: Some([target.x, target.y, target.width, target.height]),
+                        minimized: target.minimized,
+                        maximized: target.maximized,
+                        duration_ms: t0.elapsed().as_millis() as u64,
+                    };
+                };
+                unsafe {
+                    if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let _ = SetWindowPos(hwnd, None, px, py, pw, ph, SWP_NOZORDER);
+                    if prev_max {
+                        let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                    }
+                }
+                let _ = force_foreground_window(hwnd);
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                let mut r_after = RECT::default();
+                let _ = unsafe { GetWindowRect(hwnd, &mut r_after) };
+                let ok_pos = (r_after.left - px).abs() <= 24 && (r_after.top - py).abs() <= 24;
+                (
+                    ok_pos,
+                    ok_pos,
+                    if ok_pos {
+                        format!("Restored {} to its previous position ({px},{py} {pw}×{ph}).", target.title)
+                    } else {
+                        format!("Attempted to restore {}, final bounds differed.", target.title)
+                    },
+                )
+            }
             "move_to_monitor" | "snap" => {
                 let m_query = target_monitor.unwrap_or(if act == "snap" { "primary" } else { "other" });
                 let Some(dest_mon) = resolve_monitor_selector(&mon_summary.monitors, m_query) else {
@@ -618,6 +682,7 @@ pub fn manage_window(
                     };
                 };
                 let was_max = unsafe { IsZoomed(hwnd).as_bool() };
+                remember_window_state(target.hwnd, [target.x, target.y, target.width, target.height], was_max);
                 unsafe {
                     if was_max || IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -660,6 +725,12 @@ pub fn manage_window(
             "resize" => {
                 let mut r_cur = RECT::default();
                 let _ = unsafe { GetWindowRect(hwnd, &mut r_cur) };
+                let was_max_prev = unsafe { IsZoomed(hwnd).as_bool() };
+                remember_window_state(
+                    target.hwnd,
+                    [r_cur.left, r_cur.top, r_cur.right - r_cur.left, r_cur.bottom - r_cur.top],
+                    was_max_prev,
+                );
                 let nx = x.unwrap_or(r_cur.left);
                 let ny = y.unwrap_or(r_cur.top);
                 let nw = width.unwrap_or((r_cur.right - r_cur.left).max(320)).max(160);
@@ -1542,5 +1613,62 @@ mod tests {
         });
         assert!(!res.ok);
         assert_eq!(res.status, "blocked_unauthorized");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_real_multi_monitor_window_and_uia_validation() {
+        let mons = list_monitors_detailed();
+        println!("LIVE_MONITORS count={} vd=({},{},{}x{}) latency={}ms", mons.monitors.len(), mons.virtual_desktop.x, mons.virtual_desktop.y, mons.virtual_desktop.width, mons.virtual_desktop.height, mons.capture_latency_ms);
+        assert!(mons.monitors.len() >= 2, "expected dual monitors");
+
+        let wins = list_windows_detailed();
+        println!("LIVE_WINDOWS count={}", wins.len());
+        let spotify = wins.iter().find(|w| w.exe_name.eq_ignore_ascii_case("spotify")).cloned();
+        let chrome = wins.iter().find(|w| w.exe_name.eq_ignore_ascii_case("chrome")).cloned();
+
+        // Real Spotify move to Monitor 1 -> verify -> restore_previous back to Monitor 2!
+        if let Some(sp) = spotify {
+            let orig_mon = sp.monitor_id.clone();
+            let orig_bounds = [sp.x, sp.y, sp.width, sp.height];
+            let orig_max = sp.maximized;
+            println!("SPOTIFY_ORIG mon={} bounds={:?} max={}", orig_mon, orig_bounds, orig_max);
+
+            let mv = manage_window(Some(sp.hwnd), None, "move_to_monitor", Some("primary"), None, None, None, None, None);
+            println!("SPOTIFY_MOVE_PRIMARY ok={} ver={} mon={:?} bounds={:?} ms={}", mv.ok, mv.verified, mv.monitor_label, mv.bounds, mv.duration_ms);
+            assert!(mv.ok && mv.verified);
+
+            let rst = manage_window(Some(sp.hwnd), None, "restore_previous", None, None, None, None, None, None);
+            println!("SPOTIFY_RESTORE ok={} ver={} mon={:?} bounds={:?} max={} ms={}", rst.ok, rst.verified, rst.monitor_label, rst.bounds, rst.maximized, rst.duration_ms);
+            assert!(rst.ok && rst.verified);
+
+            // Real UIA inspection on Spotify
+            let ui = inspect_ui_elements(Some(sp.hwnd), None, 40);
+            println!("SPOTIFY_UIA ok={} count={} trunc={} ms={} err={:?}", ui.ok, ui.element_count, ui.truncated, ui.duration_ms, ui.error);
+            assert!(ui.ok);
+
+            // Stale fingerprint MUST be rejected before clicking!
+            let stale = click_ui_element(Some(sp.hwnd), None, "Play", Some("stale:0,0,1x1"));
+            println!("STALE_CHECK ok={} status={} reason={:?}", stale.ok, stale.status, stale.blocked_reason);
+            assert!(!stale.ok && stale.status == "stale_geometry");
+        }
+
+        // Real Chrome snap left_half on Monitor 1 -> verify -> restore_previous!
+        if let Some(ch) = chrome {
+            let orig_bounds = [ch.x, ch.y, ch.width, ch.height];
+            println!("CHROME_ORIG mon={} bounds={:?} max={}", ch.monitor_label, orig_bounds, ch.maximized);
+
+            let sn = manage_window(Some(ch.hwnd), None, "snap", Some("primary"), Some("left_half"), None, None, None, None);
+            println!("CHROME_SNAP_LEFT ok={} ver={} bounds={:?} ms={}", sn.ok, sn.verified, sn.bounds, sn.duration_ms);
+            assert!(sn.ok && sn.verified);
+
+            let rst = manage_window(Some(ch.hwnd), None, "restore_previous", None, None, None, None, None, None);
+            println!("CHROME_RESTORE ok={} ver={} bounds={:?} max={} ms={}", rst.ok, rst.verified, rst.bounds, rst.maximized, rst.duration_ms);
+            assert!(rst.ok && rst.verified);
+
+            let ui = inspect_ui_elements(Some(ch.hwnd), None, 40);
+            println!("CHROME_UIA ok={} count={} trunc={} ms={} err={:?}", ui.ok, ui.element_count, ui.truncated, ui.duration_ms, ui.error);
+            assert!(ui.ok);
+        }
     }
 }

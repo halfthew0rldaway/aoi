@@ -11,10 +11,25 @@ from __future__ import annotations
 import importlib.util
 import ipaddress
 import os
+import re
 import socket
 import time
 from typing import Any
 from urllib.parse import urlparse
+
+
+def _is_ip_public(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return bool(
+        ip_obj.is_global
+        and not ip_obj.is_private
+        and not ip_obj.is_loopback
+        and not ip_obj.is_link_local
+        and not ip_obj.is_multicast
+        and not ip_obj.is_reserved
+        and not ip_obj.is_unspecified
+    )
 
 
 def _is_safe_http_url(raw_url: str) -> tuple[bool, str]:
@@ -24,23 +39,37 @@ def _is_safe_http_url(raw_url: str) -> tuple[bool, str]:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
         return False, f"Blocked scheme: {parsed.scheme or 'none'}"
-    host = (parsed.hostname or "").strip().lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         return False, "Missing hostname"
-    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local") or host.endswith(".localhost"):
         return False, "Loopback/local addresses are blocked by SSRF guard"
+    # Reject decimal/hex/octal obfuscated IPv4 literals (e.g. http://2130706433/, 0x7f000001, 0177.0.0.1)
+    if re.fullmatch(r"(?:0x[0-9a-f]+|\d+)", host):
+        return False, "Numeric IP literal obfuscation is blocked by SSRF guard"
+    if re.fullmatch(r"[0-9a-fx.]+", host) and all(
+        (p.startswith("0x") or (p.startswith("0") and len(p) > 1)) or p.isdigit()
+        for p in host.split(".")
+        if p
+    ):
+        if any(p.startswith("0x") or (p.startswith("0") and len(p) > 1) for p in host.split(".") if p):
+            return False, "Octal/hex IP literal obfuscation is blocked by SSRF guard"
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return False, "Private IP addresses are blocked by SSRF guard"
+        if not _is_ip_public(ip):
+            return False, "Non-public IP addresses are blocked by SSRF guard"
+        return True, url
     except ValueError:
-        try:
-            resolved = socket.gethostbyname(host)
-            ip = ipaddress.ip_address(resolved)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-                return False, "Resolved host points to a private/loopback address"
-        except OSError:
-            pass
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr = info[4][0]
+            ip = ipaddress.ip_address(addr.split("%", 1)[0])
+            if not _is_ip_public(ip):
+                return False, "Resolved host points to a non-public address"
+    except OSError:
+        pass
     return True, url
 
 
@@ -125,7 +154,31 @@ async def navigate_and_extract(
                 page = await context.new_page()
 
             try:
+                blocked_redirect: list[str] = []
+
+                async def _ssrf_route_guard(route: Any) -> None:
+                    req_url = str(route.request.url or "")
+                    if route.request.is_navigation_request() or req_url.startswith(("http://", "https://", "file://", "ftp://")):
+                        ok_u, why = _is_safe_http_url(req_url)
+                        if not ok_u:
+                            if route.request.is_navigation_request():
+                                blocked_redirect.append(f"{req_url}: {why}")
+                            await route.abort("blockedbyclient")
+                            return
+                    await route.continue_()
+
+                await page.route("**/*", _ssrf_route_guard)
                 await page.goto(reason_or_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                final_url = page.url
+                final_ok, final_why = _is_safe_http_url(final_url)
+                if blocked_redirect or not final_ok:
+                    return {
+                        "ok": False,
+                        "adapter": "playwright",
+                        "status": "blocked_ssrf_redirect",
+                        "error": blocked_redirect[0] if blocked_redirect else final_why,
+                        "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    }
                 title = await page.title()
                 body_text = await page.evaluate(
                     "() => (document.body?.innerText || '').replace(/\\s+/g, ' ').trim()"
@@ -133,7 +186,6 @@ async def navigate_and_extract(
                 links = await page.evaluate(
                     "() => Array.from(document.querySelectorAll('a[href]')).slice(0, 12).map(a => ({text: (a.innerText||'').trim().slice(0,80), href: a.href}))"
                 )
-                final_url = page.url
                 return {
                     "ok": True,
                     "adapter": "playwright_cdp" if cdp_url else "playwright_chrome",

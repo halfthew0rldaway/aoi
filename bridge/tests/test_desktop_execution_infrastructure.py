@@ -55,6 +55,16 @@ def test_parse_window_and_monitor_commands_deterministic() -> None:
     assert this_win.target_app == "active"
     assert this_win.target_monitor == "right"
 
+    show_right = parse_window_or_monitor_command("Show the right monitor.")
+    assert show_right is not None
+    assert show_right.action == "list_windows"
+    assert show_right.target_monitor == "right"
+
+    restore_prev = parse_window_or_monitor_command("Restore Spotify to its previous position.")
+    assert restore_prev is not None
+    assert restore_prev.action == "restore_previous"
+    assert restore_prev.target_app == "spotify"
+
     # Cross-device isolation: Fedora utterances must NOT hit Windows window parser
     assert parse_window_or_monitor_command("Move Spotify to my Fedora laptop") is None
 
@@ -86,6 +96,11 @@ def test_playwright_ssrf_guards_and_probe() -> None:
     assert _is_safe_http_url("http://127.0.0.1:8080")[0] is False
     assert _is_safe_http_url("http://localhost:3000")[0] is False
     assert _is_safe_http_url("http://192.168.1.1")[0] is False
+    assert _is_safe_http_url("http://2130706433/")[0] is False
+    assert _is_safe_http_url("http://0x7f000001/")[0] is False
+    assert _is_safe_http_url("http://0177.0.0.1/")[0] is False
+    assert _is_safe_http_url("http://[::ffff:127.0.0.1]/")[0] is False
+    assert _is_safe_http_url("http://169.254.169.254/latest/meta-data/")[0] is False
     assert _is_safe_http_url("file:///etc/passwd")[0] is False
     st = probe_playwright_status()
     assert "playwright_installed" in st

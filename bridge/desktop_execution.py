@@ -265,8 +265,11 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             progress_text="Checking connected displays and DPI layout…",
         )
 
-    # 2. What's running/open on a specific display ("what is open on display 2", "show what's on my right monitor")
-    m_whats = re.search(rf"(?:what(?:'s| is)\s+(?:open|running)\s+on|show\s+me\s+what(?:'s| is)\s+(?:open|running)\s+on|look\s+at|show)\s+{_MONITOR_PAT}", low)
+    # 2. What's running/open on a specific display ("what is open on display 2", "show the right monitor")
+    m_whats = re.search(
+        rf"(?:what(?:'s| is)\s+(?:open|running)\s+on|show\s+me\s+what(?:'s| is)\s+(?:open|running)\s+on|look\s+at|show)\s+(?:the\s+)?{_MONITOR_PAT}",
+        low,
+    )
     if m_whats and "move" not in low and "put" not in low and not re.search(r"^(?:please\s+)?open\b", low):
         mon = _normalize_monitor_phrase(m_whats.group("mon"))
         return WindowCommandIntent(
@@ -327,6 +330,15 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             target_app=app,
             human_label=f"Minimize {friendly}",
             progress_text=f"Minimizing {friendly}…",
+        )
+    if re.search(r"\b(?:restore|put|move)\b.*\b(?:previous|original|last)\s+(?:position|place|bounds|monitor|display|screen)\b", low) or re.search(r"\bput\b.+\bback\b", low):
+        app = _extract_app_name(low, active_app)
+        friendly = _friendly_app_label(app)
+        return WindowCommandIntent(
+            action="restore_previous",
+            target_app=app,
+            human_label=f"Restore {friendly} position",
+            progress_text=f"Restoring {friendly} to its previous monitor and bounds…",
         )
     if re.match(r"^(?:please\s+)?restore\b", low) and "tab" not in low and "backup" not in low:
         app = _extract_app_name(low, active_app)
