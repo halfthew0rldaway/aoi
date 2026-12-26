@@ -2480,7 +2480,10 @@ async fn local_spotify_play(
                 candidates,
                 selected_track: None,
                 playback_state: "failed".to_string(),
-                playback_dispatch_result: Some(ui_res.detail),
+                playback_dispatch_result: Some(format!(
+                    "{}|search_input_found={}",
+                    ui_res.detail, ui_res.search_input_found
+                )),
                 gsmtc_verification_result: None,
                 needs_ocr_fallback,
                 total_ms: t0.elapsed().as_millis() as u64,
@@ -2510,7 +2513,10 @@ async fn local_spotify_play(
                 candidates,
                 selected_track: None,
                 playback_state: if !has_cands { "searching" } else { "candidates_ready" }.to_string(),
-                playback_dispatch_result: Some(ui_res.detail),
+                playback_dispatch_result: Some(format!(
+                    "{}|search_input_found={}",
+                    ui_res.detail, ui_res.search_input_found
+                )),
                 gsmtc_verification_result: None,
                 needs_ocr_fallback,
                 total_ms: t0.elapsed().as_millis() as u64,

@@ -664,7 +664,10 @@ pub fn matches_spotify_media(query: &str, title: &str, artist: &str) -> bool {
 
 /// Detect non-standard version markers so "Play Red by Taylor Swift" prefers the standard recording.
 pub fn detect_version_tag(title: &str) -> &'static str {
-    let low = title.to_ascii_lowercase();
+    let low = title
+        .replace('\u{2019}', "'")
+        .replace('\u{2018}', "'")
+        .to_ascii_lowercase();
     if low.contains("taylor's version") || low.contains("taylors version") {
         "taylors_version"
     } else if low.contains("cma awards") || low.contains("live") || low.contains("concert") || low.contains("performance") {
@@ -826,6 +829,7 @@ public class SpDesktop {{
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
 }}
 "@
 $sp = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
@@ -839,7 +843,11 @@ if ([SpDesktop]::IsIconic($hwnd)) {{
   Start-Sleep -Milliseconds 350
 }}
 [SpDesktop]::SetForegroundWindow($hwnd) | Out-Null
-Start-Sleep -Milliseconds 180
+Start-Sleep -Milliseconds 200
+# Wake Chromium/CEF accessibility tree (without WM_GETOBJECT Spotify exposes ~25 nodes / 0 buttons)
+$a11yRes = [IntPtr]::Zero
+[SpDesktop]::SendMessageTimeout($hwnd, 0x003D, [IntPtr]::Zero, [IntPtr](-4), 2, 1000, [ref]$a11yRes) | Out-Null
+Start-Sleep -Milliseconds 300
 $winId = "hwnd:$($hwnd.ToInt64()):$($sp.MainWindowTitle)"
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
 if ($null -eq $root) {{
@@ -890,33 +898,45 @@ if ($r.Width -gt 4 -and $r.Height -gt 4) {{
   [SpDesktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 90
 }}
-# Clear existing query & type new query directly into Spotify's search field
+# Clear existing query & type via physical keyboard first (ValuePattern.SetValue silently no-ops on React inputs)
 [System.Windows.Forms.SendKeys]::SendWait('^a')
 Start-Sleep -Milliseconds 60
 [System.Windows.Forms.SendKeys]::SendWait('{{BACKSPACE}}')
-Start-Sleep -Milliseconds 60
+Start-Sleep -Milliseconds 80
+$escaped = $query -replace '([+^%~(){{\[\]}}])', '{{$1}}'
+[System.Windows.Forms.SendKeys]::SendWait($escaped)
 $vp = $null
-$typedOk = $false
-if ($box.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
-  try {{
-    $vp.SetValue($query)
-    $typedOk = $true
-  }} catch {{ $typedOk = $false }}
-}}
-if (-not $typedOk) {{
-  $escaped = $query -replace '([+^%~(){{\[\]}}])', '{{$1}}'
-  [System.Windows.Forms.SendKeys]::SendWait($escaped)
-  $typedOk = $true
+$typedOk = $true
+$hasVp = $box.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)
+if ($hasVp) {{
+  Start-Sleep -Milliseconds 120
+  $curVal = ([string]$vp.Current.Value).Trim()
+  if (-not $curVal -or $curVal.ToLowerInvariant() -ne $query.Trim().ToLowerInvariant()) {{
+    try {{
+      $vp.SetValue($query)
+      Start-Sleep -Milliseconds 120
+      $curVal2 = ([string]$vp.Current.Value).Trim()
+      if ($curVal2.ToLowerInvariant() -ne $query.Trim().ToLowerInvariant()) {{
+        $typedOk = $false
+      }}
+    }} catch {{
+      $typedOk = $false
+    }}
+  }}
 }}
 [System.Windows.Forms.SendKeys]::SendWait('{{ENTER}}')
-Start-Sleep -Milliseconds 900
+Start-Sleep -Milliseconds 1500
+# Refresh Chromium/CEF UIA tree after navigation
+[SpDesktop]::SendMessageTimeout($hwnd, 0x003D, [IntPtr]::Zero, [IntPtr](-4), 2, 1000, [ref]$a11yRes) | Out-Null
+Start-Sleep -Milliseconds 250
 
 $btnCond = New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
   [System.Windows.Automation.ControlType]::Button
 )
 $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-$cands = @()
+$rowCands = @()
+$cardCands = @()
 $seen = @{{}}
 foreach ($b in $btns) {{
   $nm = ([string]$b.Current.Name).Trim()
@@ -933,9 +953,25 @@ foreach ($b in $btns) {{
     $key = "$titlePart::$artistPart".ToLowerInvariant()
     if (-not $seen.ContainsKey($key)) {{
       $seen[$key] = $true
-      $cands += @{{ title=$titlePart; artist=$artistPart; controlName=$nm; source='spotify_desktop_uia' }}
-      if ($cands.Count -ge 8) {{ break }}
+      $br = $b.Current.BoundingRectangle
+      $item = @{{ title=$titlePart; artist=$artistPart; controlName=$nm; source='spotify_desktop_uia' }}
+      if ($br.Height -ge 55) {{
+        $rowCands += $item
+      }} else {{
+        $cardCands += $item
+      }}
     }}
+  }}
+}}
+$cands = @()
+foreach ($it in $rowCands) {{
+  $cands += $it
+  if ($cands.Count -ge 24) {{ break }}
+}}
+if ($cands.Count -lt 8) {{
+  foreach ($it in $cardCands) {{
+    $cands += $it
+    if ($cands.Count -ge 24) {{ break }}
   }}
 }}
 @{{ windowFound=$true; windowIdentity=$winId; searchInputFound=$true; typedQuery=$typedOk; needsOcrFallback=($cands.Count -eq 0); candidates=$cands; detail="found_$($cands.Count)_uia_candidates" }} | ConvertTo-Json -Compress -Depth 4
@@ -1009,14 +1045,19 @@ $btnCond = New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.ControlType]::Button
 )
 $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+$bestBtn = $null
 foreach ($b in $btns) {{
   if (([string]$b.Current.Name).Trim() -eq $targetName) {{
-    $pat = $null
-    if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {{
-      $pat.Invoke()
-      Write-Output "INVOKED:$targetName"
-      exit 0
-    }}
+    if ($b.Current.BoundingRectangle.Height -ge 55) {{ $bestBtn = $b; break }}
+    if ($null -eq $bestBtn) {{ $bestBtn = $b }}
+  }}
+}}
+if ($null -ne $bestBtn) {{
+  $pat = $null
+  if ($bestBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {{
+    $pat.Invoke()
+    Write-Output "INVOKED:$targetName"
+    exit 0
   }}
 }}
 Write-Output 'BTN_NOT_FOUND'
@@ -1215,6 +1256,7 @@ mod tests {
         let (idx_tie, _, dec_tie) =
             select_spotify_candidate("Red", Some("Taylor Swift"), Some("Red"), &tie_cands);
         assert_eq!(dec_tie, "ambiguous");
+        assert_eq!(detect_version_tag("Red (Taylor\u{2019}s Version)"), "taylors_version");
         assert_eq!(idx_tie, None);
     }
 }

@@ -515,7 +515,9 @@ def test_multi_instruction_priority_conflict_lock_and_milestone_progress(tmp_pat
         st.tasks[t_gui.task_id] = t_gui
         st.active_task_id = t_gui.task_id
         await coord._advance_task(t_gui)
-        await asyncio.sleep(0.18)
+        deadline = asyncio.get_running_loop().time() + 2.0
+        while t_gui.status != "verified" and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.05)
         assert gui_peak == 1
         assert t_gui.status == "verified"
 

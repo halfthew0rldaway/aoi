@@ -1334,7 +1334,7 @@ export class FridayVoiceController {
         this.emit({
           state: "listening",
           activeSessionId: typeof res.session_id === "string" ? res.session_id : this.snapshot.activeSessionId,
-          engineUsed: "sherpa_onnx_en",
+          engineUsed: this.snapshot.engineUsed || "deepgram_nova3",
           errorText: null,
         });
         return;

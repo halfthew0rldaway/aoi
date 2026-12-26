@@ -10,8 +10,8 @@ describe("Friday Voice Intelligence Upgrade (Multi-Stream & Context Routing)", (
       onTaskUpdated: () => {},
       onDialogue: () => {},
     });
-    // Simple single-app launches execute on the instant Tier-1 local path and sync appContext
-    expect(client.shouldHandle("Open Spotify.")).toBe(false);
+    // Single-app launches route through Coordinator so multi-turn app context continuity is preserved
+    expect(client.shouldHandle("Open Spotify.")).toBe(true);
     // Contextual playback, target switching, follow-ups, lyrics search, and concurrent checks go to Coordinator
     expect(client.shouldHandle("Play Alkaleri.")).toBe(true);
     expect(client.shouldHandle("Play Alkaleri on YouTube.")).toBe(true);

@@ -502,7 +502,7 @@ async def close_music_http_client() -> None:
 
 def detect_track_version_tag(title: str) -> str:
     """Classify track version markers so standard studio recordings win over live/variant editions."""
-    low = (title or "").lower()
+    low = (title or "").replace("\u2019", "'").replace("\u2018", "'").lower()
     if "taylor's version" in low or "taylors version" in low:
         return "taylors_version"
     if any(k in low for k in ("cma awards", "live", "concert", "performance", "session")):

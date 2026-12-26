@@ -22,7 +22,7 @@ describe("DesktopConversationClient (Friday 3.0)", () => {
     expect(client.shouldHandle("Hey Friday, can you investigate why my PC is running slowly?")).toBe(true);
     expect(client.shouldHandle("Figure out why my network is unstable")).toBe(true);
     expect(client.shouldHandle("Continue where we left off")).toBe(true);
-    expect(client.shouldHandle("Open Spotify")).toBe(false);
+    expect(client.shouldHandle("Open Spotify")).toBe(true);
 
     const observedPosts: Array<Record<string, unknown>> = [];
     vi.spyOn(desktopBridge, "getLocalDeviceMetrics").mockResolvedValue({
