@@ -212,6 +212,7 @@ const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
   "failed",
   "cancelled",
   "superseded",
+  "partially_completed",
 ]);
 
 /**
@@ -221,7 +222,7 @@ const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
 export function normalizeRepeatedCommand(raw: string): string {
   let clean = (raw || "").trim().replace(/\s+/g, " ");
   clean = clean.replace(
-    /^(?:okay|ok|hey|alright|well|um|uh)[,.\s—–-]+\s*(?=(?:open|launch|start|switch|focus|play|pause|stop|find|search|close|mute|unmute)\b)/i,
+    /^(?:(?:and|then|also|so|now|okay|ok|hey|alright|well|um|uh)[,.\s—–-]+\s*)+(?=(?:open|launch|start|switch|focus|play|pause|stop|find|search|google|close|mute|unmute|please|in\s+chrome|on\s+chrome)\b)/i,
     "",
   );
   const m = clean.match(
@@ -264,6 +265,14 @@ const LOCAL_WAKE_ACKS = [
   "Go ahead.",
   "Need something?",
   "Yeah, I'm here.",
+  "Hey — talk to me.",
+  "Yep, go for it.",
+  "Right here. What do you need?",
+  "All ears.",
+  "Ready when you are.",
+  "Yeah? What's the plan?",
+  "Got my attention. Go ahead.",
+  "Still here — what's next?",
 ];
 
 export interface ConversationClientCallbacks {
@@ -308,10 +317,10 @@ export class DesktopConversationClient {
     clientType: string;
   } | null = null;
 
-  public clearCompletedTasks(): void {
+  public clearCompletedTasks(includeLive = false): void {
     const active: CoordinatorTaskPlan[] = [];
     for (const [id, t] of Array.from(this.tasksById.entries())) {
-      if (TERMINAL_TASK_STATES.has(t.status)) {
+      if (includeLive || TERMINAL_TASK_STATES.has(t.status)) {
         this.tasksById.delete(id);
         this.clearedTaskIds.add(id);
         if (this.clearedTaskIds.size > 80) {
@@ -323,10 +332,10 @@ export class DesktopConversationClient {
       }
     }
     this.taskOrder = this.taskOrder.filter((id) => this.tasksById.has(id));
-    if (this.activeTask && TERMINAL_TASK_STATES.has(this.activeTask.status)) {
+    if (includeLive || (this.activeTask && TERMINAL_TASK_STATES.has(this.activeTask.status))) {
       this.activeTask = active[0] ?? null;
     }
-    if (!this.hasPendingApproval()) {
+    if (includeLive || !this.hasPendingApproval()) {
       this.pendingOptions = [];
     }
     this.streams = createInitialStreamsMap();
@@ -551,9 +560,13 @@ export class DesktopConversationClient {
         return true;
       }
     }
-    // Contextual Chrome/Browser follow-up ("Search for React documentation", "Open the first result")
+    // Explicit browser search follow-up ("In Chrome, please search for ...") even if appContext expired
+    if (/^(?:in|on)\s+(?:google\s+)?(?:chrome|edge|firefox)\b[,.\s]*(?:please\s+)?(?:search(?:\s+for)?|look\s+up|google)\b/i.test(clean)) {
+      return true;
+    }
+    // Contextual Chrome/Browser follow-up ("Search for React documentation", "And search for Taylor Swift", "Open the first result")
     if (!this.appContext?.expired && (activeApp.includes("chrome") || activeApp.includes("edge") || activeApp.includes("firefox"))) {
-      if (/^(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up|open\s+(?:the\s+)?(?:first|second|third)|summarize)\b/i.test(clean)) {
+      if (/^(?:(?:and|then|also|so|now|please)[,.\s]+)*(?:search(?:\s+for)?|look\s+up|google|open\s+(?:the\s+)?(?:first|second|third)|summarize)\b/i.test(clean)) {
         return true;
       }
     }

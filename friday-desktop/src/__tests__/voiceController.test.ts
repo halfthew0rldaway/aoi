@@ -336,11 +336,15 @@ describe("FridayVoiceController active-turn blink guard", () => {
     ctrl.clearPastJobs();
     expect(ctrl.getSnapshot().recentTasks).toEqual([]);
 
-    // Live running task must NOT be cleared by clearPastJobs
+    // Return-to-idle must NOT wipe a live running task, while explicit Clear cancels & wipes it
     const liveTask = { ...doneTask, task_id: "t-live", status: "running", findings_summary: "" };
     internal.emit({ state: "executing", activeTask: liveTask, activeTasks: [liveTask] });
-    ctrl.clearPastJobs();
+    internal.scheduleReturnToIdle(1200, internal.generation);
+    vi.advanceTimersByTime(1400);
     expect(ctrl.getSnapshot().activeTask?.task_id).toBe("t-live");
+    ctrl.clearPastJobs();
+    expect(ctrl.getSnapshot().activeTask).toBeNull();
+    expect(ctrl.getSnapshot().activeTasks).toEqual([]);
     ctrl.dispose();
   });
 
@@ -560,6 +564,97 @@ describe("FridayVoiceController active-turn blink guard", () => {
     expect(healthSpy).toHaveBeenCalledTimes(1);
     expect(internal.daemonReachable).toBe(true);
     expect(cmdSpy).toHaveBeenCalledWith("/control/start-listening", { reason: "push_to_talk" });
+    ctrl.dispose();
+  });
+
+  it("cancels and wipes sticky live tasks on clearPastJobs and fast-paths Chrome follow-up searches", async () => {
+    const { extractFastChromeSearchQuery } = await import("../lib/voiceController");
+    const { normalizeRepeatedCommand } = await import("../lib/conversationClient");
+
+    expect(normalizeRepeatedCommand("And search for Taylor Swift.")).toBe("search for Taylor Swift.");
+    expect(extractFastChromeSearchQuery("And search for Taylor Swift.", "Google Chrome")).toBe(
+      "Taylor Swift",
+    );
+    expect(extractFastChromeSearchQuery("And search for Taylor Swift.", "Spotify")).toBeNull();
+    expect(extractFastChromeSearchQuery("In Chrome, please search for React hooks.", "")).toBe(
+      "React hooks",
+    );
+    expect(extractFastChromeSearchQuery("Search for Red song", "Google Chrome")).toBeNull();
+    expect(extractFastChromeSearchQuery("Search for it.", "Google Chrome")).toBeNull();
+    expect(
+      extractFastChromeSearchQuery("And search for Taylor Swift on Spotify.", "Google Chrome"),
+    ).toBeNull();
+
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      voiceAutoSpeak: false,
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+    });
+    const internal = ctrl as unknown as {
+      conversationClient: {
+        cancelActiveTask: (modsOnly?: boolean) => Promise<void>;
+        clearCompletedTasks: (includeLive?: boolean) => void;
+        getAppContext: () => { last_launched_app: string; expired: boolean } | null;
+        submitUtterance: (...args: unknown[]) => Promise<unknown>;
+        syncAppContext: (...args: unknown[]) => Promise<void>;
+      };
+      executeInterpretedUtterance: (text: string, gen: number) => Promise<void>;
+      generation: number;
+      emit: (patch: Record<string, unknown>) => void;
+    };
+
+    // 1) clearPastJobs cancels and wipes live/sticky tasks
+    const cancelSpy = vi.spyOn(internal.conversationClient, "cancelActiveTask").mockResolvedValue();
+    const clearSpy = vi.spyOn(internal.conversationClient, "clearCompletedTasks");
+    internal.emit({
+      state: "executing",
+      activeTask: {
+        task_id: "task-sticky-1",
+        status: "executing",
+        goal: "Play Red",
+        plan_version: 1,
+        steps: [],
+      },
+      activeTasks: [
+        {
+          task_id: "task-sticky-1",
+          status: "executing",
+          goal: "Play Red",
+          plan_version: 1,
+          steps: [],
+        },
+      ],
+      pendingOptions: ["AriReda"],
+    });
+    ctrl.clearPastJobs();
+    expect(cancelSpy).toHaveBeenCalledWith(false);
+    expect(clearSpy).toHaveBeenCalledWith(true);
+    expect(ctrl.getSnapshot().activeTask).toBeNull();
+    expect(ctrl.getSnapshot().activeTasks).toEqual([]);
+    expect(ctrl.getSnapshot().pendingOptions).toEqual([]);
+
+    // 2) "And search for Taylor Swift." with Chrome active calls localOpenUrl without hitting coordinator LLM
+    vi.spyOn(internal.conversationClient, "getAppContext").mockReturnValue({
+      last_launched_app: "Google Chrome",
+      expired: false,
+    });
+    const submitSpy = vi.spyOn(internal.conversationClient, "submitUtterance");
+    vi.spyOn(internal.conversationClient, "syncAppContext").mockResolvedValue();
+    const openUrlSpy = vi.spyOn(desktopBridge, "localOpenUrl").mockResolvedValue({
+      ok: true,
+      status: "ok",
+      message: "Opened.",
+      capabilityId: "local.open_url",
+      provider: "native_local",
+      resolveMs: 1,
+      execMs: 2,
+      totalMs: 3,
+    });
+
+    await internal.executeInterpretedUtterance("And search for Taylor Swift.", internal.generation);
+    expect(openUrlSpy).toHaveBeenCalledWith("https://www.google.com/search?q=Taylor%20Swift");
+    expect(submitSpy).not.toHaveBeenCalled();
+    expect(ctrl.getSnapshot().state).toBe("completed");
     ctrl.dispose();
   });
 });

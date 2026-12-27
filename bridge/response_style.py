@@ -12,8 +12,26 @@ Separates everyday natural voice communication from technical diagnostic reporti
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass
 from typing import Literal
+
+_PICK_LOCK = threading.Lock()
+_LAST_PICK_INDEX: dict[str, int] = {}
+
+
+def _pick(key: str, options: tuple[str, ...]) -> str:
+    """Cycle naturally through response variants without immediate back-to-back repeats.
+
+    Starts at index 0 on the first call for deterministic baseline behavior.
+    """
+    if len(options) <= 1:
+        return options[0]
+    with _PICK_LOCK:
+        prev = _LAST_PICK_INDEX.get(key)
+        idx = 0 if prev is None else (prev + 1) % len(options)
+        _LAST_PICK_INDEX[key] = idx
+    return options[idx]
 
 ResponseStyle = Literal[
     "everyday",
@@ -119,9 +137,26 @@ class ResponseStylePolicy:
     @classmethod
     def format_app_opened(cls, app_name: str, *, already_open: bool = False) -> FormattedResponse:
         if already_open:
-            msg = f"{app_name} is ready."
+            msg = _pick(
+                "app_already_open",
+                (
+                    f"{app_name} is ready.",
+                    f"{app_name} is already up — brought it forward.",
+                    f"Switched over to {app_name}.",
+                    f"{app_name} is right in front of you.",
+                ),
+            )
         else:
-            msg = f"{app_name} is open."
+            msg = _pick(
+                "app_opened",
+                (
+                    f"{app_name} is open.",
+                    f"Got {app_name} up for you.",
+                    f"{app_name} is live. What's next?",
+                    f"Launched {app_name}.",
+                    f"There's {app_name}.",
+                ),
+            )
         return FormattedResponse(
             style="everyday",
             spoken_text=msg,
@@ -180,7 +215,15 @@ class ResponseStylePolicy:
             )
 
         if playback_confirmed:
-            spoken = f"Playing {label} on {target_app}."
+            spoken = _pick(
+                "media_playing",
+                (
+                    f"Playing {label} on {target_app}.",
+                    f"Got {label} going on {target_app}.",
+                    f"Now playing {label} in {target_app}.",
+                    f"Queued up {label} on {target_app} — enjoy.",
+                ),
+            )
             return FormattedResponse(
                 style="everyday",
                 spoken_text=spoken,
@@ -190,9 +233,23 @@ class ResponseStylePolicy:
 
         if opened_in_app:
             spoken = (
-                f"{target_app} received the request, but I couldn't confirm playback."
+                _pick(
+                    "media_spotify_unconfirmed",
+                    (
+                        f"{target_app} received the request, but I couldn't confirm playback.",
+                        f"I sent {label} to {target_app}, though playback hasn't confirmed yet.",
+                        f"{label} is queued in {target_app} — I'm waiting to confirm it's playing.",
+                    ),
+                )
                 if target_app.lower() == "spotify"
-                else f"Opened {label} in {target_app}."
+                else _pick(
+                    "media_opened",
+                    (
+                        f"Opened {label} in {target_app}.",
+                        f"Pulled up {label} in {target_app}.",
+                        f"{label} is open in {target_app}.",
+                    ),
+                )
             )
             return FormattedResponse(
                 style="ongoing",
@@ -212,27 +269,41 @@ class ResponseStylePolicy:
     @classmethod
     def format_media_control(cls, action: str, target_app: str | None = None, ok: bool = True) -> FormattedResponse:
         if not ok:
-            msg = "Nothing seems to be playing right now."
+            msg = _pick(
+                "media_nothing_playing",
+                (
+                    "Nothing seems to be playing right now.",
+                    "No active media to control at the moment.",
+                    "Looks like nothing is playing right now.",
+                ),
+            )
             return FormattedResponse(style="failure", spoken_text=msg, display_text=msg)
         app_suffix = f" on {target_app}" if target_app else ""
         if action == "next":
-            msg = f"Skipped{app_suffix}."
+            msg = _pick("media_next", (f"Skipped{app_suffix}.", f"Next track{app_suffix}.", f"Moved ahead{app_suffix}.", f"Skipping that one{app_suffix}."))
         elif action == "previous":
-            msg = f"Back to the previous track{app_suffix}."
+            msg = _pick("media_prev", (f"Back to the previous track{app_suffix}.", f"Rewound to the last song{app_suffix}.", f"Going back one{app_suffix}."))
         elif action == "pause":
-            msg = f"Paused{app_suffix}."
+            msg = _pick("media_pause", (f"Paused{app_suffix}.", f"Holding playback{app_suffix}.", f"Music paused{app_suffix}."))
         elif action == "resume":
-            msg = f"Resumed{app_suffix}."
+            msg = _pick("media_resume", (f"Resumed{app_suffix}.", f"Back on{app_suffix}.", f"Picking it back up{app_suffix}."))
         else:
-            msg = "Done."
+            msg = _pick("media_done", ("Done.", "Sorted.", "All set."))
         return FormattedResponse(style="everyday", spoken_text=msg, display_text=msg)
 
     @classmethod
     def format_cancellation(cls, *, cancelled_goal: str = "", kept_count: int = 0) -> FormattedResponse:
         if kept_count > 0:
-            msg = "Stopped that. Your other task is still running."
+            msg = _pick(
+                "cancel_keep",
+                (
+                    "Stopped that. Your other task is still running.",
+                    "Cancelled that one — the rest is still going.",
+                    "Dropped it. Everything else stays on track.",
+                ),
+            )
         elif cancelled_goal:
-            msg = "Stopped."
+            msg = _pick("cancel_goal", ("Stopped.", "Cancelled that one.", "Alright, dropped it.", "Done — stopped that."))
         else:
-            msg = "Cancelled."
+            msg = _pick("cancel_plain", ("Cancelled.", "Cleared.", "Never mind then — stopped.", "Alright, cancelled."))
         return FormattedResponse(style="everyday", spoken_text=msg, display_text=msg)

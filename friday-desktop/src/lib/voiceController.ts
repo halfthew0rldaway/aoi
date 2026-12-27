@@ -404,6 +404,52 @@ export function normalizeVoiceMode(raw: unknown): VoiceCaptureMode {
   return "command";
 }
 
+const TERMINAL_VOICE_TASK_STATUSES: ReadonlySet<string> = new Set([
+  "verified",
+  "failed",
+  "cancelled",
+  "superseded",
+  "partially_completed",
+]);
+
+const CHROME_SEARCH_REPLIES: ReadonlyArray<(q: string) => string> = [
+  (q) => `Searching Google for ${q}.`,
+  (q) => `Pulled up ${q} in Chrome.`,
+  (q) => `On it — searching ${q}.`,
+  (q) => `Here's ${q} in Chrome.`,
+];
+let lastChromeSearchIdx = 0;
+
+export function extractFastChromeSearchQuery(raw: string, activeApp = ""): string | null {
+  const clean = (raw || "").trim().replace(/\s+/g, " ");
+  if (!clean) return null;
+  if (/\b(?:spotify|youtube|yt|vlc|soundcloud|apple\s+music|word|excel|discord)\b/i.test(clean)) {
+    return null;
+  }
+  const explicitBrowser =
+    /\b(?:in|on)\s+(?:google\s+)?(?:chrome|edge|firefox)\b/i.test(clean) ||
+    /^(?:(?:and|then|also|so|now|okay|ok|well|please|can\s+you|could\s+you)[,.\s]+)*google\s+/i.test(clean);
+  const appLower = (activeApp || "").toLowerCase();
+  const browserActive =
+    appLower.includes("chrome") || appLower.includes("edge") || appLower.includes("firefox");
+  if (!explicitBrowser && !browserActive) return null;
+  if (!explicitBrowser && /\b(?:song|track|album|playlist|lyrics|music|podcast)\b/i.test(clean)) {
+    return null;
+  }
+  const m = clean.match(
+    /^(?:(?:and|then|also|so|now|okay|ok|well|please|can\s+you|could\s+you|(?:in|on)\s+(?:google\s+)?(?:chrome|edge|firefox))[,.\s]+)*(?:search(?:\s+for)?|look\s+up|google)\s+(.+)$/i,
+  );
+  if (!m) return null;
+  const query = m[1]
+    .replace(/\s+(?:on|in)\s+(?:google\s+)?(?:chrome|edge|firefox|google|the\s+browser)\b/gi, "")
+    .replace(/\s+(?:please|for\s+me)\s*[.!?]*$/i, "")
+    .replace(/[.!?]+$/g, "")
+    .trim();
+  if (!query || query.length > 140) return null;
+  if (/^(?:it|that|this|them|her|him|one)$/i.test(query)) return null;
+  return query;
+}
+
 const ACTIVE_VOICE_TURN_STATES: ReadonlySet<VoiceState> = new Set<VoiceState>([
   "initializing_mic",
   "connecting_provider",
@@ -510,10 +556,9 @@ export class FridayVoiceController {
   }
 
   private finishedTurnClearPatch(clearTerminalActiveTask = true): Partial<VoiceSnapshot> {
-    const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
     const clearActive =
       clearTerminalActiveTask &&
-      Boolean(this.snapshot.activeTask && TERMINAL.has(this.snapshot.activeTask.status));
+      Boolean(this.snapshot.activeTask && TERMINAL_VOICE_TASK_STATUSES.has(this.snapshot.activeTask.status));
     return {
       partialTranscript: "",
       stableTranscript: "",
@@ -534,23 +579,25 @@ export class FridayVoiceController {
   }
 
   public clearPastJobs(): void {
-    const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
-    const liveSnapTask =
-      this.snapshot.activeTask && !TERMINAL.has(this.snapshot.activeTask.status)
-        ? this.snapshot.activeTask
-        : null;
+    const hasLiveTask =
+      this.conversationClient.hasLiveTask() ||
+      this.snapshot.activeTasks.some((t) => !TERMINAL_VOICE_TASK_STATUSES.has(t.status)) ||
+      Boolean(
+        this.snapshot.activeTask && !TERMINAL_VOICE_TASK_STATUSES.has(this.snapshot.activeTask.status),
+      );
+    if (hasLiveTask) {
+      void this.conversationClient.cancelActiveTask(false);
+    }
     this.clearIdleReturnTimer();
-    this.conversationClient.clearCompletedTasks();
+    this.conversationClient.clearCompletedTasks(true);
+    const keepVoice = isActiveVoiceTurnState(this.snapshot.state) && !this.snapshot.globallyMuted;
     this.emit({
       ...this.finishedTurnClearPatch(true),
-      ...(liveSnapTask ? { activeTask: liveSnapTask } : {}),
+      activeTask: null,
+      activeTasks: [],
       recentTasks: [],
-      ...(this.snapshot.state === "completed" ||
-      this.snapshot.state === "error" ||
-      this.snapshot.state === "cancelled" ||
-      this.snapshot.state === "interrupted"
-        ? { state: "idle", voiceSessionActive: false }
-        : {}),
+      pendingOptions: [],
+      ...(keepVoice ? {} : { state: "idle", voiceSessionActive: false }),
     });
   }
 
@@ -999,12 +1046,11 @@ export class FridayVoiceController {
 
   private scheduleReturnToIdle(delayMs: number, gen: number): void {
     this.clearIdleReturnTimer();
-    const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
     const effectiveDelay = delayMs;
     this.idleReturnTimer = globalThis.setTimeout(() => {
       this.idleReturnTimer = null;
       if (gen !== this.generation) return;
-      const hasLiveActive = this.snapshot.activeTasks.some((t) => !TERMINAL.has(t.status));
+      const hasLiveActive = this.snapshot.activeTasks.some((t) => !TERMINAL_VOICE_TASK_STATUSES.has(t.status));
       if (
         this.ttsPlaying ||
         this.activeReqId ||
@@ -2015,6 +2061,55 @@ export class FridayVoiceController {
 
     // Ensure one canonical conversationId across Coordinator, Chat, Personal OS, and TTS
     const canonicalConvId = await this.ensureCanonicalConversationId();
+
+    // ── Instant local Chrome/Google search fast-path (<0.3s, skips slow planning stall) ─
+    const activeCtx = this.conversationClient.getAppContext() ?? this.snapshot.appContext;
+    const activeAppLabel = !activeCtx?.expired
+      ? activeCtx?.last_launched_app || activeCtx?.task_bound_app || ""
+      : "";
+    const fastChromeQuery = !this.pendingConfirmationToken
+      ? extractFastChromeSearchQuery(text, activeAppLabel)
+      : null;
+    if (fastChromeQuery) {
+      this.lastTurnWasConversational = false;
+      this.turnClock?.mark("firstValidatedAction");
+      const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(fastChromeQuery)}`;
+      const res = await desktopBridge.localOpenUrl(searchUrl);
+      if (myGen !== this.generation) return;
+      if (res.ok !== false) {
+        void this.conversationClient.syncAppContext("Google Chrome", {
+          bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
+          action: "launched",
+          verified: true,
+          registeredProtocols: this.registeredProtocols,
+        });
+        const reply =
+          CHROME_SEARCH_REPLIES[lastChromeSearchIdx++ % CHROME_SEARCH_REPLIES.length](fastChromeQuery);
+        this.turnClock?.mark("intentDecision");
+        this.turnClock?.mark("firstVisibleResponse");
+        this.emit({
+          state: "completed",
+          voiceSessionActive: true,
+          responseText: reply,
+          errorText: null,
+          action: {
+            intent: "local.open_url",
+            actionLabel: `Search "${fastChromeQuery}" in Chrome`,
+            capability: "local.open_url",
+            verified: true,
+          },
+          lastLatencyMs: Math.round(performance.now() - t0),
+        });
+        if (this.settings.voiceAutoSpeak !== false) {
+          this.pendingClockRoute = "deterministic_pos";
+          this.enqueueSpeak(reply, myGen);
+        } else {
+          this.finalizeTurnClock("deterministic_pos");
+          this.scheduleReturnToIdle(2600, myGen);
+        }
+        return;
+      }
+    }
 
     // ── Friday 3.0 Coordinated Multi-Step Planning, App-Context Continuity & Live Follow-ups ─
     if (!this.pendingConfirmationToken && this.conversationClient.shouldHandle(text)) {
@@ -3287,11 +3382,14 @@ export class FridayVoiceController {
       let tailTimer: ReturnType<typeof setTimeout> | null = null;
       const stallTimer = globalThis.setTimeout(() => {
         if (!settled && !startedAudible) {
-          finish({ ok: false, fallbackToBatch: true, error: "TTS stream timed out." });
+          finish({ ok: false, fallbackToBatch: true, error: "TTS stream timed out." }, true);
         }
       }, 10000);
 
-      const finish = (res: { ok: boolean; fallbackToBatch: boolean; error?: string }) => {
+      const finish = (
+        res: { ok: boolean; fallbackToBatch: boolean; error?: string },
+        disconnectGain = false,
+      ) => {
         if (settled) return;
         settled = true;
         clearTimeout(stallTimer);
@@ -3303,29 +3401,35 @@ export class FridayVoiceController {
         if (this.currentPlaybackAbort === abortFn) this.currentPlaybackAbort = null;
         unlisten?.();
         unlisten = null;
-        try {
-          gainNode.disconnect();
-        } catch {}
+        // Disconnect immediately on cancel/barge-in/error; on natural completion let WebAudio drain cleanly.
+        if (disconnectGain) {
+          try {
+            gainNode.disconnect();
+          } catch {}
+        }
         resolve(res);
       };
 
-      const abortFn = () => finish({ ok: true, fallbackToBatch: false });
+      const abortFn = () => finish({ ok: true, fallbackToBatch: false }, true);
       this.currentPlaybackAbort = abortFn;
 
       void desktopBridge
         .listenTtsStreamChunk((chunk) => {
           if (chunk.streamId !== streamId || settled) return;
           if (gen !== this.generation || chunk.cancelled) {
-            finish({ ok: true, fallbackToBatch: false });
+            finish({ ok: true, fallbackToBatch: false }, true);
             return;
           }
           if (chunk.error) {
             const isNoStreamRoute = chunk.httpStatus === 404 || chunk.httpStatus === 405;
-            finish({
-              ok: false,
-              fallbackToBatch: isNoStreamRoute && !startedAudible,
-              error: chunk.error,
-            });
+            finish(
+              {
+                ok: false,
+                fallbackToBatch: isNoStreamRoute && !startedAudible,
+                error: chunk.error,
+              },
+              true,
+            );
             return;
           }
           if (chunk.pcmB64) {
@@ -3405,30 +3509,30 @@ export class FridayVoiceController {
                 }
               }
             } catch {
-              finish({ ok: false, fallbackToBatch: !startedAudible, error: "PCM decode error." });
+              finish({ ok: false, fallbackToBatch: !startedAudible, error: "PCM decode error." }, true);
               return;
             }
           }
           if (chunk.done) {
             if (!startedAudible || !lastNode) {
-              finish({ ok: false, fallbackToBatch: true });
+              finish({ ok: false, fallbackToBatch: true }, true);
               return;
             }
             const remainingMs = Math.max(0, (nextStartTime - ctx.currentTime) * 1000);
             if (remainingMs <= 12) {
-              finish({ ok: true, fallbackToBatch: false });
+              finish({ ok: true, fallbackToBatch: false }, false);
               return;
             }
             const tailNode = lastNode;
             const prevEnd = tailNode.onended;
             tailNode.onended = (ev) => {
               prevEnd?.call(tailNode, ev);
-              finish({ ok: true, fallbackToBatch: false });
+              finish({ ok: true, fallbackToBatch: false }, false);
             };
-            // Failsafe if AudioContext suspends or WebAudio misses tailNode.onended
+            // Failsafe if AudioContext suspends or WebAudio misses tailNode.onended (never cap natural replies at 8s)
             tailTimer = globalThis.setTimeout(
-              () => finish({ ok: true, fallbackToBatch: false }),
-              Math.max(200, Math.min(8000, Math.round(remainingMs + 400))),
+              () => finish({ ok: true, fallbackToBatch: false }, false),
+              Math.max(400, Math.min(45000, Math.round(remainingMs + 1500))),
             );
           }
         })
@@ -3448,11 +3552,11 @@ export class FridayVoiceController {
               conversationId: this.activeThreadId || "desktop-voice",
             })
             .catch(() => {
-              finish({ ok: false, fallbackToBatch: true });
+              finish({ ok: false, fallbackToBatch: true }, true);
             });
         })
         .catch(() => {
-          finish({ ok: false, fallbackToBatch: true });
+          finish({ ok: false, fallbackToBatch: true }, true);
         });
     });
   }
@@ -3906,8 +4010,7 @@ export class FridayVoiceController {
     if (type === "session_ended") {
       this.clearListenWatchdog();
       this.speculativeCoord.resetTurn();
-      const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
-      const hasLiveActive = this.snapshot.activeTasks.some((t) => !TERMINAL.has(t.status));
+      const hasLiveActive = this.snapshot.activeTasks.some((t) => !TERMINAL_VOICE_TASK_STATUSES.has(t.status));
       const keepActive =
         this.conversationClient.hasLiveTask() ||
         this.conversationClient.hasPendingApproval() ||

@@ -52,12 +52,12 @@ _GEO_ABBREV_RE = re.compile(r"\b(?:U\.K|U\.S|W\.I\.B)\.$", re.I)
 
 # Max spoken character budgets per category (natural spoken English: ~14 chars/sec)
 _CATEGORY_SPEECH_BUDGETS: dict[SpeechIntentCategory, tuple[int, int]] = {
-    # (max_chars, max_sentences)
-    "short_ack": (75, 2),
-    "simple_command": (110, 2),
-    "casual_conversation": (140, 2),
-    "contextual_followup": (160, 2),
-    "technical_question": (340, 3),
+    # (max_chars, max_sentences) — generous enough that natural answers never chop mid-thought
+    "short_ack": (100, 2),
+    "simple_command": (200, 3),
+    "casual_conversation": (260, 3),
+    "contextual_followup": (280, 4),
+    "technical_question": (420, 4),
     "important_warning": (680, 5),
     "detailed_explanation": (1500, 12),
 }

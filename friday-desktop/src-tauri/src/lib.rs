@@ -2557,10 +2557,11 @@ async fn local_spotify_play(
         dispatch_result = Some(ui_res.played_label.unwrap_or_else(|| ui_res.detail));
     }
 
-    // Bounded GSMTC verification polling (up to 3 checks over ~1.35s) to handle delayed Spotify acks.
+    // Bounded GSMTC verification polling (up to 8 checks over ~3.6s, returning immediately on match)
+    // to absorb Spotify buffering and delayed media-session updates without slowing fast starts.
     let mut media = pre_media;
     let mut playback_verified = false;
-    for _ in 0..3 {
+    for _ in 0..8 {
         tokio::time::sleep(std::time::Duration::from_millis(450)).await;
         media = win_native::query_native_media_state(Some("Spotify"));
         let matches_track = desktop_automation::matches_spotify_media(

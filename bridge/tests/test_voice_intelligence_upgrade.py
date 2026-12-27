@@ -399,15 +399,22 @@ def test_scenario_f_natural_response_policy_and_6_level_precedence() -> None:
         "An exception occurred during the application activation process."
     ) == "I couldn't open that app. Want me to try again?"
 
-    # Honest media phrasing: opened vs verified playback
+    # Honest media phrasing: opened vs verified playback (allows anti-repeat phrasing rotation)
     opened_only = ResponseStylePolicy.format_media_result(
         entity="Alkaleri", target_app="Spotify", ok=True, playback_confirmed=False, opened_in_app=True
     )
-    assert opened_only.spoken_text == "Spotify received the request, but I couldn't confirm playback."
+    assert "confirm" in opened_only.spoken_text.lower() or "waiting" in opened_only.spoken_text.lower()
+    assert "spotify" in opened_only.spoken_text.lower()
     playing = ResponseStylePolicy.format_media_result(
         entity="Alkaleri", target_app="Spotify", ok=True, playback_confirmed=True, opened_in_app=True
     )
-    assert playing.spoken_text == "Playing Alkaleri on Spotify."
+    assert "alkaleri" in playing.spoken_text.lower() and "spotify" in playing.spoken_text.lower()
+    assert playing.spoken_text in {
+        "Playing Alkaleri on Spotify.",
+        "Got Alkaleri going on Spotify.",
+        "Now playing Alkaleri in Spotify.",
+        "Queued up Alkaleri on Spotify — enjoy.",
+    }
 
     # Troubleshooting style preserves technical error detail when asked
     fail_everyday = ResponseStylePolicy.format_app_failed("Spotify", "ShellExecuteW code 2", user_text="Open Spotify")

@@ -67,7 +67,13 @@ export interface VoiceNotchStageProps {
 }
 
 const WAVE_WEIGHTS = [0.42, 0.78, 1.0, 0.84, 0.94, 0.66, 0.44];
-const TERMINAL_TASK_STATUSES = new Set(["verified", "failed", "cancelled", "superseded"]);
+const TERMINAL_TASK_STATUSES = new Set([
+  "verified",
+  "failed",
+  "cancelled",
+  "superseded",
+  "partially_completed",
+]);
 
 function statusLabelFor(mapped: NotchInteractionState, snap: VoiceSnapshot): string {
   switch (mapped) {
@@ -1157,18 +1163,23 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                   ? `${voiceSnap.activeTasks.length} running`
                   : `${timelineTasks.length} recent`}
               </span>
-              {onClearTasks && timelineTasks.some((t) => TERMINAL_TASK_STATUSES.has(t.status)) && (
-                <button
-                  type="button"
-                  className="fd-ms-action-btn"
-                  style={{ padding: "1px 6px", fontSize: 10 }}
-                  onClick={onClearTasks}
-                  title="Clear finished tasks"
-                  aria-label="Clear finished tasks"
-                >
-                  Clear
-                </button>
-              )}
+              {onClearTasks && timelineTasks.length > 0 && (() => {
+                const hasLiveTasks = timelineTasks.some((t) => !TERMINAL_TASK_STATUSES.has(t.status));
+                const clearLabel = hasLiveTasks ? "Clear all" : "Clear";
+                const clearTitle = hasLiveTasks ? "Cancel and clear all tasks" : "Clear finished tasks";
+                return (
+                  <button
+                    type="button"
+                    className="fd-ms-action-btn"
+                    style={{ padding: "1px 6px", fontSize: 10 }}
+                    onClick={onClearTasks}
+                    title={clearTitle}
+                    aria-label={clearTitle}
+                  >
+                    {clearLabel}
+                  </button>
+                );
+              })()}
             </div>
           </div>
 

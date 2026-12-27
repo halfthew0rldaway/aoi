@@ -258,9 +258,9 @@ class SherpaOnnxWakeWordEngine:
                 p_boost = round(max(1.20, kw_score - 0.10), 2)
                 p_thr = round(min(0.45, kw_thresh + 0.10), 2)
             else:
-                # Multi-word "hey friday" variants get generous boost for instant response
-                p_boost = round(min(2.35, kw_score + 0.25), 2)
-                p_thr = round(max(0.14, kw_thresh - 0.04), 2)
+                # Multi-word "hey friday" variants get generous boost for instant, quiet-voice response
+                p_boost = round(min(2.45, kw_score + 0.35), 2)
+                p_thr = round(max(0.12, kw_thresh - 0.07), 2)
             ln = encode_wake_phrase_tokens(
                 p,
                 bpe_model_path=bpe,

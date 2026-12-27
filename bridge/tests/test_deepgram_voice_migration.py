@@ -496,3 +496,48 @@ def test_backend_phonetic_resolver_preserves_youtube_over_unity_hub() -> None:
     assert out.clarification_prompt is None
 
 
+def test_double_clap_detector_fires_on_pair_and_ignores_noise_or_single() -> None:
+    from integrations.miniskydive.voice.daemon import detect_double_clap
+
+    # Quiet typing ignored
+    fired, lc, lf = detect_double_clap(rms=0.03, peak=0.22, now_mono=1.0, last_clap_mono=0.0, last_fire_mono=0.0)
+    assert (fired, lc, lf) == (False, 0.0, 0.0)
+
+    # Sustained loud music (low crest) ignored
+    fired, lc, lf = detect_double_clap(rms=0.45, peak=0.80, now_mono=1.2, last_clap_mono=0.0, last_fire_mono=0.0)
+    assert (fired, lc, lf) == (False, 0.0, 0.0)
+
+    # First sharp clap arms window without firing
+    fired, lc, lf = detect_double_clap(rms=0.08, peak=0.72, now_mono=2.0, last_clap_mono=0.0, last_fire_mono=0.0)
+    assert fired is False and lc == 2.0
+
+    # Immediate echo frame (<120ms refractory) does not self-trigger
+    fired, lc, lf = detect_double_clap(rms=0.08, peak=0.70, now_mono=2.05, last_clap_mono=lc, last_fire_mono=lf)
+    assert fired is False and lc == 2.0
+
+    # Second clap 300ms later fires and sets cooldown
+    fired, lc, lf = detect_double_clap(rms=0.08, peak=0.74, now_mono=2.30, last_clap_mono=lc, last_fire_mono=lf)
+    assert fired is True and lc == 0.0 and lf == 2.30
+
+    # Clap during 2.5s cooldown ignored
+    fired, lc, lf = detect_double_clap(rms=0.08, peak=0.74, now_mono=3.0, last_clap_mono=lc, last_fire_mono=lf)
+    assert fired is False and lc == 0.0 and lf == 2.30
+
+
+def test_response_style_varies_and_voice_policy_keeps_natural_sentences() -> None:
+    from bridge.response_style import ResponseStylePolicy, _LAST_PICK_INDEX
+    from bridge.voice_policy import _CATEGORY_SPEECH_BUDGETS
+
+    _LAST_PICK_INDEX.pop("app_opened", None)
+    r1 = ResponseStylePolicy.format_app_opened("Chrome").spoken_text
+    r2 = ResponseStylePolicy.format_app_opened("Chrome").spoken_text
+    r3 = ResponseStylePolicy.format_app_opened("Chrome").spoken_text
+    assert r1 == "Chrome is open."
+    assert len({r1, r2, r3}) == 3
+
+    assert _CATEGORY_SPEECH_BUDGETS["casual_conversation"][0] >= 240
+    assert _CATEGORY_SPEECH_BUDGETS["contextual_followup"][0] >= 260
+    assert _CATEGORY_SPEECH_BUDGETS["simple_command"][0] >= 180
+
+
+

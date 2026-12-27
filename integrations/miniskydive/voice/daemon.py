@@ -232,9 +232,46 @@ def wav_bytes_to_16k_float32(wav_bytes: bytes) -> np.ndarray:
     return resample_to_16k_mono(raw, sr, ch)
 
 
+def detect_double_clap(
+    *,
+    rms: float,
+    peak: float,
+    now_mono: float,
+    last_clap_mono: float,
+    last_fire_mono: float,
+    peak_threshold: float = 0.48,
+    crest_threshold: float = 3.4,
+    refractory_s: float = 0.12,
+    min_gap_s: float = 0.15,
+    max_gap_s: float = 0.65,
+    cooldown_s: float = 2.5,
+) -> tuple[bool, float, float]:
+    """Pure-NumPy impulse detector for deliberate double-clap wake (0% GPU).
+
+    Returns (fired, next_last_clap_mono, next_last_fire_mono).
+    Single claps, sustained music, and quiet typing never trigger.
+    """
+    if (last_fire_mono > 0.0 and (now_mono - last_fire_mono) < cooldown_s):
+        return False, 0.0, last_fire_mono
+    if last_clap_mono > 0.0 and (now_mono - last_clap_mono) > max_gap_s:
+        last_clap_mono = 0.0
+    crest = peak / max(rms, 0.005)
+    is_clap = peak >= peak_threshold and crest >= crest_threshold
+    if not is_clap:
+        return False, last_clap_mono, last_fire_mono
+    if last_clap_mono > 0.0:
+        dt = now_mono - last_clap_mono
+        if dt < refractory_s:
+            return False, last_clap_mono, last_fire_mono
+        if min_gap_s <= dt <= max_gap_s:
+            return True, 0.0, now_mono
+    return False, now_mono, last_fire_mono
+
+
 @dataclass
 class VoiceDaemonConfig:
     wake_enabled: bool = True
+    clap_enabled: bool = True
     mic_enabled: bool = True
     wake_phrase: str = "hey friday"
     sensitivity: float = 0.65
@@ -319,6 +356,8 @@ class VoiceDaemonCore:
         self._kws_needs_reset = False
         self._kws_frames_decoded = 0
         self._kws_frames_skipped = 0
+        self._last_clap_mono = 0.0
+        self._last_clap_fire_mono = 0.0
         self._last_emitted_mic_level_at = 0.0
         self._last_mic_error: str | None = None
         self._last_failure_reason: str | None = None
@@ -1429,15 +1468,47 @@ class VoiceDaemonCore:
                     events.append({"type": "partial_transcription", **payload})
             return events
 
-        # 3) Local-only acoustic wake-word spotting when idle/standby (adaptive VAD + post-TTS self-echo guard)
+        # 3) Local-only acoustic wake-word spotting + double-clap wake when idle/standby
         if (
             self._state in ("idle", "wake_listening")
-            and self.cfg.wake_enabled
             and self.cfg.mic_enabled
             and not self._mic_muted
             and not self._privacy_paused
             and now_perf >= self._kws_suppress_until
         ):
+            # Pure-NumPy double-clap trigger works immediately even while KWS model finishes preloading
+            if self.cfg.clap_enabled:
+                clap_fired, self._last_clap_mono, self._last_clap_fire_mono = detect_double_clap(
+                    rms=rms,
+                    peak=peak,
+                    now_mono=now_s,
+                    last_clap_mono=self._last_clap_mono,
+                    last_fire_mono=self._last_clap_fire_mono,
+                )
+                if clap_fired:
+                    self.metrics.wake_hits += 1
+                    self.metrics.last_wake_latency_ms = 0.1
+                    self._active_turn_id += 1
+                    self._session_id = f"sess-{self._active_turn_id}-{int(time.time())}"
+                    self._ptt_active = False
+                    self._state = "wake_detected"
+                    payload = {
+                        "phrase": "double clap",
+                        "confidence": 0.9,
+                        "detect_ms": 0.1,
+                        "is_local_only": True,
+                        "session_id": self._session_id,
+                        "ts_ms": int(time.time() * 1000),
+                    }
+                    self._last_wake_event = dict(payload)
+                    self._emit("wake_detected", payload)
+                    events.append({"type": "wake_detected", **payload})
+                    self._emit("session_started", {"reason": "double_clap", "silence_timeout_s": self.cfg.silence_timeout_s})
+                    self._begin_listening_unlocked(reason="double_clap", include_pre_roll=False)
+                    return events
+
+            if not self.cfg.wake_enabled:
+                return events
             # Skip standby KWS while the 3.3M ONNX model is still preloading so _inference_worker
             # never blocks on kws._lock, overflows frame_queue, or triggers a double-load storm!
             if not self.kws.is_loaded():
