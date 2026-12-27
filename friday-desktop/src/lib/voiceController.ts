@@ -788,6 +788,11 @@ export class FridayVoiceController {
     }
     this.emit(patch);
 
+    if (dlg.mode === "wake_ack") {
+      // Visual ack text only here — instant local chime fires right on wake_detected,
+      // and we never block or talk over the user with a ~3s remote VPS TTS ack.
+      return;
+    }
     const ownedByUs =
       !dlg.playback_owner_client_id || dlg.playback_owner_client_id === this.desktopClientId;
     if (ownedByUs && this.settings.voiceAutoSpeak !== false && dlg.speakable && dlg.spoken_text) {
@@ -3714,9 +3719,18 @@ export class FridayVoiceController {
       this.daemonReachable = true;
       this.emit({
         deviceUsed: typeof evt.device === "string" && evt.device ? evt.device : this.snapshot.deviceUsed,
-        errorText: this.snapshot.state === "error" ? null : this.snapshot.errorText,
+        errorText:
+          this.snapshot.state === "error" || this.snapshot.state === "provider_disconnected"
+            ? null
+            : this.snapshot.errorText,
         lastFailureReason: null,
-        state: this.snapshot.state === "error" ? "idle" : this.snapshot.state,
+        ...(this.snapshot.engineUsed === "daemon_unavailable"
+          ? { engineUsed: this.snapshot.sttProvider || "deepgram_nova3" }
+          : {}),
+        state:
+          this.snapshot.state === "error" || this.snapshot.state === "provider_disconnected"
+            ? "idle"
+            : this.snapshot.state,
       });
       void this.pollPrivacyPolicy();
       return;
@@ -3835,11 +3849,15 @@ export class FridayVoiceController {
     }
     if (type === "wake_detected") {
       this.clearIdleReturnTimer();
-      this.stopTtsPlayback("barge_in");
+      if (this.ttsPlaying || this.ttsQueue.length > 0) {
+        this.stopTtsPlayback("barge_in");
+      }
       this.generation += 1;
       const nextSess = typeof evt.session_id === "string" ? evt.session_id : `sess-${Date.now()}`;
       this.speculativeCoord.startSession(nextSess);
       const detectMs = typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null;
+      // Instant (<15ms) local chime + immediate visual ack — zero 3s remote TTS stall!
+      soundManager.playEvent("island.expand", this.settings);
       this.emit({
         ...this.finishedTurnClearPatch(true),
         state: "wake_detected",
@@ -3847,9 +3865,10 @@ export class FridayVoiceController {
         activeSessionId: nextSess,
         detectedLanguage: "en",
         engineUsed: "sherpa_onnx_kws",
+        wakeAckText: "Listening…",
         lastLatencyMs: detectMs,
       });
-      // Immediate varied wake acknowledgement ("Hmm? Yeah? Need a hand?") while mic stays hot!
+      // Non-blocking backend wake context ping (dialogue mode="wake_ack" skips remote TTS)
       void this.conversationClient.triggerWakeAcknowledgement({
         bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
         detectMs: detectMs ?? undefined,
@@ -3879,14 +3898,35 @@ export class FridayVoiceController {
       });
       return;
     }
+    if (type === "stt_fallback_activated") {
+      this.emit({
+        state: "listening",
+        engineUsed: String(evt.fallback || "local_sherpa"),
+        errorText: null,
+        lastFailureReason: null,
+      });
+      return;
+    }
     if (type === "provider_disconnected") {
       const errDetail = String(evt.error || "Deepgram provider disconnected");
+      const fallback = String(evt.fallback_policy || "").toLowerCase();
+      if (fallback === "local_sherpa") {
+        // Stay hot in listening while daemon seamlessly switches to local Sherpa ASR!
+        this.emit({
+          state: "listening",
+          engineUsed: "local_sherpa",
+          errorText: null,
+          lastFailureReason: errDetail,
+        });
+        return;
+      }
       this.emit({
         state: "provider_disconnected",
         errorText: errDetail,
         lastFailureReason: errDetail,
         micLevel: 0,
       });
+      this.scheduleReturnToIdle(1500, this.generation);
       return;
     }
     if (type === "speech_started") {

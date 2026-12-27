@@ -3723,7 +3723,15 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               voiceSnap={voiceSnap}
               mappedState={
                 voiceCtrlRef.current?.getNotchInteractionState({
-                  connectionUnavailable: voiceSnap.engineUsed === "daemon_unavailable",
+                  connectionUnavailable:
+                    voiceSnap.engineUsed === "daemon_unavailable" &&
+                    voiceSnap.state !== "listening" &&
+                    voiceSnap.state !== "speech_detected" &&
+                    voiceSnap.state !== "wake_detected" &&
+                    voiceSnap.state !== "connecting_provider" &&
+                    voiceSnap.state !== "thinking" &&
+                    voiceSnap.state !== "executing" &&
+                    voiceSnap.state !== "speaking",
                 }) ?? "idle"
               }
               settings={settings}

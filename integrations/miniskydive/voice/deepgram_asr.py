@@ -304,7 +304,7 @@ class DeepgramNova3DaemonASR:
             async with websockets.connect(
                 ws_url,
                 additional_headers={"Authorization": f"Token {api_key}"},
-                open_timeout=6.0,
+                open_timeout=3.5,
                 ping_interval=10.0,
                 close_timeout=2.0,
             ) as ws:

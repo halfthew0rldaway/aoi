@@ -723,7 +723,7 @@ impl VoiceDaemonBridge {
 
     pub async fn health(&self) -> VoiceDaemonHealth {
         let url = format!("{VOICE_DAEMON_BASE}/health");
-        match self.client.get(&url).timeout(Duration::from_millis(900)).send().await {
+        match self.client.get(&url).timeout(Duration::from_millis(2500)).send().await {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(v) = resp.json::<serde_json::Value>().await {
                     let active_channels = v
@@ -1259,12 +1259,13 @@ impl VoiceDaemonBridge {
         }
         let running = self.sse_running.clone();
         let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_millis(800))
+            .connect_timeout(Duration::from_millis(2000))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
         tauri::async_runtime::spawn(async move {
             let mut backoff_ms: u64 = 800;
+            let mut sse_fail_streak: u32 = 0;
             while running.load(Ordering::SeqCst) {
                 let Some(tok) = Self::load_token() else {
                     let _ = app.emit(
@@ -1283,6 +1284,7 @@ impl VoiceDaemonBridge {
                 {
                     Ok(resp) if resp.status().is_success() => {
                         backoff_ms = 800;
+                        sse_fail_streak = 0;
                         let mut stream = resp.bytes_stream();
                         let mut buf = String::new();
                         while running.load(Ordering::SeqCst) {
@@ -1348,10 +1350,13 @@ impl VoiceDaemonBridge {
                         }
                     }
                     _ => {
-                        let _ = app.emit(
-                            "voice-daemon-event",
-                            serde_json::json!({ "type": "daemon_unavailable", "reason": "unreachable" }),
-                        );
+                        sse_fail_streak = sse_fail_streak.saturating_add(1);
+                        if sse_fail_streak >= 2 {
+                            let _ = app.emit(
+                                "voice-daemon-event",
+                                serde_json::json!({ "type": "daemon_unavailable", "reason": "unreachable" }),
+                            );
+                        }
                     }
                 }
                 if !running.load(Ordering::SeqCst) {

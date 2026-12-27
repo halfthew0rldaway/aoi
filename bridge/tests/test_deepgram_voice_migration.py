@@ -321,3 +321,89 @@ def test_punctuated_nova3_mid_utterance_correction_detected() -> None:
     assert res.cancelled_target == "Google Chrome"
     assert res.replacement is not None and res.replacement.target == "Spotify"
 
+
+def test_recovery_boot_grace_prevents_false_startup_disconnect_alarm() -> None:
+    import time
+    from integrations.miniskydive.voice.recovery import (
+        AudioCondition,
+        AudioLivenessTracker,
+        RecoveryState,
+        SelfRecoveryStateMachine,
+    )
+
+    sm = SelfRecoveryStateMachine(boot_grace_s=8.0)
+    tracker = AudioLivenessTracker()
+    now = time.monotonic() + 2.0
+    snap = tracker.snapshot(
+        now_mono=now,
+        need_mic_open=True,
+        wake_expected=True,
+        stream_open=False,
+        capture_thread_alive=False,
+        inference_thread_alive=False,
+        kws_loaded=False,
+        kws_error=None,
+        rms_db=-96.0,
+    )
+    assert snap.condition == AudioCondition.MICROPHONE_DISCONNECTED
+    d_grace = sm.tick(snap, now_mono=now)
+    assert d_grace.state == RecoveryState.HEALTHY
+    assert d_grace.action == "none"
+    assert d_grace.diagnosis == "boot_initializing"
+
+    d_after = sm.tick(snap, now_mono=sm.boot_mono + 9.0)
+    assert d_after.action == "reinitialize_capture"
+    assert d_after.state == RecoveryState.REINITIALIZE_CAPTURE
+
+
+def test_stop_listening_releases_lock_during_deepgram_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FRIDAY_VOICE_PROVIDER", "deepgram")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-fake-lock-test-key")
+    from integrations.miniskydive.voice.daemon import VoiceDaemonConfig, VoiceDaemonCore
+
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, mic_enabled=True))
+    core._using_deepgram_session = True
+    core._state = "listening"
+    lock_held_by_call: list[tuple[bool, bool]] = []
+
+    def _fake_close(*, reason: str = "", cancel: bool = False, wait: bool = False) -> None:
+        acquired = core._lock.acquire(blocking=False)
+        lock_held_by_call.append((wait, not acquired))
+        if acquired:
+            core._lock.release()
+
+    monkeypatch.setattr(core.deepgram_asr, "close_session", _fake_close)
+    out = core.stop_listening()
+    assert out["ok"] is True
+    assert lock_held_by_call[0] == (True, False)
+
+
+def test_ptt_deepgram_final_closes_session_immediately(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FRIDAY_VOICE_PROVIDER", "deepgram")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-fake-ptt-test-key")
+    from integrations.miniskydive.voice.daemon import VoiceDaemonConfig, VoiceDaemonCore
+
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, mic_enabled=True))
+    core._state = "listening"
+    core._ptt_active = True
+    core._privacy_paused = False
+    core._session_id = "sess-ptt-1"
+    monkeypatch.setattr(core.deepgram_asr, "close_session", lambda **kw: None)
+
+    core._on_deepgram_asr_event({"type": "deepgram_final", "text": "Open Spotify."})
+    assert core._session_id is None
+    assert core._state == "wake_listening"
+
+
+def test_set_executing_tracks_and_clears_ttl_timestamp() -> None:
+    from integrations.miniskydive.voice.daemon import VoiceDaemonConfig, VoiceDaemonCore
+
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, mic_enabled=True))
+    core.set_executing(True)
+    assert core._executing is True
+    assert core._executing_started_at > 0.0
+    core.set_executing(False)
+    assert core._executing is False
+    assert core._executing_started_at == 0.0
+
+

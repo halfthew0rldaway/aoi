@@ -418,6 +418,7 @@ class SelfRecoveryStateMachine:
         processing_stall_ms: float = 2500.0,
         inference_stall_ms: float = 35000.0,
         verify_timeout_s: float = 4.0,
+        boot_grace_s: float = 8.0,
         max_consecutive_attempts: int = 5,
         base_backoff_s: float = 2.0,
         max_backoff_s: float = 30.0,
@@ -428,6 +429,7 @@ class SelfRecoveryStateMachine:
         self.processing_stall_ms = processing_stall_ms
         self.inference_stall_ms = inference_stall_ms
         self.verify_timeout_s = verify_timeout_s
+        self.boot_grace_s = max(0.0, float(boot_grace_s))
         self.max_consecutive_attempts = max(1, int(max_consecutive_attempts))
         self.base_backoff_s = base_backoff_s
         self.max_backoff_s = max_backoff_s
@@ -439,7 +441,8 @@ class SelfRecoveryStateMachine:
         self.diagnosis: str = "healthy"
         self.attempts: int = 0
         self.total_recoveries: int = 0
-        self.state_entered_mono: float = time.monotonic()
+        self.boot_mono: float = time.monotonic()
+        self.state_entered_mono: float = self.boot_mono
         self.verify_started_mono: float = 0.0
         self.verify_base_frame_seq: int = 0
         self.verify_base_processed_seq: int = 0
@@ -561,6 +564,34 @@ class SelfRecoveryStateMachine:
                     changed=self.state != prev,
                     target_subsystem=None,
                     diagnosis=self.diagnosis,
+                    attempts=0,
+                    next_retry_in_ms=None,
+                )
+
+            # Boot grace window while PortAudio opens and KWS preloads (prevents false
+            # microphone_disconnected recovery alarms immediately after daemon startup).
+            if (
+                external_trigger is None
+                and self.state == RecoveryState.HEALTHY
+                and self.boot_grace_s > 0.0
+                and snap.frame_seq == 0
+                and 0.0 <= (t - self.boot_mono) < self.boot_grace_s
+                and snap.condition
+                in (
+                    AudioCondition.MICROPHONE_DISCONNECTED,
+                    AudioCondition.CAPTURE_THREAD_STALLED,
+                    AudioCondition.WAKE_DETECTOR_STALLED,
+                    AudioCondition.INFERENCE_STOPPED,
+                )
+            ):
+                self.diagnosis = "boot_initializing"
+                return RecoveryDirective(
+                    action="none",
+                    state=self.state,
+                    prev_state=prev,
+                    changed=False,
+                    target_subsystem=None,
+                    diagnosis="boot_initializing",
                     attempts=0,
                     next_retry_in_ms=None,
                 )

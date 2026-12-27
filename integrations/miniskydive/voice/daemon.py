@@ -299,6 +299,7 @@ class VoiceDaemonCore:
         self._speaking_started_at = 0.0
         self._kws_suppress_until = 0.0
         self._executing = False
+        self._executing_started_at = 0.0
         self._mic_muted = False
         self._privacy_paused = False
         self._privacy_pause_reason = ""
@@ -1054,6 +1055,19 @@ class VoiceDaemonCore:
                             )
                             self._emit("idle", {"reason": "speaking_state_ttl"})
 
+                # 1b) Safety TTL against stuck _executing lock if a client drops its completion ack
+                if self._executing and (now_perf - self._executing_started_at) >= 20.0:
+                    with self._lock:
+                        if self._executing and (time.perf_counter() - self._executing_started_at) >= 20.0:
+                            self._executing = False
+                            self._executing_started_at = 0.0
+                            self._last_voice_activity_at = time.perf_counter()
+                            self.record_recovery_event(
+                                "executing_state_ttl",
+                                "recovered",
+                                "cleared stale executing lock after 20s without refresh",
+                            )
+
                 need_mic = self._need_mic_open()
                 wake_expected = bool(need_mic and self.cfg.wake_enabled and not self._privacy_paused)
 
@@ -1275,12 +1289,13 @@ class VoiceDaemonCore:
         if self._speaking and self.cfg.barge_in_enabled and self.cfg.mic_enabled and not self._mic_muted:
             self._last_voice_activity_at = now_perf
             elapsed_speak = now_perf - self._speaking_started_at
-            # During brief wake or short task acknowledgements ("Hmm? Yeah?", "Sure!", "On it."),
-            # keep ASR continuously hot after a 120ms onset settle while filtering self-echo text
-            # and suppressing KWS so Friday's voice never retriggers itself or blocks the user!
-            if self._speaking_mode in ("wake_ack", "short_ack") and elapsed_speak >= 0.12:
+            # During brief wake or short task acknowledgements, keep ASR continuously hot
+            # with zero onset blind drop so the user's very first syllable is captured cleanly!
+            if self._speaking_mode in ("wake_ack", "short_ack"):
                 if self._using_deepgram_session and self.deepgram_asr.is_session_active():
                     self.deepgram_asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
+                    return events
+                if elapsed_speak < 0.12:
                     return events
                 asr_ev = self.asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
                 if asr_ev is not None and asr_ev.text.strip():
@@ -1375,7 +1390,7 @@ class VoiceDaemonCore:
                     return events
                 self._last_voice_activity_at = now_perf
                 if asr_ev.is_final:
-                    keep = (not self._ptt_active or not self._privacy_paused) and not detect_session_goodbye(asr_ev.text)
+                    keep = (not self._ptt_active) and (not self._privacy_paused) and (not detect_session_goodbye(asr_ev.text))
                     self._handle_final_asr(asr_ev, events, keep_session=keep)
                     if not keep:
                         reason = "user_goodbye" if detect_session_goodbye(asr_ev.text) else "ptt_complete"
@@ -1586,7 +1601,7 @@ class VoiceDaemonCore:
             self.metrics.final_events += 1
             self.metrics.last_final_ms = evt.get("elapsed_ms")
             is_goodbye = detect_session_goodbye(text)
-            keep = (not self._ptt_active or not self._privacy_paused) and not is_goodbye
+            keep = (not self._ptt_active) and (not self._privacy_paused) and (not is_goodbye)
             if not keep:
                 self._state = self._standby_state_unlocked()
             else:
@@ -1686,11 +1701,16 @@ class VoiceDaemonCore:
     def stop_listening(self) -> dict[str, Any]:
         with self._lock:
             was_dg = self._using_deepgram_session
+            closed_turn = self._active_turn_id
             fin = None
-            if was_dg:
-                self.deepgram_asr.close_session(reason="stopped", cancel=False, wait=True)
-            elif self._state == "listening":
+            if not was_dg and self._state == "listening":
                 fin = self.asr.finalize()
+        if was_dg:
+            # Close Deepgram WS outside self._lock so audio/health/mute never stall during CloseStream join
+            self.deepgram_asr.close_session(reason="stopped", cancel=False, wait=True)
+        with self._lock:
+            if self._active_turn_id != closed_turn:
+                return {"ok": True, "final": "", "state": self._state}
             events: list[dict[str, Any]] = []
             if fin and fin.text:
                 self._handle_final_asr(fin, events, keep_session=False)
@@ -1774,7 +1794,11 @@ class VoiceDaemonCore:
         with self._lock:
             self._executing = bool(executing)
             if self._executing:
-                self._last_voice_activity_at = time.perf_counter()
+                now_perf = time.perf_counter()
+                self._executing_started_at = now_perf
+                self._last_voice_activity_at = now_perf
+            else:
+                self._executing_started_at = 0.0
             return {"ok": True, "executing": self._executing, "state": self._state}
 
     def set_privacy_pause(self, paused: bool, reason: str = "") -> dict[str, Any]:
@@ -2356,59 +2380,65 @@ def build_voice_daemon_app(
         if not _authorized(req):
             return _unauth()
         body = await req.json()
-        return JSONResponse(daemon.update_config(body if isinstance(body, dict) else {}))
+        out = await asyncio.to_thread(daemon.update_config, body if isinstance(body, dict) else {})
+        return JSONResponse(out)
 
     async def start_listen(req: Request) -> JSONResponse:
         if not _authorized(req):
             return _unauth()
         body = await req.json() if req.headers.get("content-length") not in (None, "0") else {}
         reason = str(body.get("reason", "push_to_talk")) if isinstance(body, dict) else "push_to_talk"
-        return JSONResponse(daemon.start_listening(reason=reason))
+        out = await asyncio.to_thread(daemon.start_listening, reason=reason)
+        return JSONResponse(out)
 
     async def stop_listen(req: Request) -> JSONResponse:
         if not _authorized(req):
             return _unauth()
-        return JSONResponse(daemon.stop_listening())
+        out = await asyncio.to_thread(daemon.stop_listening)
+        return JSONResponse(out)
 
     async def speaking(req: Request) -> JSONResponse:
         if not _authorized(req):
             return _unauth()
         body = await req.json()
-        return JSONResponse(
-            daemon.set_speaking(
-                bool(body.get("speaking", False)),
-                str(body.get("mode", "normal")),
-                str(body.get("spoken_text", "")),
-            )
+        out = await asyncio.to_thread(
+            daemon.set_speaking,
+            bool(body.get("speaking", False)),
+            str(body.get("mode", "normal")),
+            str(body.get("spoken_text", "")),
         )
+        return JSONResponse(out)
 
     async def executing(req: Request) -> JSONResponse:
         if not _authorized(req):
             return _unauth()
         body = await req.json()
-        return JSONResponse(daemon.set_executing(bool(body.get("executing", False))))
+        out = await asyncio.to_thread(daemon.set_executing, bool(body.get("executing", False)))
+        return JSONResponse(out)
 
     async def privacy_pause(req: Request) -> JSONResponse:
         if not _authorized(req):
             return _unauth()
         body = await req.json()
-        return JSONResponse(
-            daemon.set_privacy_pause(
-                bool(body.get("paused", False)),
-                str(body.get("reason", "")),
-            )
+        out = await asyncio.to_thread(
+            daemon.set_privacy_pause,
+            bool(body.get("paused", False)),
+            str(body.get("reason", "")),
         )
+        return JSONResponse(out)
 
     async def mute_toggle(req: Request) -> JSONResponse:
         if not _authorized(req):
             return _unauth()
         body = await req.json()
-        return JSONResponse(daemon.set_muted(bool(body.get("muted", False))))
+        out = await asyncio.to_thread(daemon.set_muted, bool(body.get("muted", False)))
+        return JSONResponse(out)
 
     async def emergency_stop(req: Request) -> JSONResponse:
         if not _authorized(req):
             return _unauth()
-        return JSONResponse(daemon.emergency_stop())
+        out = await asyncio.to_thread(daemon.emergency_stop)
+        return JSONResponse(out)
 
     async def diagnostic_test(req: Request) -> JSONResponse:
         if not _authorized(req):

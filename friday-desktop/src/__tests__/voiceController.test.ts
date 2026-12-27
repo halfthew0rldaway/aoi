@@ -380,4 +380,74 @@ describe("FridayVoiceController active-turn blink guard", () => {
     expect(cmdSpy).toHaveBeenCalledWith("/control/mute", { muted: false });
     ctrl.dispose();
   });
+
+  it("clears sticky Offline Mode on mic_ready, keeps listening on local_sherpa fallback, and skips remote TTS for wake_ack", async () => {
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      aoiBaseUrl: "https://aoi.example.test",
+      voiceMiniskydiveEnabled: true,
+      wakeWordEnabled: true,
+      voiceAutoSpeak: true,
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+    });
+    const internal = ctrl as unknown as {
+      emit: (p: Record<string, unknown>) => void;
+      handleDaemonEvent: (evt: Record<string, unknown>) => void;
+      handleCoordinatorDialogue: (dlg: Record<string, unknown>, task: null) => void;
+      enqueueSpeak: (...args: unknown[]) => void;
+      stopTtsPlayback: (reason?: string) => void;
+    };
+
+    const speakSpy = vi.spyOn(internal, "enqueueSpeak").mockImplementation(() => {});
+    const stopSpy = vi.spyOn(internal, "stopTtsPlayback").mockImplementation(() => {});
+    const postSpy = vi.spyOn(desktopBridge, "aoiPost").mockResolvedValue({ ok: true });
+
+    // 1) Sticky Offline Mode clears on mic_ready / connected
+    internal.emit({ engineUsed: "daemon_unavailable", state: "provider_disconnected", errorText: "lost" });
+    internal.handleDaemonEvent({ type: "mic_ready", device: "mic (Realtek(R) Audio)" });
+    expect(ctrl.getSnapshot().engineUsed).toBe("deepgram_nova3");
+    expect(ctrl.getSnapshot().state).toBe("idle");
+    expect(ctrl.getSnapshot().errorText).toBeNull();
+
+    // 2) provider_disconnected with local_sherpa fallback keeps listening hot without error flash
+    internal.handleDaemonEvent({ type: "listening", provider: "deepgram_nova3" });
+    internal.handleDaemonEvent({
+      type: "provider_disconnected",
+      error: "ConnectionClosed",
+      fallback_policy: "local_sherpa",
+    });
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().engineUsed).toBe("local_sherpa");
+    expect(ctrl.getSnapshot().errorText).toBeNull();
+
+    // 3) stt_fallback_activated restores clean listening state
+    internal.handleDaemonEvent({ type: "stt_fallback_activated", fallback: "local_sherpa" });
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().engineUsed).toBe("local_sherpa");
+
+    // 4) wake_detected skips remote TTS cancel when nothing is playing & skips enqueueSpeak for wake_ack
+    internal.handleDaemonEvent({ type: "wake_detected", session_id: "sess-1", detect_ms: 12 });
+    expect(stopSpy).not.toHaveBeenCalled();
+    expect(ctrl.getSnapshot().wakeAckText).toBe("Listening…");
+    internal.handleCoordinatorDialogue(
+      {
+        response_id: "wake-1",
+        category: "short_ack",
+        priority: "interactive",
+        mode: "wake_ack",
+        display_text: "Hmm? Yeah?",
+        spoken_text: "Hmm? Yeah?",
+        speakable: true,
+        preempt_progress: true,
+      },
+      null,
+    );
+    expect(speakSpy).not.toHaveBeenCalled();
+    expect(ctrl.getSnapshot().wakeAckText).toBe("Hmm? Yeah?");
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.stringContaining("/wake"),
+      expect.anything(),
+    );
+    ctrl.dispose();
+  });
 });

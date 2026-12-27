@@ -4295,13 +4295,13 @@ pub fn run() {
                         if policy.wants_daemon {
                             if let Some(st) = sup_handle.try_state::<AppState>() {
                                 st.voice_daemon.start_event_stream(sup_handle.clone());
-                                let h = st.voice_daemon.health().await;
-                                let healthy = is_daemon_health_current(&h);
+                                let mut h_now = st.voice_daemon.health().await;
+                                let healthy = is_daemon_health_current(&h_now);
                                 if !healthy {
                                     consecutive_failures = consecutive_failures.saturating_add(1);
                                     let should_spawn = first_cycle
-                                        || (h.reachable && !healthy)
-                                        || consecutive_failures >= 2;
+                                        || (h_now.reachable && !healthy)
+                                        || consecutive_failures >= 3;
                                     if should_spawn && tokio::time::Instant::now() >= next_restart_allowed {
                                         let started = st
                                             .voice_daemon
@@ -4315,6 +4315,7 @@ pub fn run() {
                                             for _ in 0..15 {
                                                 let h2 = st.voice_daemon.health().await;
                                                 if is_daemon_health_current(&h2) {
+                                                    h_now = h2;
                                                     consecutive_failures = 0;
                                                     restart_backoff_s = 2;
                                                     last_cfg_fp.clear();
@@ -4336,7 +4337,6 @@ pub fn run() {
                                 }
 
                                 // Sync saved settings & centralized privacy/mute policy whenever changed
-                                let h_now = st.voice_daemon.health().await;
                                 if is_daemon_health_current(&h_now) {
                                     let cfg_fp = format!(
                                         "{}|{}|{}|{}|{:.2}|{:.1}|{}|{}|{}",
