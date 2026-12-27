@@ -525,4 +525,41 @@ describe("FridayVoiceController active-turn blink guard", () => {
       vi.useRealTimers();
     }
   });
+
+  it("never fuzzy-matches 'Open YouTube.' to Unity Hub and re-probes daemon before browser STT fallback", async () => {
+    const { resolveContextualEntities } = await import("../lib/phoneticResolver");
+    const res = resolveContextualEntities({
+      rawTranscript: "Open YouTube.",
+      asrConfidence: 1.0,
+      installedApps: [{ id: "unity", displayName: "Unity Hub", aliases: ["unity"] }],
+    });
+    expect(res.actionTier).toBe("preserve_raw");
+    expect(res.clarificationPrompt).toBeNull();
+
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      voiceMiniskydiveEnabled: true,
+      wakeWordEnabled: true,
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+    });
+    const internal = ctrl as unknown as {
+      daemonActive: boolean;
+      daemonReachable: boolean;
+    };
+    internal.daemonActive = true;
+    internal.daemonReachable = false;
+
+    const healthSpy = vi
+      .spyOn(desktopBridge, "voiceDaemonHealth")
+      .mockResolvedValue({ reachable: true } as Awaited<ReturnType<typeof desktopBridge.voiceDaemonHealth>>);
+    const cmdSpy = vi
+      .spyOn(desktopBridge, "voiceDaemonCommand")
+      .mockResolvedValue({ ok: true, session_id: "sess-reprobed" });
+
+    await ctrl.startListening();
+    expect(healthSpy).toHaveBeenCalledTimes(1);
+    expect(internal.daemonReachable).toBe(true);
+    expect(cmdSpy).toHaveBeenCalledWith("/control/start-listening", { reason: "push_to_talk" });
+    ctrl.dispose();
+  });
 });

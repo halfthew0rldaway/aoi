@@ -762,7 +762,14 @@ export class FridayVoiceController {
       },
     });
     if (!hasLive && !voiceTurnActive && !this.ttsPlaying && !this.activeReqId) {
-      this.scheduleReturnToIdle(verified ? 1200 : 2200, this.generation);
+      // Hold Voice Notch visible briefly after opening an app/completing a task so the user
+      // isn't kicked back to Media/Apps before speaking their follow-up command!
+      const holdMs = this.conversationClient.isAwaitingContinuation()
+        ? 8000
+        : verified
+          ? 4500
+          : 2500;
+      this.scheduleReturnToIdle(holdMs, this.generation);
     }
   }
 
@@ -1437,8 +1444,19 @@ export class FridayVoiceController {
       return;
     }
 
-    // Single authoritative microphone owner: when the local Voice Daemon is active & reachable,
-    // trigger Push-to-Talk through it instead of opening a second WebView2 getUserMedia stream!
+    // Single authoritative microphone owner: if daemon flag went briefly stale after a restart,
+    // probe loopback /health once before falling back to WebView2 getUserMedia + batch HTTP STT!
+    if (this.daemonActive && !this.daemonReachable && followUpTimeoutMs === 0) {
+      try {
+        const probe = await desktopBridge.voiceDaemonHealth();
+        if (probe?.reachable) {
+          this.daemonReachable = true;
+        }
+      } catch {
+        // Proceed to browser capture fallback only when daemon is truly unreachable
+      }
+    }
+
     if (this.daemonActive && this.daemonReachable && followUpTimeoutMs === 0) {
       this.clearIdleReturnTimer();
       this.stopTtsPlayback();
@@ -1688,10 +1706,12 @@ export class FridayVoiceController {
 
       const speechEndToFinalMs = Math.round(performance.now() - speechEndAt);
       if (!res.ok || !res.text.trim()) {
-        const errDetail =
-          res.error ||
-          diag.warning ||
-          "Speech captured, but recognition returned an empty transcript.";
+        const rawErr = res.error || diag.warning || "";
+        const isBlankSpeech =
+          /HTTP\s*422|empty transcript|no speech|"text":""/i.test(rawErr) || !rawErr.trim();
+        const errDetail = isBlankSpeech
+          ? "Didn't catch that — try speaking again."
+          : rawErr.replace(/\{.*$/, "").trim() || "Speech recognition unavailable.";
         this.emit({
           state: "error",
           errorText: errDetail,
@@ -1700,6 +1720,7 @@ export class FridayVoiceController {
           lastLatencyMs: res.latencyMs || null,
           speechEndToFinalMs,
         });
+        this.scheduleReturnToIdle(2500, myGen);
         return;
       }
 
@@ -3222,10 +3243,10 @@ export class FridayVoiceController {
             state: this.conversationClient.hasLiveTask() ? "executing" : "idle",
           });
           if (!this.conversationClient.hasLiveTask() && !this.conversationClient.hasPendingApproval()) {
-            this.scheduleReturnToIdle(450, lastGen);
+            this.scheduleReturnToIdle(this.conversationClient.isAwaitingContinuation() ? 4500 : 1800, lastGen);
           }
         } else if (!this.conversationClient.hasLiveTask() && !this.conversationClient.hasPendingApproval()) {
-          this.scheduleReturnToIdle(450, lastGen);
+          this.scheduleReturnToIdle(this.conversationClient.isAwaitingContinuation() ? 4500 : 1800, lastGen);
         }
       }
     }

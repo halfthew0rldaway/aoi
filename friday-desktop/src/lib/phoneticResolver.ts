@@ -728,6 +728,31 @@ function resolveAppSpan(params: {
     };
   }
 
+  // 1b-2. Known web destinations must NEVER fuzzy-match desktop apps (e.g. "YouTube" -> "Unity Hub")!
+  const KNOWN_WEB_TARGETS = new Set([
+    "youtube", "yt", "google", "gmail", "github", "google drive", "drive",
+    "google docs", "docs", "google sheets", "sheets", "google maps", "maps",
+    "google calendar", "calendar", "chatgpt", "claude", "netflix", "reddit",
+    "twitter", "x", "instagram", "whatsapp", "linkedin", "notion", "figma",
+    "canva", "twitch", "bilibili", "soundcloud",
+  ]);
+  if (KNOWN_WEB_TARGETS.has(spanLow)) {
+    return {
+      rawTranscript: raw,
+      normalizedTranscript: raw,
+      phoneticCandidates: [],
+      resolvedEntities: [],
+      interpretedIntent: `open_web_target(${entitySpan})`,
+      resolutionConfidence: Math.max(0.9, asrConf),
+      resolutionReason: "known_web_target_preserve_raw",
+      actionTier: "preserve_raw",
+      clarificationPrompt: null,
+      clarificationOptions: [],
+      correctionFeedback: null,
+      explicitCorrection: null,
+    };
+  }
+
   // 1c. Extract entity spans from ASR alternative hypotheses if available
   const altSpans = new Set<string>();
   for (const alt of asrAlternatives) {

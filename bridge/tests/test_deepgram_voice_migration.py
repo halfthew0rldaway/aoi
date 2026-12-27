@@ -448,3 +448,51 @@ def test_room_noise_and_single_click_do_not_prevent_silence_timeout(monkeypatch:
     assert core._state == "wake_listening"
 
 
+def test_boot_grace_suppresses_audio_buffer_stalled_and_kws_skips_while_loading() -> None:
+    import numpy as np
+    from integrations.miniskydive.voice.daemon import VoiceDaemonConfig, VoiceDaemonCore
+    from integrations.miniskydive.voice.recovery import (
+        AudioCondition,
+        AudioLivenessTracker,
+        SelfRecoveryStateMachine,
+    )
+
+    sm = SelfRecoveryStateMachine(boot_grace_s=15.0)
+    tracker = AudioLivenessTracker()
+    tracker.mark_stream_opened(now_mono=sm.boot_mono + 0.5)
+    for i in range(10):
+        tracker.record_frame_received(now_mono=sm.boot_mono + 4.0 + i * 0.05, occupancy=12)
+    snap = tracker.snapshot(
+        now_mono=sm.boot_mono + 5.0,
+        need_mic_open=True,
+        wake_expected=True,
+        stream_open=True,
+        capture_thread_alive=True,
+        inference_thread_alive=True,
+        kws_loaded=False,
+        kws_error=None,
+        rms_db=-45.0,
+    )
+    assert snap.condition == AudioCondition.AUDIO_BUFFER_STALLED
+    assert sm.tick(snap, now_mono=sm.boot_mono + 5.0).action == "none"
+
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, mic_enabled=True))
+    core._state = "wake_listening"
+    assert core.kws.is_loaded() is False
+    # Must return cleanly without blocking on kws._lock to load ONNX
+    assert core.process_audio_frame(np.full(512, 0.02, dtype=np.float32), from_capture_queue=True) == []
+
+
+def test_backend_phonetic_resolver_preserves_youtube_over_unity_hub() -> None:
+    from bridge.phonetic_resolver import ContextualPhoneticResolver
+
+    res = ContextualPhoneticResolver()
+    out = res.resolve(
+        "Open YouTube.",
+        asr_confidence=1.0,
+        installed_apps=["Unity Hub"],
+    )
+    assert out.action_tier == "preserve_raw"
+    assert out.clarification_prompt is None
+
+

@@ -418,7 +418,7 @@ class SelfRecoveryStateMachine:
         processing_stall_ms: float = 2500.0,
         inference_stall_ms: float = 35000.0,
         verify_timeout_s: float = 4.0,
-        boot_grace_s: float = 10.0,
+        boot_grace_s: float = 15.0,
         max_consecutive_attempts: int = 5,
         base_backoff_s: float = 2.0,
         max_backoff_s: float = 30.0,
@@ -580,6 +580,7 @@ class SelfRecoveryStateMachine:
                     AudioCondition.MICROPHONE_DISCONNECTED,
                     AudioCondition.CAPTURE_THREAD_STALLED,
                     AudioCondition.WAKE_DETECTOR_STALLED,
+                    AudioCondition.AUDIO_BUFFER_STALLED,
                     AudioCondition.INFERENCE_STOPPED,
                 )
             ):

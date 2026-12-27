@@ -714,6 +714,25 @@ class ContextualPhoneticResolver:
                     action_tier="auto_resolve",
                 )
 
+        # Known web destinations must NEVER fuzzy-match desktop apps (e.g. "YouTube" -> "Unity Hub")!
+        if span_low in {
+            "youtube", "yt", "google", "gmail", "github", "google drive", "drive",
+            "google docs", "docs", "google sheets", "sheets", "google maps", "maps",
+            "google calendar", "calendar", "chatgpt", "claude", "netflix", "reddit",
+            "twitter", "x", "instagram", "whatsapp", "linkedin", "notion", "figma",
+            "canva", "twitch", "bilibili", "soundcloud",
+        }:
+            return ResolutionOutcome(
+                raw_transcript=raw,
+                normalized_transcript=raw,
+                phonetic_candidates=[],
+                resolved_entities=[],
+                interpreted_intent=f"open_web_target({entity_span})",
+                resolution_confidence=max(0.9, round(asr_confidence, 3)),
+                resolution_reason="known_web_target_preserve_raw",
+                action_tier="preserve_raw",
+            )
+
         # 1b. Confirmed user pronunciation alias (highest trusted override after exact match)
         learned = self.alias_store.lookup(span_low, "application")
         if learned and learned.confirmed:

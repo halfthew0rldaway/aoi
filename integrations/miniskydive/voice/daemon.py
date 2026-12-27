@@ -1136,6 +1136,14 @@ class VoiceDaemonCore:
                     self._reinit_capture_flag.set()
                     self._capture_wakeup.set()
                 elif directive.action == "restart_detector":
+                    # Never discard or block on an in-progress cold ONNX load!
+                    if self.kws.is_loading():
+                        self.record_recovery_event(
+                            "restart_detector",
+                            "deferred",
+                            "kws model load already in progress",
+                        )
+                        continue
                     # Recover wake detector ONLY — NEVER disturb a healthy microphone stream!
                     self.liveness.set_states(inference_thread_state="recovering")
                     self._emit(
@@ -1430,6 +1438,10 @@ class VoiceDaemonCore:
             and not self._privacy_paused
             and now_perf >= self._kws_suppress_until
         ):
+            # Skip standby KWS while the 3.3M ONNX model is still preloading so _inference_worker
+            # never blocks on kws._lock, overflows frame_queue, or triggers a double-load storm!
+            if not self.kws.is_loaded():
+                return events
             # Continuous low-latency streaming into sherpa-onnx KWS (~0.74ms/frame):
             # only skip true digital-zero silence so quiet "h-" onsets and distant "Friday"
             # calls are never chopped off by an aggressive RMS gate or periodic KWS resets.

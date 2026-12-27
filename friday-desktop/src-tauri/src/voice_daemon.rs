@@ -550,6 +550,16 @@ impl VoiceDaemonBridge {
         };
         let timeout_clamped = silence_timeout_s.clamp(3.0, 20.0);
 
+        let stderr_cfg = std::env::var("LOCALAPPDATA")
+            .ok()
+            .and_then(|local_app| {
+                let dir = PathBuf::from(local_app).join("friday-desktop");
+                let _ = std::fs::create_dir_all(&dir);
+                std::fs::File::create(dir.join("voice_daemon.log")).ok()
+            })
+            .map(Stdio::from)
+            .unwrap_or_else(Stdio::null);
+
         let mut cmd = Command::new(&py);
         cmd.current_dir(&root)
             .args([
@@ -566,7 +576,7 @@ impl VoiceDaemonBridge {
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(stderr_cfg);
         if let Some(mdir) = models_dir {
             cmd.env("FRIDAY_VOICE_MODELS_DIR", mdir);
         }

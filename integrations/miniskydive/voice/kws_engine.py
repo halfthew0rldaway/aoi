@@ -202,6 +202,7 @@ class SherpaOnnxWakeWordEngine:
         self._keywords_file: Path | None = None
         self._last_hit_ms = 0
         self._load_error: str | None = None
+        self._loading = False
 
     def _is_installed(self) -> bool:
         try:
@@ -226,6 +227,12 @@ class SherpaOnnxWakeWordEngine:
     def is_model_ready(self) -> bool:
         return self._model_files() is not None
 
+    def is_loaded(self) -> bool:
+        return self._spotter is not None and self._stream is not None
+
+    def is_loading(self) -> bool:
+        return self._loading
+
     def load(self) -> bool:
         with self._lock:
             return self._load_unlocked()
@@ -240,6 +247,7 @@ class SherpaOnnxWakeWordEngine:
         if files is None:
             self._load_error = f"kws_model_missing:{self.model_dir}"
             return False
+        self._loading = True
         enc, dec, joi, tok, bpe = files
         kw_score, kw_thresh = _sensitivity_to_kws_params(self.sensitivity)
         lines: list[str] = []
@@ -273,6 +281,7 @@ class SherpaOnnxWakeWordEngine:
                 fh.write("\n".join(lines) + "\n")
             kw_path = Path(kw_path_str)
         except Exception as exc:
+            self._loading = False
             self._load_error = f"keywords_file_error:{exc}"
             return False
 
@@ -311,6 +320,8 @@ class SherpaOnnxWakeWordEngine:
             self._load_error = f"kws_load_failed:{exc}"
             _LOG.warning("kws_load_failed error=%s", exc)
             return False
+        finally:
+            self._loading = False
 
     def reconfigure(
         self,
