@@ -238,7 +238,7 @@ class VoiceDaemonConfig:
     mic_enabled: bool = True
     wake_phrase: str = "hey friday"
     sensitivity: float = 0.65
-    cooldown_ms: int = 2500
+    cooldown_ms: int = 1200
     mic_device: str | int | None = None
     barge_in_enabled: bool = True
     silence_timeout_s: float = 6.5
@@ -692,7 +692,7 @@ class VoiceDaemonCore:
             self.liveness.set_states(inference_thread_state="recovering")
             self._emit("detector_recovering", {"reason": reason})
             t0 = time.perf_counter()
-            ok = self.kws.restart() and self.kws.health_probe()
+            ok = self.kws.restart() and (self.kws.health_probe() is not False)
             rec_ms = (time.perf_counter() - t0) * 1000.0
             if ok:
                 self.liveness.record_inference_progress()
@@ -1057,21 +1057,23 @@ class VoiceDaemonCore:
                 need_mic = self._need_mic_open()
                 wake_expected = bool(need_mic and self.cfg.wake_enabled and not self._privacy_paused)
 
-                # 2) Periodic lightweight ONNX KWS inference health probe (~12s interval during quiet standby)
-                # Proves wake detector inference is actually alive during long silence without burning CPU!
+                # 2) Periodic lightweight ONNX KWS inference health probe (only after 20s quiet standby)
+                # Proves wake detector inference is actually alive during long silence without
+                # falsely triggering a 7s ONNX reload when the inference thread simply holds `_lock`.
                 probe_trigger: str | None = None
                 if (
                     wake_expected
                     and self._stream_open
                     and self._state in ("idle", "wake_listening")
                     and not self._speaking
-                    and (now_mono - self.liveness.last_inference_mono) >= 12.0
-                    and (now_mono - self._last_kws_probe_mono) >= 12.0
+                    and (now_mono - self.liveness.last_inference_mono) >= 20.0
+                    and (now_mono - self._last_kws_probe_mono) >= 20.0
                 ):
                     self._last_kws_probe_mono = now_mono
-                    if self.kws.health_probe():
+                    probe_ok = self.kws.health_probe()
+                    if probe_ok is True:
                         self.liveness.record_inference_progress(now_mono=now_mono)
-                    else:
+                    elif probe_ok is False:
                         probe_trigger = "detector_probe_failed"
 
                 # 3) Evaluate audio-frame liveness & tick controlled recovery state machine
@@ -1403,21 +1405,14 @@ class VoiceDaemonCore:
             and not self._privacy_paused
             and now_perf >= self._kws_suppress_until
         ):
-            # Pure RMS-above-adaptive-floor gating (bounded delta so steady Voicemeeter floor never starves speech)
-            speech_delta = max(0.0030, min(0.014, self._noise_floor_rms * 0.35))
-            speech_trigger = rms >= max(0.0030, self._noise_floor_rms + speech_delta)
-            if speech_trigger:
-                self._kws_energy_tail = 16  # ~512ms hangover so quiet trailing syllables still reach KWS
-                self._kws_idle_since = now_s
-            elif self._kws_energy_tail > 0:
-                self._kws_energy_tail -= 1
-            else:
+            # Continuous low-latency streaming into sherpa-onnx KWS (~0.74ms/frame):
+            # only skip true digital-zero silence so quiet "h-" onsets and distant "Friday"
+            # calls are never chopped off by an aggressive RMS gate or periodic KWS resets.
+            if rms < 0.00025:
                 self._kws_frames_skipped += 1
-                self._kws_was_gated = True
-                if self._kws_needs_reset and (now_s - self._kws_idle_since) >= 2.0:
-                    if self.kws.reset() is not False:
-                        self._kws_needs_reset = False
                 return events
+            self._kws_idle_since = now_s
+            self._kws_was_gated = False
 
             t0 = time.perf_counter()
             hit = None

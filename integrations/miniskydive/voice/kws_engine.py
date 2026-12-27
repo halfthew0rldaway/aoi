@@ -126,6 +126,8 @@ def encode_wake_phrase_tokens(
     *,
     bpe_model_path: Path,
     tokens_path: Path,
+    boost: float | None = None,
+    threshold: float | None = None,
 ) -> str:
     """Encode an English wake phrase into sherpa-onnx `keywords.txt` line format."""
     cleaned = re.sub(r"[^a-zA-Z\s'-]+", " ", (phrase or "").upper()).strip()
@@ -146,21 +148,27 @@ def encode_wake_phrase_tokens(
     if not pieces:
         return ""
     label = cleaned.replace(" ", "_")
-    return f"{' '.join(pieces)} @{label}"
+    mods: list[str] = []
+    if boost is not None:
+        mods.append(f":{boost:.2f}")
+    if threshold is not None:
+        mods.append(f"#{threshold:.2f}")
+    mod_str = (" " + " ".join(mods)) if mods else ""
+    return f"{' '.join(pieces)}{mod_str} @{label}"
 
 
 def default_wake_phrases(primary_phrase: str = "hey friday") -> tuple[str, ...]:
     """Return calibrated wake phrase list with safe pronunciation variants.
 
     For 'hey friday', includes empirically verified zero-FP vowel variants ('hei friday',
-    'hay friday') to tolerate natural British/Indonesian/fast pronunciations while NEVER
-    adding bare 'friday' or weak 'a friday' that cause conversational false activations.
+    'hay friday') plus bare 'friday' with a stricter per-phrase threshold in `_load_unlocked()`
+    so both "Hey Friday" and direct "Friday!" respond immediately across either monitor.
     """
     base = re.sub(r"\s+", " ", (primary_phrase or "hey friday").strip().lower())
     if not base:
         base = "hey friday"
     if base == "hey friday":
-        return ("hey friday", "hei friday", "hay friday")
+        return ("hey friday", "hei friday", "hay friday", "friday")
     return (base,)
 
 
@@ -175,7 +183,7 @@ class SherpaOnnxWakeWordEngine:
         model_dir: Path | str | None = None,
         phrases: tuple[str, ...] | None = None,
         sensitivity: float = 0.65,
-        cooldown_ms: int = 2500,
+        cooldown_ms: int = 1200,
         enabled: bool = True,
         mic_enabled: bool = True,
         num_threads: int = 1,
@@ -233,11 +241,27 @@ class SherpaOnnxWakeWordEngine:
             self._load_error = f"kws_model_missing:{self.model_dir}"
             return False
         enc, dec, joi, tok, bpe = files
-        lines = [
-            ln
-            for p in self.phrases
-            if (ln := encode_wake_phrase_tokens(p, bpe_model_path=bpe, tokens_path=tok))
-        ]
+        kw_score, kw_thresh = _sensitivity_to_kws_params(self.sensitivity)
+        lines: list[str] = []
+        for p in self.phrases:
+            words = p.strip().split()
+            if len(words) == 1:
+                # Single-word "friday" uses a stricter threshold to avoid casual mentions
+                p_boost = round(max(1.20, kw_score - 0.10), 2)
+                p_thr = round(min(0.45, kw_thresh + 0.10), 2)
+            else:
+                # Multi-word "hey friday" variants get generous boost for instant response
+                p_boost = round(min(2.35, kw_score + 0.25), 2)
+                p_thr = round(max(0.14, kw_thresh - 0.04), 2)
+            ln = encode_wake_phrase_tokens(
+                p,
+                bpe_model_path=bpe,
+                tokens_path=tok,
+                boost=p_boost,
+                threshold=p_thr,
+            )
+            if ln:
+                lines.append(ln)
         if not lines:
             self._load_error = "failed_to_encode_wake_phrases"
             return False
@@ -256,8 +280,6 @@ class SherpaOnnxWakeWordEngine:
         self._keywords_file = kw_path
         if old_kw and old_kw.exists():
             old_kw.unlink(missing_ok=True)
-
-        kw_score, kw_thresh = _sensitivity_to_kws_params(self.sensitivity)
         try:
             import sherpa_onnx  # type: ignore[import-not-found]
 
@@ -341,10 +363,14 @@ class SherpaOnnxWakeWordEngine:
             self._load_error = None
             return self._load_unlocked()
 
-    def health_probe(self) -> bool:
-        """Run a lightweight isolated ONNX decode probe (<2ms) without disturbing the live stream."""
+    def health_probe(self) -> bool | None:
+        """Run a lightweight isolated ONNX decode probe (<2ms) without disturbing the live stream.
+
+        Returns `None` when the inference thread currently owns `_lock` (busy, NOT broken) so
+        normal lock contention never triggers a false-positive 7s detector restart blackout.
+        """
         if not self._lock.acquire(timeout=0.5):
-            return False
+            return None
         try:
             if self._spotter is None or self._stream is None:
                 if not self._load_unlocked():

@@ -1335,7 +1335,10 @@ export class FridayVoiceController {
         this.emit({
           state: "listening",
           activeSessionId: typeof res.session_id === "string" ? res.session_id : this.snapshot.activeSessionId,
-          engineUsed: this.snapshot.engineUsed || "deepgram_nova3",
+          engineUsed:
+            this.snapshot.engineUsed && this.snapshot.engineUsed !== "daemon_unavailable"
+              ? this.snapshot.engineUsed
+              : "deepgram_nova3",
           errorText: null,
         });
         return;
@@ -3504,6 +3507,9 @@ export class FridayVoiceController {
       lastFrameAgeMs: typeof health.lastFrameAgeMs === "number" ? health.lastFrameAgeMs : null,
       deviceUsed: health.deviceName || this.snapshot.deviceUsed,
       lastFailureReason: health.lastFailureReason || null,
+      ...(this.snapshot.engineUsed === "daemon_unavailable"
+        ? { engineUsed: health.sttProvider || (vProv === "deepgram" ? "deepgram_nova3" : "gemini_flash") }
+        : {}),
       voiceProvider: vProv,
       sttProvider: health.sttProvider || (vProv === "deepgram" ? "deepgram_nova3" : "gemini_flash"),
       ttsProvider: ttsProv,
