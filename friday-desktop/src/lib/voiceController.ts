@@ -508,20 +508,91 @@ export class FridayVoiceController {
     return mapVoiceSnapshotToNotchState(this.snapshot, opts);
   }
 
+  private finishedTurnClearPatch(clearTerminalActiveTask = true): Partial<VoiceSnapshot> {
+    const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
+    const clearActive =
+      clearTerminalActiveTask &&
+      Boolean(this.snapshot.activeTask && TERMINAL.has(this.snapshot.activeTask.status));
+    return {
+      partialTranscript: "",
+      stableTranscript: "",
+      provisionalTranscript: "",
+      finalTranscript: "",
+      rawTranscript: "",
+      responseText: "",
+      wakeAckText: null,
+      errorText: null,
+      clarificationReason: null,
+      preparedIntentLabel: null,
+      pendingOptions: this.conversationClient.hasPendingApproval() ? this.snapshot.pendingOptions : [],
+      action: null,
+      micLevel: 0,
+      streams: createInitialStreamsMap(),
+      ...(clearActive ? { activeTask: null } : {}),
+    };
+  }
+
+  public clearPastJobs(): void {
+    const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
+    const liveSnapTask =
+      this.snapshot.activeTask && !TERMINAL.has(this.snapshot.activeTask.status)
+        ? this.snapshot.activeTask
+        : null;
+    this.clearIdleReturnTimer();
+    this.conversationClient.clearCompletedTasks();
+    this.emit({
+      ...this.finishedTurnClearPatch(true),
+      ...(liveSnapTask ? { activeTask: liveSnapTask } : {}),
+      recentTasks: [],
+      ...(this.snapshot.state === "completed" ||
+      this.snapshot.state === "error" ||
+      this.snapshot.state === "cancelled" ||
+      this.snapshot.state === "interrupted"
+        ? { state: "idle", voiceSessionActive: false }
+        : {}),
+    });
+  }
+
   public setGlobalMute(muted: boolean): void {
+    const hadDaemon = this.daemonActive;
     this.settings = { ...this.settings, voiceGlobalMute: muted };
     if (muted) {
+      this.generation += 1;
+      this.clearIdleReturnTimer();
       this.stopCaptureHardware();
-      this.stopTtsPlayback();
+      this.stopTtsPlayback("globally_muted");
+      this.activeReqId = null;
+      this.partialInFlight = false;
+      this.emit({
+        globallyMuted: true,
+        wakeActive: false,
+        wakeOperational: false,
+        wakeInferenceActive: false,
+        voiceSessionActive: false,
+        state: "idle",
+        partialTranscript: "",
+        errorText: null,
+        micLevel: 0,
+      });
+    } else {
+      // Clean unmute: clear sticky mute/offline error and re-arm daemon listener immediately
+      this.emit({
+        globallyMuted: false,
+        errorText: null,
+        lastFailureReason: null,
+        ...(this.snapshot.engineUsed === "daemon_unavailable" ? { engineUsed: "deepgram_nova3" } : {}),
+        ...(this.snapshot.state === "error" ? { state: "idle" } : {}),
+        micLevel: 0,
+      });
+      this.syncWakeListener();
     }
-    this.emit({
-      globallyMuted: muted,
-      wakeActive: muted ? false : this.snapshot.wakeActive,
-      state: muted ? "idle" : this.snapshot.state,
-      micLevel: 0,
-    });
-    if (this.daemonActive) {
-      void desktopBridge.voiceDaemonCommand("/control/mute", { muted });
+    if (hadDaemon || this.daemonActive) {
+      void desktopBridge
+        .voiceDaemonCommand("/control/mute", { muted })
+        .then(() => this.pollPrivacyPolicy())
+        .catch(() => {
+          void this.pollPrivacyPolicy();
+        });
     }
   }
 
@@ -756,7 +827,7 @@ export class FridayVoiceController {
       notchEnabled: streamingOn || wakeOn,
     });
     if (Boolean(next.voiceGlobalMute) !== this.snapshot.globallyMuted) {
-      this.emit({ globallyMuted: Boolean(next.voiceGlobalMute) });
+      this.setGlobalMute(Boolean(next.voiceGlobalMute));
     }
     if (next.voiceMode !== undefined) {
       const normalized = normalizeVoiceMode(next.voiceMode);
@@ -857,30 +928,27 @@ export class FridayVoiceController {
       void desktopBridge.voiceDaemonCommand("/control/emergency-stop", {});
     }
     this.emit({
+      ...this.finishedTurnClearPatch(true),
       state: "idle",
       voiceSessionActive: false,
-      partialTranscript: "",
-      stableTranscript: "",
-      provisionalTranscript: "",
-      preparedIntentLabel: null,
-      clarificationReason: null,
-      micLevel: 0,
       fullDuplexActive: false,
     });
   }
 
   private scheduleReturnToIdle(delayMs: number, gen: number): void {
     this.clearIdleReturnTimer();
+    const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
     const effectiveDelay = delayMs;
     this.idleReturnTimer = globalThis.setTimeout(() => {
       this.idleReturnTimer = null;
       if (gen !== this.generation) return;
+      const hasLiveActive = this.snapshot.activeTasks.some((t) => !TERMINAL.has(t.status));
       if (
         this.ttsPlaying ||
         this.activeReqId ||
         this.conversationClient.hasLiveTask() ||
         this.conversationClient.hasPendingApproval() ||
-        this.snapshot.activeTasks.length > 0 ||
+        hasLiveActive ||
         (this.snapshot.state === "clarifying" && this.snapshot.pendingOptions.length > 0) ||
         this.snapshot.action?.pendingConfirmation ||
         isActiveVoiceTurnState(this.snapshot.state) ||
@@ -892,7 +960,11 @@ export class FridayVoiceController {
       ) {
         return;
       }
-      this.emit({ state: "idle", voiceSessionActive: false, micLevel: 0 });
+      this.emit({
+        ...this.finishedTurnClearPatch(true),
+        state: "idle",
+        voiceSessionActive: false,
+      });
     }, effectiveDelay);
   }
 
@@ -1317,15 +1389,9 @@ export class FridayVoiceController {
       this.stopCaptureHardware();
       this.speculativeCoord.resetTurn();
       this.emit({
+        ...this.finishedTurnClearPatch(true),
         state: "initializing_mic",
         voiceSessionActive: true,
-        partialTranscript: "",
-        stableTranscript: "",
-        provisionalTranscript: "",
-        preparedIntentLabel: null,
-        responseText: "",
-        errorText: null,
-        micLevel: 0,
       });
       soundManager.playEvent("ui.click", this.settings);
       const res = await desktopBridge.voiceDaemonCommand("/control/start-listening", {
@@ -1343,7 +1409,23 @@ export class FridayVoiceController {
         });
         return;
       }
-      // Daemon failed to start listening -> gracefully fall back to browser capture below
+      // Do NOT poison daemonReachable on explicit policy refusals (muted/disabled/privacy paused)!
+      const refuseReason = typeof res?.reason === "string" ? res.reason : "";
+      if (refuseReason === "mic_muted" || refuseReason === "mic_disabled" || refuseReason === "privacy_paused") {
+        this.emit({
+          state: "idle",
+          voiceSessionActive: false,
+          globallyMuted: refuseReason === "mic_muted" ? true : this.snapshot.globallyMuted,
+          errorText:
+            refuseReason === "mic_muted"
+              ? "Microphone is muted — click the mic button to unmute."
+              : refuseReason === "mic_disabled"
+                ? "Microphone permission is off in Settings → Voice."
+                : "Microphone is paused for privacy.",
+        });
+        return;
+      }
+      // Daemon transport failed -> gracefully fall back to browser capture below
       this.daemonReachable = false;
     }
 
@@ -3721,20 +3803,22 @@ export class FridayVoiceController {
     }
     if (type === "session_ended") {
       this.speculativeCoord.resetTurn();
+      const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
+      const hasLiveActive = this.snapshot.activeTasks.some((t) => !TERMINAL.has(t.status));
       const keepActive =
         this.conversationClient.hasLiveTask() ||
         this.conversationClient.hasPendingApproval() ||
-        this.snapshot.activeTasks.length > 0 ||
+        hasLiveActive ||
         this.ttsPlaying ||
         Boolean(this.activeReqId) ||
-        this.snapshot.pendingOptions.length > 0 ||
+        (this.snapshot.state === "clarifying" && this.snapshot.pendingOptions.length > 0) ||
         this.snapshot.state === "executing" ||
         this.snapshot.state === "thinking" ||
         this.snapshot.state === "understanding" ||
         this.snapshot.state === "clarifying" ||
-        this.snapshot.state === "awaiting_confirmation" ||
-        this.snapshot.state === "completed";
+        this.snapshot.state === "awaiting_confirmation";
       this.emit({
+        ...(keepActive ? {} : this.finishedTurnClearPatch(true)),
         activeSessionId: null,
         state: keepActive ? this.snapshot.state : "idle",
         voiceSessionActive: keepActive,
@@ -3757,16 +3841,10 @@ export class FridayVoiceController {
       this.speculativeCoord.startSession(nextSess);
       const detectMs = typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null;
       this.emit({
+        ...this.finishedTurnClearPatch(true),
         state: "wake_detected",
         voiceSessionActive: true,
         activeSessionId: nextSess,
-        partialTranscript: "",
-        stableTranscript: "",
-        provisionalTranscript: "",
-        finalTranscript: "",
-        responseText: "",
-        wakeAckText: null,
-        errorText: null,
         detectedLanguage: "en",
         engineUsed: "sherpa_onnx_kws",
         lastLatencyMs: detectMs,

@@ -836,7 +836,7 @@ class VoiceDaemonCore:
                 stream.start()
                 self._stream_open = True
                 self.liveness.mark_stream_opened()
-                if self._state in ("idle", "mic_unavailable") and self.cfg.wake_enabled and not self._privacy_paused:
+                if self._state in ("idle", "mic_unavailable", "globally_muted") and self.cfg.wake_enabled and not self._mic_muted and not self._privacy_paused:
                     self._state = "wake_listening"
 
                 if self._last_mic_error is not None or pending_recovery_trigger is not None:
@@ -1811,12 +1811,20 @@ class VoiceDaemonCore:
                 "state": self._state,
             }
 
+    def _drain_frame_queue(self) -> None:
+        while True:
+            try:
+                self._frame_queue.get_nowait()
+            except queue.Empty:
+                break
+
     def set_muted(self, muted: bool) -> dict[str, Any]:
         with self._lock:
             new_muted = bool(muted)
             changed = new_muted != self._mic_muted
             self._mic_muted = new_muted
             self.kws.mic_enabled = self.cfg.mic_enabled and not self._mic_muted
+            self._drain_frame_queue()
             if new_muted:
                 self._speaking = False
                 self._executing = False
@@ -1834,12 +1842,20 @@ class VoiceDaemonCore:
                 if changed:
                     self._emit("globally_muted", {"muted": True})
             else:
-                if self._state == "globally_muted":
+                # Full clean resume on unmute: clear stale errors/cooldowns & reset recovery state
+                self._last_mic_error = None
+                self._last_failure_reason = None
+                self.kws.clear_cooldown()
+                self.kws.reset()
+                self.asr.reset_stream()
+                self._pre_roll.clear()
+                self.recovery.reset_for_policy_pause()
+                if self._state in ("globally_muted", "mic_unavailable", "idle"):
                     self._state = self._standby_state_unlocked()
                 self._capture_wakeup.set()
                 if changed:
                     self._emit("globally_muted", {"muted": False, "next_state": self._state})
-            return {"ok": True, "mic_muted": self._mic_muted, "state": self._state}
+            return {"ok": True, "mic_muted": self._mic_muted, "state": self._state, "mic_open": self._stream_open}
 
     def emergency_stop(self) -> dict[str, Any]:
         with self._lock:

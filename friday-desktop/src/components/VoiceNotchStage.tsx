@@ -58,6 +58,7 @@ export interface VoiceNotchStageProps {
   onLaunchCandidate: (name: string) => void;
   onApproveCoordinatorStep: (stepId: string, approved: boolean) => void;
   onCancelTask?: (taskId: string) => void;
+  onClearTasks?: () => void;
   onApproveConfirmation: () => void;
   onRejectConfirmation: () => void;
   onConfirmClarification: () => void;
@@ -541,6 +542,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
   onLaunchCandidate,
   onApproveCoordinatorStep,
   onCancelTask,
+  onClearTasks,
   onApproveConfirmation,
   onRejectConfirmation,
   onConfirmClarification,
@@ -1149,11 +1151,25 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
               <Activity size={10} />
               <span>TASKS</span>
             </span>
-            <span className="fd-ms-card-state">
-              {voiceSnap.activeTasks.length > 0
-                ? `${voiceSnap.activeTasks.length} running`
-                : `${timelineTasks.length} recent`}
-            </span>
+            <div className="fd-row-gap" style={{ gap: 6 }}>
+              <span className="fd-ms-card-state">
+                {voiceSnap.activeTasks.length > 0
+                  ? `${voiceSnap.activeTasks.length} running`
+                  : `${timelineTasks.length} recent`}
+              </span>
+              {onClearTasks && timelineTasks.some((t) => TERMINAL_TASK_STATUSES.has(t.status)) && (
+                <button
+                  type="button"
+                  className="fd-ms-action-btn"
+                  style={{ padding: "1px 6px", fontSize: 10 }}
+                  onClick={onClearTasks}
+                  title="Clear finished tasks"
+                  aria-label="Clear finished tasks"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="fd-ms-task-strip" role="list">

@@ -294,6 +294,7 @@ export class DesktopConversationClient {
   private readonly callbacks: ConversationClientCallbacks;
   private readonly inFlightSteps = new Set<string>();
   private readonly cancelledTasks = new Set<string>();
+  private readonly clearedTaskIds = new Set<string>();
   private readonly seenResponseIds = new Set<string>();
   private lastRevision = 0;
   private lastSeq = 0;
@@ -306,6 +307,38 @@ export class DesktopConversationClient {
     hostname: string;
     clientType: string;
   } | null = null;
+
+  public clearCompletedTasks(): void {
+    const active: CoordinatorTaskPlan[] = [];
+    for (const [id, t] of Array.from(this.tasksById.entries())) {
+      if (TERMINAL_TASK_STATES.has(t.status)) {
+        this.tasksById.delete(id);
+        this.clearedTaskIds.add(id);
+        if (this.clearedTaskIds.size > 80) {
+          const oldest = this.clearedTaskIds.values().next().value;
+          if (oldest) this.clearedTaskIds.delete(oldest);
+        }
+      } else {
+        active.push(t);
+      }
+    }
+    this.taskOrder = this.taskOrder.filter((id) => this.tasksById.has(id));
+    if (this.activeTask && TERMINAL_TASK_STATES.has(this.activeTask.status)) {
+      this.activeTask = active[0] ?? null;
+    }
+    if (!this.hasPendingApproval()) {
+      this.pendingOptions = [];
+    }
+    this.streams = createInitialStreamsMap();
+    this.callbacks.onTaskUpdated(this.activeTask, { active, recent: [] });
+    this.callbacks.onContextUpdated?.({
+      slotState: this.slotState,
+      pendingOptions: this.pendingOptions,
+      appContext: this.appContext,
+      entityContext: this.entityContext,
+      streams: this.streams,
+    });
+  }
 
   private async ensureDeviceIdentity() {
     if (this.deviceIdentity) return this.deviceIdentity;
@@ -361,6 +394,9 @@ export class DesktopConversationClient {
 
   private upsertTask(task: CoordinatorTaskPlan | null | undefined): void {
     if (!task || !task.task_id) return;
+    if (TERMINAL_TASK_STATES.has(task.status) && this.clearedTaskIds.has(task.task_id)) {
+      return;
+    }
     this.tasksById.set(task.task_id, task);
     if (!this.taskOrder.includes(task.task_id)) {
       this.taskOrder.push(task.task_id);

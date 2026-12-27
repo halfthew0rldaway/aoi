@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SETTINGS } from "../lib/bridge";
+import { DEFAULT_SETTINGS, desktopBridge } from "../lib/bridge";
 import { selectBestMicrophoneId, uint8ToBase64, type MicDeviceInfo } from "../lib/audioPipeline";
 import { classifyIntent } from "../lib/capabilityRouter";
 import { buildContextualVocabulary, interpretTranscript } from "../lib/voiceContext";
@@ -287,6 +287,97 @@ describe("FridayVoiceController active-turn blink guard", () => {
 
     expect(seen).toEqual([0, 0.4, 0.62, 0]);
     unsub();
+    ctrl.dispose();
+  });
+
+  it("clears past terminal jobs on return-to-idle and clearPastJobs without wiping live tasks", () => {
+    vi.useFakeTimers();
+    const ctrl = new FridayVoiceController({ ...DEFAULT_SETTINGS });
+    const internal = ctrl as unknown as {
+      emit: (p: Record<string, unknown>) => void;
+      scheduleReturnToIdle: (ms: number, gen: number) => void;
+      generation: number;
+    };
+
+    const doneTask = {
+      task_id: "t-done",
+      conversation_id: "c1",
+      goal: "Open Spotify",
+      required_outcome: "Spotify open",
+      domain: "simple_action",
+      plan_version: 1,
+      status: "verified",
+      no_modify_constraint: false,
+      steps: [],
+      findings_summary: "Opened Spotify.",
+      recommended_next_step: "",
+      created_at_ms: 1000,
+      updated_at_ms: 2000,
+    };
+    internal.emit({
+      state: "completed",
+      activeTask: doneTask,
+      activeTasks: [],
+      recentTasks: [doneTask],
+      finalTranscript: "Open Spotify",
+      responseText: "Opened Spotify.",
+      errorText: null,
+      pendingOptions: ["Red"],
+    });
+    internal.scheduleReturnToIdle(1200, internal.generation);
+    vi.advanceTimersByTime(1400);
+    expect(ctrl.getSnapshot().state).toBe("idle");
+    expect(ctrl.getSnapshot().activeTask).toBeNull();
+    expect(ctrl.getSnapshot().finalTranscript).toBe("");
+    expect(ctrl.getSnapshot().responseText).toBe("");
+    expect(ctrl.getSnapshot().pendingOptions).toEqual([]);
+
+    // Explicit clearPastJobs also wipes finished recentTasks
+    ctrl.clearPastJobs();
+    expect(ctrl.getSnapshot().recentTasks).toEqual([]);
+
+    // Live running task must NOT be cleared by clearPastJobs
+    const liveTask = { ...doneTask, task_id: "t-live", status: "running", findings_summary: "" };
+    internal.emit({ state: "executing", activeTask: liveTask, activeTasks: [liveTask] });
+    ctrl.clearPastJobs();
+    expect(ctrl.getSnapshot().activeTask?.task_id).toBe("t-live");
+    ctrl.dispose();
+  });
+
+  it("handles mute -> unmute cleanly without poisoning daemonReachable", async () => {
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      wakeWordEnabled: true,
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+    });
+    const internal = ctrl as unknown as {
+      daemonActive: boolean;
+      daemonReachable: boolean;
+      emit: (p: Record<string, unknown>) => void;
+    };
+    internal.daemonActive = true;
+    internal.daemonReachable = true;
+
+    const cmdSpy = vi.spyOn(desktopBridge, "voiceDaemonCommand").mockImplementation(async (path) => {
+      if (path === "/control/start-listening") return { ok: false, reason: "mic_muted" };
+      return { ok: true };
+    });
+
+    ctrl.setGlobalMute(true);
+    expect(ctrl.getSnapshot().globallyMuted).toBe(true);
+    expect(cmdSpy).toHaveBeenCalledWith("/control/mute", { muted: true });
+
+    await ctrl.startListening();
+    // Policy refusal must NOT poison daemonReachable
+    expect(internal.daemonReachable).toBe(true);
+    expect(ctrl.getSnapshot().globallyMuted).toBe(true);
+
+    internal.emit({ engineUsed: "daemon_unavailable" });
+    ctrl.setGlobalMute(false);
+    expect(ctrl.getSnapshot().globallyMuted).toBe(false);
+    expect(ctrl.getSnapshot().errorText).toBeNull();
+    expect(ctrl.getSnapshot().engineUsed).toBe("deepgram_nova3");
+    expect(cmdSpy).toHaveBeenCalledWith("/control/mute", { muted: false });
     ctrl.dispose();
   });
 });

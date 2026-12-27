@@ -925,6 +925,12 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const handleVoiceMicClick = () => {
     const ctrl = voiceCtrlRef.current;
     if (!ctrl) return;
+    // Left-clicking a muted mic MUST unmute immediately (never trap the user behind right-click!)
+    if (voiceSnap.globallyMuted || settings.voiceGlobalMute) {
+      ctrl.setGlobalMute(false);
+      onUpdateSettings({ ...settings, voiceGlobalMute: false });
+      return;
+    }
     if (voiceSnap.state === "listening" || voiceSnap.state === "speech_detected") {
       ctrl.stopListening();
     } else if (voiceSnap.state === "speaking" || voiceSnap.state === "thinking" || voiceSnap.state === "executing") {
@@ -1156,7 +1162,8 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const showMascotBubble = Boolean(mascotMsg && mascotVisibility !== "hidden");
   const showSuggestionBar = Boolean(
     !showMascotBubble &&
-      (activeSuggestionVisible || (proactiveVisible && activeTab !== "launcher")),
+      (activeSuggestionVisible ||
+        (proactiveVisible && activeTab !== "launcher" && activeTab !== "media")),
   );
   const contextStripRows = (showGamingHud ? 1 : 0) + (showSuggestionBar ? 1 : 0);
   const showFocusLiveActivity = Boolean(
@@ -2663,7 +2670,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   );
 
   React.useEffect(() => {
-    if (!expanded || chatOpen) setModeMenuOpen(false);
+    if (!expanded || chatOpen) {
+      setModeMenuOpen(false);
+      setMascotMenuOpen(false);
+    }
   }, [expanded, chatOpen]);
 
   React.useEffect(() => {
@@ -3597,7 +3607,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                   }}
                   title={
                     voiceSnap.globallyMuted
-                      ? "Microphone globally muted · right-click to unmute"
+                      ? "Microphone muted · click to unmute"
                       : voiceSnap.privacyPaused
                         ? `Wake paused (${voiceSnap.privacyPauseReason === "discord_voice" ? "Discord Voice" : voiceSnap.privacyPauseReason === "lock_screen" ? "Lock Screen" : "Game Mode"}) · click for Push-to-Talk`
                         : voiceSnap.state === "listening"
@@ -3746,6 +3756,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               onCancelTask={(taskId) =>
                 voiceCtrlRef.current?.cancelCoordinatorTask(false, taskId)
               }
+              onClearTasks={() => voiceCtrlRef.current?.clearPastJobs()}
               onApproveConfirmation={() => voiceCtrlRef.current?.approvePendingConfirmation()}
               onRejectConfirmation={() => voiceCtrlRef.current?.rejectPendingConfirmation()}
               onConfirmClarification={() => voiceCtrlRef.current?.confirmClarification()}
