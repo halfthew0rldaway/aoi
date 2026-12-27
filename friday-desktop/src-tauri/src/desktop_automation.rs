@@ -687,6 +687,27 @@ pub fn detect_version_tag(title: &str) -> &'static str {
     }
 }
 
+fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
+    let n = needle.trim();
+    if n.is_empty() {
+        return false;
+    }
+    let h_tokens: Vec<&str> = haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let n_tokens: Vec<&str> = n
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if n_tokens.is_empty() || h_tokens.len() < n_tokens.len() {
+        return false;
+    }
+    h_tokens
+        .windows(n_tokens.len())
+        .any(|w| w.iter().zip(n_tokens.iter()).all(|(a, b)| a == b))
+}
+
 /// Score observed Spotify desktop UIA candidates and decide whether selection is unambiguous or needs clarification.
 pub fn select_spotify_candidate(
     query: &str,
@@ -713,23 +734,39 @@ pub fn select_spotify_candidate(
             c.version_tag.as_str()
         };
         let mut score = 0i32;
+        let mut track_matched = false;
+        let mut artist_matched = false;
         if !track_low.is_empty() {
             if title_low == track_low {
                 score += 120;
-            } else if title_low.starts_with(&track_low) && title_low.contains('(') {
+                track_matched = true;
+            } else if contains_word_phrase(&title_low, &track_low) && title_low.contains('(') {
                 score += 75;
-            } else if title_low.contains(&track_low) {
+                track_matched = true;
+            } else if contains_word_phrase(&title_low, &track_low) {
                 score += 55;
+                track_matched = true;
             }
         } else if !q_low.is_empty() && matches_spotify_media(&q_low, &c.title, &c.artist) {
             score += 70;
+            track_matched = true;
         }
         if !artist_low.is_empty() {
             if art_low == artist_low {
                 score += 60;
-            } else if art_low.contains(&artist_low) {
+                artist_matched = true;
+            } else if contains_word_phrase(&art_low, &artist_low) {
                 score += 40;
+                artist_matched = true;
             }
+        }
+        // Require a real title/query match before applying version preference bonuses!
+        // Prevents unrelated sidebar/library buttons ("6sentani", "Argy", "AriReda") from scoring +45!
+        if !track_matched {
+            continue;
+        }
+        if !artist_low.is_empty() && !artist_matched && !art_low.is_empty() {
+            score -= 50;
         }
         if user_wants_non_standard {
             if tag == requested_version {
@@ -754,7 +791,7 @@ pub fn select_spotify_candidate(
     }
 
     if scored.is_empty() {
-        return (None, candidates.iter().take(4).cloned().collect(), "none");
+        return (None, Vec::new(), "none");
     }
     scored.sort_by(|a, b| b.0.cmp(&a.0));
     let top_ranked: Vec<SpotifyTrackCandidate> = scored.iter().take(4).map(|x| x.2.clone()).collect();
@@ -862,7 +899,9 @@ function Find-SearchBox($rootEl) {{
   $edits = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
   foreach ($e in $edits) {{
     $n = [string]$e.Current.Name
-    if ($n -match 'Search|What do you want to play|Filter|Artists, songs') {{ return $e }}
+    # Never match Chromium's internal "Address and search bar" (xpui.app.spotify.com/index.html) or library filter!
+    if ($n -match 'Address and search bar|Your Library') {{ continue }}
+    if ($n -match 'What do you want to play|Artists, songs|^Search$') {{ return $e }}
   }}
   $cbCond = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -871,13 +910,19 @@ function Find-SearchBox($rootEl) {{
   $cbs = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cbCond)
   foreach ($c in $cbs) {{
     $n = [string]$c.Current.Name
-    if ($n -match 'Search|What do you want to play') {{ return $c }}
+    if ($n -match 'Address and search bar|Your Library') {{ continue }}
+    if ($n -match 'What do you want to play|Artists, songs|^Search$') {{ return $c }}
   }}
   return $null
 }}
 $box = Find-SearchBox $root
 if ($null -eq $box) {{
-  # Open Spotify native Search bar via Ctrl+K (built-in Spotify desktop shortcut)
+  # Open/focus Spotify's native Search input via Ctrl+L, then fallback to Ctrl+K
+  [System.Windows.Forms.SendKeys]::SendWait('^l')
+  Start-Sleep -Milliseconds 350
+  $box = Find-SearchBox $root
+}}
+if ($null -eq $box) {{
   [System.Windows.Forms.SendKeys]::SendWait('^k')
   Start-Sleep -Milliseconds 350
   $box = Find-SearchBox $root
@@ -1025,12 +1070,19 @@ if ($cands.Count -lt 8) {{
             let eff_track = selected_title.or(track_hint);
             let (chosen_idx, ranked, decision) =
                 select_spotify_candidate(clean_q, artist_hint, eff_track, &candidates);
+            // Resolve control_name against the ORIGINAL candidates slice (chosen_idx indexes candidates, NOT ranked!)
+            let target_ctrl = if decision == "unambiguous" {
+                chosen_idx
+                    .and_then(|idx| candidates.get(idx))
+                    .map(|c| c.control_name.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             candidates = ranked;
             if decision == "unambiguous" {
-                if let Some(idx) = chosen_idx {
-                    let target_ctrl = candidates.get(idx).map(|c| c.control_name.clone()).unwrap_or_default();
-                    if !target_ctrl.is_empty() {
-                        let ctrl_b64 = base64::engine::general_purpose::STANDARD.encode(target_ctrl.as_bytes());
+                if !target_ctrl.is_empty() {
+                    let ctrl_b64 = base64::engine::general_purpose::STANDARD.encode(target_ctrl.as_bytes());
                         let invoke_ps = format!(
                             r#"
 $ErrorActionPreference = 'SilentlyContinue'
@@ -1068,7 +1120,6 @@ Write-Output 'BTN_NOT_FOUND'
                                 played_label = Some(target_ctrl);
                             }
                         }
-                    }
                 }
             }
         }
@@ -1258,5 +1309,29 @@ mod tests {
         assert_eq!(dec_tie, "ambiguous");
         assert_eq!(detect_version_tag("Red (Taylor\u{2019}s Version)"), "taylors_version");
         assert_eq!(idx_tie, None);
+
+        // Unrelated sidebar/library artists ("6sentani", "Argy", "AriReda") must NEVER match "Red by Taylor Swift"!
+        let sidebar_noise = vec![
+            SpotifyTrackCandidate {
+                title: "6sentani".to_string(),
+                control_name: "Play 6sentani".to_string(),
+                ..Default::default()
+            },
+            SpotifyTrackCandidate {
+                title: "Argy".to_string(),
+                control_name: "Play Argy".to_string(),
+                ..Default::default()
+            },
+            SpotifyTrackCandidate {
+                title: "AriReda".to_string(),
+                control_name: "Play AriReda".to_string(),
+                ..Default::default()
+            },
+        ];
+        let (idx_noise, ranked_noise, dec_noise) =
+            select_spotify_candidate("Red by Taylor Swift", Some("Taylor Swift"), Some("Red"), &sidebar_noise);
+        assert_eq!(dec_noise, "none");
+        assert_eq!(idx_noise, None);
+        assert!(ranked_noise.is_empty());
     }
 }
