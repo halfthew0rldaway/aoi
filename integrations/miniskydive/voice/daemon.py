@@ -242,7 +242,7 @@ class VoiceDaemonConfig:
     mic_device: str | int | None = None
     barge_in_enabled: bool = True
     silence_timeout_s: float = 6.5
-    listen_timeout_s: float = 24.0
+    listen_timeout_s: float = 12.0
     voice_id: str = "deepgram:jess"
     voice_rate: float = 1.0
     endpointing_ms: int = 350
@@ -311,6 +311,7 @@ class VoiceDaemonCore:
         self._active_turn_id = 0
         self._noise_floor_rms = 0.004
         self._steady_above_floor_frames = 0
+        self._speech_energy_streak = 0
         self._barge_in_streak = 0
         self._kws_energy_tail = 0
         self._kws_was_gated = True
@@ -1038,9 +1039,9 @@ class VoiceDaemonCore:
                 now_perf = time.perf_counter()
 
                 # 1) Safety TTL against stuck _speaking state if frontend crashed/dropped TTS-end callback
-                if self._speaking and (now_perf - self._speaking_started_at) >= 45.0:
+                if self._speaking and (now_perf - self._speaking_started_at) >= 20.0:
                     with self._lock:
-                        if self._speaking and (time.perf_counter() - self._speaking_started_at) >= 45.0:
+                        if self._speaking and (time.perf_counter() - self._speaking_started_at) >= 20.0:
                             self._speaking = False
                             self._speaking_mode = "normal"
                             self._speaking_text = ""
@@ -1051,7 +1052,7 @@ class VoiceDaemonCore:
                             self.record_recovery_event(
                                 "speaking_state_ttl",
                                 "recovered",
-                                "cleared stale speaking lock after 45s without refresh",
+                                "cleared stale speaking lock after 20s without refresh",
                             )
                             self._emit("idle", {"reason": "speaking_state_ttl"})
 
@@ -1359,8 +1360,16 @@ class VoiceDaemonCore:
 
         # 2) Active streaming ASR listening with silence-based conversational session timeout
         if self._state == "listening":
-            speech_gate = max(0.011, self._noise_floor_rms * 2.5)
-            if rms >= speech_gate or self._executing or self._speaking:
+            # Require real above-ambient speech (sustained >= 2 frames) so room hiss / fan hum
+            # (-37 to -46 dB on Realtek mics) cannot keep Deepgram open for 30-50 seconds!
+            speech_gate = max(0.022, self._noise_floor_rms * 3.2)
+            if rms >= speech_gate:
+                self._speech_energy_streak += 1
+            else:
+                self._speech_energy_streak = 0
+                if rms < self._noise_floor_rms:
+                    self._noise_floor_rms = 0.96 * self._noise_floor_rms + 0.04 * max(0.0005, rms)
+            if self._speech_energy_streak >= 2 or self._executing or self._speaking:
                 self._last_voice_activity_at = now_perf
 
             silent_for = now_perf - self._last_voice_activity_at
@@ -1368,6 +1377,7 @@ class VoiceDaemonCore:
             if (not self._executing and not self._speaking and silent_for >= self.cfg.silence_timeout_s) or (
                 hard_elapsed >= self.cfg.listen_timeout_s and not self._executing
             ):
+                self._speech_energy_streak = 0
                 if self._using_deepgram_session and self.deepgram_asr.is_session_active():
                     self.deepgram_asr.close_session(reason="silence_timeout", cancel=False, wait=False)
                 else:
@@ -1648,6 +1658,7 @@ class VoiceDaemonCore:
 
     def _begin_listening_unlocked(self, *, reason: str, include_pre_roll: bool) -> None:
         self._state = "listening"
+        self._speech_energy_streak = 0
         now_perf = time.perf_counter()
         self._listen_started_at = now_perf
         self._last_voice_activity_at = now_perf

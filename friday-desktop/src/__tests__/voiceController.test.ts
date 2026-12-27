@@ -450,4 +450,79 @@ describe("FridayVoiceController active-turn blink guard", () => {
     );
     ctrl.dispose();
   });
+
+  it("skips cloud TTS for short filler acks like 'On it.' and recovers stuck partial transcripts via watchdog", async () => {
+    vi.useFakeTimers();
+    try {
+      const ctrl = new FridayVoiceController({
+        ...DEFAULT_SETTINGS,
+        aoiBaseUrl: "https://aoi.example.test",
+        voiceMiniskydiveEnabled: true,
+        wakeWordEnabled: true,
+        voiceAutoSpeak: true,
+        permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+      });
+      const internal = ctrl as unknown as {
+        daemonActive: boolean;
+        daemonReachable: boolean;
+        handleDaemonEvent: (evt: Record<string, unknown>) => void;
+        handleCoordinatorDialogue: (dlg: Record<string, unknown>, task: null) => void;
+        enqueueSpeak: (...args: unknown[]) => void;
+      };
+      internal.daemonActive = true;
+      internal.daemonReachable = true;
+
+      const speakSpy = vi.spyOn(internal, "enqueueSpeak").mockImplementation(() => {});
+      const cmdSpy = vi.spyOn(desktopBridge, "voiceDaemonCommand").mockResolvedValue({ ok: true });
+
+      // 1) "On it." filler short_ack must NOT trigger slow cloud TTS
+      internal.handleCoordinatorDialogue(
+        {
+          response_id: "ack-1",
+          category: "short_ack",
+          priority: "interactive",
+          mode: "short_ack",
+          display_text: "On it.",
+          spoken_text: "On it.",
+          speakable: true,
+          preempt_progress: true,
+        },
+        null,
+      );
+      expect(speakSpy).not.toHaveBeenCalled();
+      expect(ctrl.getSnapshot().responseText).toBe("On it.");
+
+      // Real multi-sentence answers still speak
+      internal.handleCoordinatorDialogue(
+        {
+          response_id: "ans-1",
+          category: "completion_summary",
+          priority: "interactive",
+          mode: "normal",
+          display_text: "There we go. Would you like me to play something?",
+          spoken_text: "There we go. Would you like me to play something?",
+          speakable: true,
+          preempt_progress: false,
+        },
+        null,
+      );
+      expect(speakSpy).toHaveBeenCalledTimes(1);
+
+      // 2) Stuck partial transcript "Play" auto-recovers after 9.5s without final_transcription
+      internal.handleDaemonEvent({ type: "listening", provider: "deepgram_nova3" });
+      internal.handleDaemonEvent({ type: "partial_transcription", text: "Play", provider: "deepgram_nova3" });
+      expect(ctrl.getSnapshot().state).toBe("speech_detected");
+      expect(ctrl.getSnapshot().partialTranscript).toBe("Play");
+
+      vi.advanceTimersByTime(9600);
+      expect(ctrl.getSnapshot().state).toBe("idle");
+      expect(ctrl.getSnapshot().partialTranscript).toBe("");
+      expect(cmdSpy).toHaveBeenCalledWith("/control/stop-listening", {
+        reason: "client_listen_watchdog",
+      });
+      ctrl.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

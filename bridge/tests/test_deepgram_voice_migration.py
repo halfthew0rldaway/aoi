@@ -351,9 +351,27 @@ def test_recovery_boot_grace_prevents_false_startup_disconnect_alarm() -> None:
     assert d_grace.action == "none"
     assert d_grace.diagnosis == "boot_initializing"
 
-    d_after = sm.tick(snap, now_mono=sm.boot_mono + 9.0)
+    d_after = sm.tick(snap, now_mono=sm.boot_mono + 11.0)
     assert d_after.action == "reinitialize_capture"
     assert d_after.state == RecoveryState.REINITIALIZE_CAPTURE
+
+    # Even if frames already arrived during KWS model preload, boot grace suppresses restart_detector
+    sm2 = SelfRecoveryStateMachine(boot_grace_s=10.0)
+    tracker2 = AudioLivenessTracker()
+    tracker2.record_frame_received(now_mono=sm2.boot_mono + 1.0)
+    snap2 = tracker2.snapshot(
+        now_mono=sm2.boot_mono + 2.0,
+        need_mic_open=True,
+        wake_expected=True,
+        stream_open=True,
+        capture_thread_alive=True,
+        inference_thread_alive=True,
+        kws_loaded=False,
+        kws_error=None,
+        rms_db=-45.0,
+    )
+    assert snap2.condition == AudioCondition.WAKE_DETECTOR_STALLED
+    assert sm2.tick(snap2, now_mono=sm2.boot_mono + 2.0).action == "none"
 
 
 def test_stop_listening_releases_lock_during_deepgram_close(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -405,5 +423,28 @@ def test_set_executing_tracks_and_clears_ttl_timestamp() -> None:
     core.set_executing(False)
     assert core._executing is False
     assert core._executing_started_at == 0.0
+
+
+def test_room_noise_and_single_click_do_not_prevent_silence_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    import numpy as np
+    from integrations.miniskydive.voice.daemon import VoiceDaemonConfig, VoiceDaemonCore
+
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, mic_enabled=True, silence_timeout_s=3.0))
+    core._state = "listening"
+    core._noise_floor_rms = 0.004  # -48 dB ambient floor
+    core._using_deepgram_session = True
+    monkeypatch.setattr(core.deepgram_asr, "is_session_active", lambda: True)
+    monkeypatch.setattr(core.deepgram_asr, "feed_float32", lambda *a, **kw: True)
+    monkeypatch.setattr(core.deepgram_asr, "close_session", lambda **kw: None)
+    now = time.perf_counter()
+    core._listen_started_at = now - 3.5
+    core._last_voice_activity_at = now - 3.1
+
+    # Single-frame -37 dB noise / bump must NOT hold session open forever
+    room_noise = np.full(512, 0.014, dtype=np.float32)  # ~ -37.1 dB
+    evts = core.process_audio_frame(room_noise, from_capture_queue=True)
+    assert any(e["type"] == "session_ended" and e["reason"] == "silence_timeout" for e in evts)
+    assert core._state == "wake_listening"
 
 

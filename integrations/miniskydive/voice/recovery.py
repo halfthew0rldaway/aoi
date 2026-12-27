@@ -418,7 +418,7 @@ class SelfRecoveryStateMachine:
         processing_stall_ms: float = 2500.0,
         inference_stall_ms: float = 35000.0,
         verify_timeout_s: float = 4.0,
-        boot_grace_s: float = 8.0,
+        boot_grace_s: float = 10.0,
         max_consecutive_attempts: int = 5,
         base_backoff_s: float = 2.0,
         max_backoff_s: float = 30.0,
@@ -568,13 +568,12 @@ class SelfRecoveryStateMachine:
                     next_retry_in_ms=None,
                 )
 
-            # Boot grace window while PortAudio opens and KWS preloads (prevents false
-            # microphone_disconnected recovery alarms immediately after daemon startup).
+            # Boot grace window while PortAudio opens and KWS preloads (even if audio frames
+            # already started flowing before the 3.3M ONNX spotter finishes loading).
             if (
                 external_trigger is None
                 and self.state == RecoveryState.HEALTHY
                 and self.boot_grace_s > 0.0
-                and snap.frame_seq == 0
                 and 0.0 <= (t - self.boot_mono) < self.boot_grace_s
                 and snap.condition
                 in (

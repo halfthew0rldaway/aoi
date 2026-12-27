@@ -480,6 +480,7 @@ export class FridayVoiceController {
   private daemonActive = false;
   private daemonReachable = false;
   private privacyPollTimer: ReturnType<typeof setInterval> | null = null;
+  private listenWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private miniSkydiveFlags: MiniSkydiveDesktopFlags = { ...DEFAULT_MINISKYDIVE_FLAGS };
   private speculativeCoord = new SpeculativeTurnCoordinator();
   private conversationClient!: DesktopConversationClient;
@@ -793,6 +794,14 @@ export class FridayVoiceController {
       // and we never block or talk over the user with a ~3s remote VPS TTS ack.
       return;
     }
+    const isFillerShortAck =
+      (dlg.mode === "short_ack" || dlg.category === "short_ack") &&
+      (dlg.spoken_text || "").trim().length <= 24;
+    if (isFillerShortAck) {
+      // Skip 2.7-4.2s cloud TTS for brief fillers like "On it." / "Sure." so they never
+      // talk over follow-up commands or delay the real answer!
+      return;
+    }
     const ownedByUs =
       !dlg.playback_owner_client_id || dlg.playback_owner_client_id === this.desktopClientId;
     if (ownedByUs && this.settings.voiceAutoSpeak !== false && dlg.speakable && dlg.spoken_text) {
@@ -919,9 +928,50 @@ export class FridayVoiceController {
    * This is the ONLY normal transition that closes the voice workspace when
    * tasks are done or the user clicks End/Close.
    */
+  private clearListenWatchdog(): void {
+    if (this.listenWatchdogTimer) {
+      clearTimeout(this.listenWatchdogTimer);
+      this.listenWatchdogTimer = null;
+    }
+  }
+
+  private armListenWatchdog(timeoutMs = 9500): void {
+    this.clearListenWatchdog();
+    const myGen = this.generation;
+    this.listenWatchdogTimer = globalThis.setTimeout(() => {
+      this.listenWatchdogTimer = null;
+      if (myGen !== this.generation) return;
+      const st = this.snapshot.state;
+      if (
+        st !== "listening" &&
+        st !== "speech_detected" &&
+        st !== "wake_detected" &&
+        st !== "connecting_provider"
+      ) {
+        return;
+      }
+      if (this.daemonActive && this.daemonReachable) {
+        void desktopBridge.voiceDaemonCommand("/control/stop-listening", {
+          reason: "client_listen_watchdog",
+        });
+      }
+      this.stopCaptureHardware();
+      this.emit({
+        state: this.conversationClient.hasLiveTask() ? "executing" : "idle",
+        voiceSessionActive: this.conversationClient.hasLiveTask(),
+        partialTranscript: "",
+        stableTranscript: "",
+        provisionalTranscript: "",
+        preparedIntentLabel: null,
+        micLevel: 0,
+      });
+    }, timeoutMs);
+  }
+
   public endVoiceSession(cancelTasks = false): void {
     this.generation += 1;
     this.clearIdleReturnTimer();
+    this.clearListenWatchdog();
     this.stopTtsPlayback("session_ended");
     this.stopCaptureHardware();
     this.activeReqId = null;
@@ -1291,6 +1341,7 @@ export class FridayVoiceController {
     this.turnClock?.mark("cancelRequested");
     this.generation += 1;
     this.clearIdleReturnTimer();
+    this.clearListenWatchdog();
     if (this.turnAbort) {
       try {
         this.turnAbort.abort();
@@ -3212,10 +3263,21 @@ export class FridayVoiceController {
       let nextStartTime = ctx.currentTime + 0.025;
       let startedAudible = false;
       let lastNode: AudioBufferSourceNode | null = null;
+      let tailTimer: ReturnType<typeof setTimeout> | null = null;
+      const stallTimer = globalThis.setTimeout(() => {
+        if (!settled && !startedAudible) {
+          finish({ ok: false, fallbackToBatch: true, error: "TTS stream timed out." });
+        }
+      }, 10000);
 
       const finish = (res: { ok: boolean; fallbackToBatch: boolean; error?: string }) => {
         if (settled) return;
         settled = true;
+        clearTimeout(stallTimer);
+        if (tailTimer) {
+          clearTimeout(tailTimer);
+          tailTimer = null;
+        }
         if (this.activeTtsStreamId === streamId) this.activeTtsStreamId = null;
         if (this.currentPlaybackAbort === abortFn) this.currentPlaybackAbort = null;
         unlisten?.();
@@ -3342,6 +3404,11 @@ export class FridayVoiceController {
               prevEnd?.call(tailNode, ev);
               finish({ ok: true, fallbackToBatch: false });
             };
+            // Failsafe if AudioContext suspends or WebAudio misses tailNode.onended
+            tailTimer = globalThis.setTimeout(
+              () => finish({ ok: true, fallbackToBatch: false }),
+              Math.max(200, Math.min(8000, Math.round(remainingMs + 400))),
+            );
           }
         })
         .then((fn) => {
@@ -3816,6 +3883,7 @@ export class FridayVoiceController {
       return;
     }
     if (type === "session_ended") {
+      this.clearListenWatchdog();
       this.speculativeCoord.resetTurn();
       const TERMINAL = new Set(["verified", "failed", "cancelled", "superseded"]);
       const hasLiveActive = this.snapshot.activeTasks.some((t) => !TERMINAL.has(t.status));
@@ -3868,6 +3936,7 @@ export class FridayVoiceController {
         wakeAckText: "Listening…",
         lastLatencyMs: detectMs,
       });
+      this.armListenWatchdog();
       // Non-blocking backend wake context ping (dialogue mode="wake_ack" skips remote TTS)
       void this.conversationClient.triggerWakeAcknowledgement({
         bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
@@ -3932,6 +4001,7 @@ export class FridayVoiceController {
     if (type === "speech_started") {
       if (this.snapshot.state === "listening" || this.snapshot.state === "connecting_provider") {
         this.emit({ state: "speech_detected" });
+        this.armListenWatchdog();
       }
       return;
     }
@@ -3941,11 +4011,13 @@ export class FridayVoiceController {
         errorText: null,
         engineUsed: typeof evt.provider === "string" ? evt.provider : this.snapshot.engineUsed,
       });
+      this.armListenWatchdog();
       return;
     }
     if (type === "partial_transcription") {
       const text = String(evt.text || "");
       if (!text) return;
+      this.armListenWatchdog();
       const stab = stabilizePartialTranscript(this.snapshot.partialTranscript, text);
       // Contextual phonetic resolution on stable partial segments (high-confidence safe apps only!)
       let evalText = text;
@@ -3993,6 +4065,7 @@ export class FridayVoiceController {
       return;
     }
     if (type === "final_transcription") {
+      this.clearListenWatchdog();
       const text = String(evt.text || "").trim();
       if (!text) return;
       if (evt.is_cancellation || detectExplicitCancellation(text)) {
@@ -4114,6 +4187,7 @@ export class FridayVoiceController {
   }
 
   public dispose(): void {
+    this.clearListenWatchdog();
     if (this.privacyPollTimer) {
       clearInterval(this.privacyPollTimer);
       this.privacyPollTimer = null;

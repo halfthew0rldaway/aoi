@@ -430,7 +430,27 @@ class DeepgramNova3DaemonASR:
 
                 t_send = asyncio.create_task(_sender())
                 t_recv = asyncio.create_task(_receiver())
-                await asyncio.wait({t_send, t_recv}, return_when=asyncio.ALL_COMPLETED)
+                done, pending = await asyncio.wait(
+                    {t_send, t_recv},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if t_send in done and t_recv in pending:
+                    # Wait briefly for Deepgram's final Results/close after CloseStream;
+                    # NEVER hang indefinitely if the remote socket stalls on shutdown.
+                    try:
+                        await asyncio.wait_for(asyncio.shield(t_recv), timeout=0.8)
+                    except (asyncio.TimeoutError, Exception):
+                        t_recv.cancel()
+                        try:
+                            await t_recv
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                elif t_recv in done and t_send in pending:
+                    t_send.cancel()
+                    try:
+                        await t_send
+                    except (asyncio.CancelledError, Exception):
+                        pass
 
                 if not cancel_flag.is_set():
                     flushed = acc.flush_pending()
