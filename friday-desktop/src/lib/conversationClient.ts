@@ -247,7 +247,7 @@ export function normalizeRepeatedCommand(raw: string): string {
 }
 
 const SIMPLE_OPEN_CMD_RE =
-  /^\s*(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$/i;
+  /^\s*(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?(?!.*\b(?:and|then|mute|unmute|volume|play|search|find|check|pause|resume|skip|write|type|save|move|project|in)\b)([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$/i;
 
 const COORDINATOR_NEW_REQUEST_RE =
   /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:open|launch|start)\s+spotify\s+and\s+(?:play|put\s+on)\s+.+|^\s*(?:find|search(?:\s+for)?)\s+.+\b(?:in|on)\s+spotify\b|^\s*(?:what(?:'s|\s+is)\s+(?:currently\s+)?playing|now\s+playing)\b|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:the\s+|this\s+)?(?:document|file|summary)\b|^\s*(?:please\s+|now\s+)?(?:open|click)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd)\s+(?:result|link)\b|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous(?:\s+(?:song|track|one))?)\s*[.!?]*$)/i;
@@ -1716,6 +1716,31 @@ export class DesktopConversationClient {
     this.callbacks.onTaskUpdated(task);
 
     const results = await Promise.all(steps.map((s) => this.executeNativeStep(s)));
+    // Do not overwrite a cancelled/superseded task with a late offline completion
+    if (
+      this.cancelledTasks.has(taskId) ||
+      this.activeTask?.task_id !== taskId ||
+      this.activeTask?.status === "cancelled"
+    ) {
+      return {
+        ok: false,
+        conversation_id: this.conversationId,
+        turn_id: `local-turn-${Date.now()}`,
+        revision: this.lastRevision,
+        interpreted: {
+          raw_transcript: rawTranscript,
+          interpreted_intent: openMatch ? `open_app:${openMatch[1].trim()}` : "local_offline_diagnostics",
+          turn_kind: "cancelled",
+          confidence: 0.92,
+          resolved_references: {},
+        },
+        dialogue: null,
+        task: this.activeTask,
+        dispatch_to_client: [],
+        pending_question: null,
+        latest_seq: this.lastSeq,
+      };
+    }
     results.forEach((r, idx) => {
       steps[idx] = {
         ...steps[idx],
@@ -1739,7 +1764,7 @@ export class DesktopConversationClient {
     this.callbacks.onTaskUpdated(finished);
     const dlg: CoordinatorDialogue = {
       response_id: `offline-${taskId}`,
-      category: "completion_summary",
+      category: allOk ? "completion_summary" : "error",
       priority: "interactive",
       display_text: finished.findings_summary,
       spoken_text: finished.findings_summary,

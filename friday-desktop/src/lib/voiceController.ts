@@ -670,6 +670,7 @@ export class FridayVoiceController {
                 : this.snapshot.state;
     this.emit({
       state: nextState,
+      ...(nextState === "error" && task.findings_summary ? { errorText: task.findings_summary } : {}),
       voiceSessionActive: hasLive || voiceTurnActive || this.ttsPlaying || Boolean(this.activeReqId),
       conversationId: this.conversationClient.getConversationId(),
       activeTask: task,
@@ -1877,6 +1878,7 @@ export class FridayVoiceController {
       } catch {
         // Non-fatal
       }
+      if (myGen !== this.generation) return;
       const coordRes = await this.conversationClient.submitUtterance(text, {
         bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
         asrConfidence: confidence ?? 0.92,

@@ -1459,9 +1459,12 @@ pub fn get_power_hud_state() -> Option<(bool, Option<u8>)> {
 }
 
 /// Query real Windows master audio volume (0..=100) and mute state via CoreAudio IAudioEndpointVolume.
+/// Uses a thread-local COM endpoint cache (dropped & refreshed on error) so 350ms HUD polling never
+/// leaks or repeatedly constructs `MMDeviceEnumerator` COM proxies.
 pub fn get_master_volume() -> Option<(u8, bool)> {
     #[cfg(windows)]
     unsafe {
+        use std::cell::RefCell;
         use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
         use windows::Win32::Media::Audio::{
             eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -1470,15 +1473,44 @@ pub fn get_master_volume() -> Option<(u8, bool)> {
             CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
         };
 
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-        let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
-        let scalar = endpoint.GetMasterVolumeLevelScalar().ok()?;
-        let muted = endpoint.GetMute().ok()?.as_bool();
-        let pct = (scalar.clamp(0.0, 1.0) * 100.0).round() as u8;
-        Some((pct, muted))
+        thread_local! {
+            static CACHED_COM: RefCell<Option<(IMMDeviceEnumerator, IAudioEndpointVolume)>> =
+                const { RefCell::new(None) };
+        }
+
+        CACHED_COM.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+                let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+                let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+                *slot = Some((enumerator, endpoint));
+            }
+            let (enumerator, endpoint) = slot.as_ref()?;
+            let read_pair = (|| -> windows::core::Result<(u8, bool)> {
+                let scalar = endpoint.GetMasterVolumeLevelScalar()?;
+                let muted = endpoint.GetMute()?.as_bool();
+                Ok(((scalar.clamp(0.0, 1.0) * 100.0).round() as u8, muted))
+            })();
+            if let Ok(val) = read_pair {
+                return Some(val);
+            }
+            // Device likely changed — refresh endpoint once before giving up
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok();
+            if let Some(dev) = device {
+                if let Ok(new_ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                    if let (Ok(scalar), Ok(muted)) = (new_ep.GetMasterVolumeLevelScalar(), new_ep.GetMute()) {
+                        let res = ((scalar.clamp(0.0, 1.0) * 100.0).round() as u8, muted.as_bool());
+                        slot.as_mut().unwrap().1 = new_ep;
+                        return Some(res);
+                    }
+                }
+            }
+            *slot = None;
+            None
+        })
     }
     #[cfg(not(windows))]
     {

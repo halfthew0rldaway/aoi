@@ -49,7 +49,7 @@ describe("Product Direction: Voice-First Action Assistant Scenarios", () => {
     const ctrl = new FridayVoiceController(TEST_SETTINGS);
 
     await ctrl.handleTranscript("Open Chrome");
-    expect(launchSpy).toHaveBeenCalledWith("Chrome", undefined);
+    expect(launchSpy).toHaveBeenCalledWith("Chrome");
     expect(ctrl.getSnapshot().state).toBe("completed");
     expect(ctrl.getSnapshot().action?.verified).toBe(true);
     expect(ctrl.getSnapshot().action?.actionLabel).toContain("Chrome");

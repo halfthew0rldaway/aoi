@@ -73,7 +73,7 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
   const [status, setStatus] = React.useState<CaptureSessionStatus | null>(null);
   const [frame, setFrame] = React.useState<DesktopFrameResponse | null>(null);
   const [imgUrl, setImgUrl] = React.useState<string | null>(null);
-  const [mode, setMode] = React.useState<DesktopInteractionMode>("observe");
+  const [mode, setMode] = React.useState<DesktopInteractionMode>("idle");
   const [targetKind, setTargetKind] = React.useState<DesktopCaptureTargetKind>("monitor");
   const [targetId, setTargetId] = React.useState<string>("primary");
   const [sidebarTab, setSidebarTab] = React.useState<"windows" | "ui" | "telemetry">("windows");
@@ -92,6 +92,7 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
   const forceNextRef = React.useRef(true);
   const activeRef = React.useRef(true);
   const modeRef = React.useRef<DesktopInteractionMode>(mode);
+  const recIntervalRef = React.useRef<number>(320);
   const targetRef = React.useRef<{ kind: DesktopCaptureTargetKind; id: string }>({
     kind: targetKind,
     id: targetId,
@@ -131,10 +132,9 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
     [],
   );
 
-  // Initial hydrate & topology refresh
+  // Initial hydrate & topology refresh (NEVER auto-authorize capture while hidden!)
   React.useEffect(() => {
     activeRef.current = true;
-    void refreshTopology();
     void desktopBridge.desktopCaptureStatus().then((st) => {
       if (!activeRef.current || !st) return;
       setStatus(st);
@@ -142,8 +142,11 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
         setMode(st.mode);
         setTargetKind(st.targetKind);
         setTargetId(st.targetId);
+        void refreshTopology();
       } else {
-        void applyCaptureConfig(true, "observe", "monitor", "primary");
+        setMode("idle");
+        setImgUrl(null);
+        setFrame(null);
       }
     });
 
@@ -151,8 +154,15 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
     void desktopBridge.listenDesktopCaptureStatus((st) => {
       if (!activeRef.current || !st) return;
       setStatus(st);
-      if (!st.authorized) {
+      if (!st.authorized || st.mode === "idle") {
         setMode("idle");
+        setImgUrl(null);
+        setFrame(null);
+      } else {
+        setMode(st.mode);
+        setTargetKind(st.targetKind);
+        setTargetId(st.targetId);
+        void refreshTopology();
       }
     }).then((fn) => {
       if (!activeRef.current) fn();
@@ -160,7 +170,9 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
     });
 
     const topoTimer = window.setInterval(() => {
-      void refreshTopology();
+      if (modeRef.current !== "idle") {
+        void refreshTopology();
+      }
     }, 3500);
 
     return () => {
@@ -168,9 +180,9 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
       unlisten();
       window.clearInterval(topoTimer);
     };
-  }, [applyCaptureConfig, refreshTopology]);
+  }, [refreshTopology]);
 
-  // Adaptive pull loop with backpressure (max 1 frame in flight!)
+  // Adaptive pull loop with backpressure (max 1 frame in flight, idle = zero capture!)
   React.useEffect(() => {
     let cancelled = false;
     let timer = 0;
@@ -179,7 +191,7 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
       if (cancelled) return;
       const curMode = modeRef.current;
       if (curMode === "idle") {
-        timer = window.setTimeout(tick, 450);
+        timer = window.setTimeout(tick, 600);
         return;
       }
       if (!inFlightRef.current) {
@@ -192,8 +204,11 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
             overrideTarget: targetRef.current.id,
             force,
           });
-          if (!cancelled && res) {
+          if (!cancelled && res && modeRef.current !== "idle") {
             setFrame(res);
+            if (res.recommendedIntervalMs) {
+              recIntervalRef.current = res.recommendedIntervalMs;
+            }
             if (res.ok && res.changed && res.dataBase64) {
               setImgUrl(`data:${res.format || "image/jpeg"};base64,${res.dataBase64}`);
             }
@@ -204,16 +219,16 @@ export function DesktopWorkspaceSurface({ settings }: DesktopWorkspaceSurfacePro
           inFlightRef.current = false;
         }
       }
-      const nextDelay = Math.max(140, Math.min(900, frame?.recommendedIntervalMs || 320));
+      const nextDelay = Math.max(140, Math.min(900, recIntervalRef.current || 320));
       timer = window.setTimeout(tick, nextDelay);
     };
 
-    timer = window.setTimeout(tick, 80);
+    timer = window.setTimeout(tick, 120);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [frame?.recommendedIntervalMs]);
+  }, []);
 
   const handleSelectMode = (nextMode: DesktopInteractionMode) => {
     setMode(nextMode);

@@ -90,14 +90,15 @@ export function MascotSurface({ settings }: MascotSurfaceProps) {
     return () => unlisten();
   }, [settings.permissions.activeWindowMetadata, chatOpen]);
 
-  // Resize transparent floating mascot window smoothly when chat opens/expands or user drags resize grip
+  // Resize transparent floating mascot window smoothly only when detached
   React.useEffect(() => {
+    if (!settings.mascotDetached) return;
     if (!chatOpen) {
       void desktopBridge.resizeMascotWindow(136, 146);
     } else {
       void desktopBridge.resizeMascotWindow(chatSize.w, chatSize.h);
     }
-  }, [chatOpen, chatSize.w, chatSize.h]);
+  }, [settings.mascotDetached, chatOpen, chatSize.w, chatSize.h]);
 
   const handleToggleExpand = React.useCallback(() => {
     setChatExpanded((prev) => {
@@ -299,8 +300,12 @@ export function MascotSurface({ settings }: MascotSurfaceProps) {
           gazeX={gaze.x}
           gazeY={gaze.y}
           pullStretch={dragging ? (nearNotch ? 0.65 : 0.25) : 0}
-          paused={settings.mascotPaused || settings.mascotIdleAnimations === false}
-          hidden={settings.mascotVisibility === "hidden"}
+          paused={
+            !settings.mascotDetached ||
+            settings.mascotPaused ||
+            settings.mascotIdleAnimations === false
+          }
+          hidden={!settings.mascotDetached || settings.mascotVisibility === "hidden"}
           reducedMotion={settings.reducedMotion}
           intensity={settings.notchAnimationIntensity || "balanced"}
         />

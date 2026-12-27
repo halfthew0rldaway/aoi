@@ -3555,8 +3555,8 @@ pub fn run() {
                                 let _ = w.hide();
                             }
                             last_visible = target_vis;
-                        } else if target_vis && (policy.game_mode_active || tick % 4 == 0) {
-                            // Maintain non-activating topmost Z-order (every tick over borderless games like Dota 2)
+                        } else if target_vis && (policy.game_mode_active || tick % 20 == 0) {
+                            // Maintain non-activating topmost Z-order (every 750ms over borderless games, every 15s idle)
                             ensure_topmost_no_activate(&w);
                         }
 
