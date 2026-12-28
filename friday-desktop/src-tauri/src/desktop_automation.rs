@@ -169,6 +169,24 @@ fn run_hidden_powershell(script: &str) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("Failed to invoke PowerShell automation: {e}"))?;
 
+    // Drain stdout/stderr concurrently on reader threads so large output can never deadlock the OS pipe buffer
+    let stdout_thread = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_thread = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+
     let deadline = Instant::now() + std::time::Duration::from_secs(14);
     let status = loop {
         match child.try_wait() {
@@ -186,21 +204,14 @@ fn run_hidden_powershell(script: &str) -> Result<String, String> {
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return Err(format!("Automation wait failed: {e}"));
             }
         }
     };
 
-    let mut out_buf = Vec::new();
-    let mut err_buf = Vec::new();
-    if let Some(mut s) = child.stdout.take() {
-        use std::io::Read;
-        let _ = s.read_to_end(&mut out_buf);
-    }
-    if let Some(mut s) = child.stderr.take() {
-        use std::io::Read;
-        let _ = s.read_to_end(&mut err_buf);
-    }
+    let out_buf = stdout_thread.and_then(|h| h.join().ok()).unwrap_or_default();
+    let err_buf = stderr_thread.and_then(|h| h.join().ok()).unwrap_or_default();
 
     let stdout = String::from_utf8_lossy(&out_buf).trim().to_string();
     let stderr = String::from_utf8_lossy(&err_buf).trim().to_string();
@@ -557,6 +568,17 @@ pub fn send_unicode_text(text: &str, target_app: Option<&str>) -> DesktopAutoRes
         };
     }
 
+    if crate::win_native::is_workstation_locked() {
+        return DesktopAutoResult {
+            ok: false,
+            verified: false,
+            status: "blocked_locked".to_string(),
+            message: "Workstation is locked — keyboard input blocked.".to_string(),
+            target_window: None,
+            total_ms: t0.elapsed().as_millis() as u64,
+        };
+    }
+
     if let Some(app) = target_app {
         if !app.trim().is_empty() {
             let focus = focus_application_window(app);
@@ -652,14 +674,25 @@ pub fn matches_spotify_media(query: &str, title: &str, artist: &str) -> bool {
     if query_tokens.is_empty() {
         return false;
     }
-    let hay = format!("{} {}", title, artist).to_ascii_lowercase();
-    let matched = query_tokens.iter().filter(|tok| hay.contains(tok.as_str())).count();
+    let hay_tokens: Vec<String> = format!("{} {}", title, artist)
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    let matched = query_tokens
+        .iter()
+        .filter(|tok| hay_tokens.iter().any(|ht| ht == *tok))
+        .count();
     let required = if query_tokens.len() <= 4 {
         query_tokens.len()
     } else {
         ((query_tokens.len() * 3 + 3) / 4).max(3)
     };
-    matched >= required
+    if matched < required {
+        return false;
+    }
+    detect_version_tag(query) == detect_version_tag(title)
 }
 
 /// Detect non-standard version markers so "Play Red by Taylor Swift" prefers the standard recording.
@@ -864,6 +897,7 @@ public class SpDesktop {{
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
@@ -881,6 +915,10 @@ if ([SpDesktop]::IsIconic($hwnd)) {{
 }}
 [SpDesktop]::SetForegroundWindow($hwnd) | Out-Null
 Start-Sleep -Milliseconds 200
+if ([SpDesktop]::GetForegroundWindow() -ne $hwnd) {{
+  @{{ windowFound=$true; windowIdentity="hwnd:$($hwnd.ToInt64()):$($sp.MainWindowTitle)"; searchInputFound=$false; detail='spotify_focus_denied' }} | ConvertTo-Json -Compress
+  exit 0
+}}
 # Wake Chromium/CEF accessibility tree (without WM_GETOBJECT Spotify exposes ~25 nodes / 0 buttons)
 $a11yRes = [IntPtr]::Zero
 [SpDesktop]::SendMessageTimeout($hwnd, 0x003D, [IntPtr]::Zero, [IntPtr](-4), 2, 1000, [ref]$a11yRes) | Out-Null
@@ -1243,7 +1281,10 @@ mod tests {
 
     #[test]
     fn matches_spotify_media_rejects_stopwords_and_wrong_tracks() {
-        assert!(matches_spotify_media("Taylor Swift Red", "Red (Taylor's Version)", "Taylor Swift"));
+        assert!(matches_spotify_media("Taylor Swift Red", "Red", "Taylor Swift"));
+        assert!(!matches_spotify_media("Taylor Swift Red", "Red (Taylor's Version)", "Taylor Swift"));
+        assert!(matches_spotify_media("Taylor Swift Red (Taylor's Version)", "Red (Taylor's Version)", "Taylor Swift"));
+        assert!(!matches_spotify_media("Red", "Tired", "Somebody"));
         assert!(matches_spotify_media("The Black Dog", "The Black Dog", "Taylor Swift"));
         assert!(!matches_spotify_media("The Black Dog", "The Alchemy", "Taylor Swift"));
         assert!(!matches_spotify_media("Taylor Swift Red", "Cruel Summer", "Taylor Swift"));

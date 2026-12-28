@@ -120,6 +120,8 @@ def test_scenario_a_spotify_context_continuity_and_native_uri(tmp_path: Path) ->
                 "evidence": {
                     "target_app": "Spotify",
                     "opened_in_app": True,
+                    "playing": True,
+                    "observed_title": "Alkaleri",
                     "playback_confirmed": True,
                     "playback_verified": True,
                     "playback_state": "playback_verified",

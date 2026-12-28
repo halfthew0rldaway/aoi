@@ -540,4 +540,62 @@ def test_response_style_varies_and_voice_policy_keeps_natural_sentences() -> Non
     assert _CATEGORY_SPEECH_BUDGETS["simple_command"][0] >= 180
 
 
+def test_overhaul_invariants_incomplete_utterance_lifecycle_spotify_and_ocr() -> None:
+    import asyncio
+    from bridge.deepgram_voice import DeepgramNova3TranscriptAccumulator, is_incomplete_utterance
+    from bridge.phonetic_resolver import ContextualPhoneticResolver
+    from bridge.slot_filling import spotify_media_matches_query
+    from bridge.ocr_engine import extract_ocr_boxes
+    from bridge.conversation_coordinator import ConversationCoordinator, ExecutionObserver, PlanStep, TaskPlan
+
+    # 1) Trailing conjunction holds Deepgram speech_final open instead of firing prematurely
+    assert is_incomplete_utterance("Open Chrome and") is True
+    assert is_incomplete_utterance("Open Chrome.") is False
+    acc = DeepgramNova3TranscriptAccumulator()
+    u = acc.feed_message({
+        "type": "Results",
+        "is_final": True,
+        "speech_final": True,
+        "channel": {"alternatives": [{"transcript": "Open Chrome and", "confidence": 0.91}]},
+    })
+    assert u is not None and u.event_kind == "segment_final" and u.speech_final is False
+
+    # 2) Phonetic resolver never turns "Open Chrome and" into Google Chrome vs Google Calendar
+    pr = ContextualPhoneticResolver().resolve(
+        "Open Chrome and",
+        asr_confidence=0.91,
+        installed_apps=["Google Chrome", "Google Calendar"],
+    )
+    assert pr.action_tier != "ambiguous"
+
+    # 3) Whole-word & version-tag Spotify matching
+    assert spotify_media_matches_query("Red Taylor Swift", "Red", "Taylor Swift") is True
+    assert spotify_media_matches_query("Red", "Tired", "Somebody") is False
+    assert spotify_media_matches_query("Red Taylor Swift", "Red (Taylor's Version)", "Taylor Swift") is False
+    assert spotify_media_matches_query("Red Taylor's Version", "Red (Taylor's Version)", "Taylor Swift") is True
+
+    # 4) ExecutionObserver never certifies playback_verified without playing=True + matched title
+    step = PlanStep(step_id="s1", title="Play Red", capability="local.spotify.play", args={"entity": "Red Taylor Swift"})
+    ok, _, ev = ExecutionObserver.verify_observation(step, {"evidence": {"playback_verified": True}})
+    assert ok is False and ev["playback_verified"] is False
+
+    # 5) OCR enforces require_roi=True
+    ocr_res = extract_ocr_boxes(b"fake-bytes", require_roi=True)
+    assert ocr_res["ok"] is False and ocr_res["error"] == "roi_required_for_grounding"
+
+    # 6) cancel_task cannot overwrite an already-verified task
+    coord = ConversationCoordinator()
+    st = coord.get_or_create_state("conv-immut")
+    t = TaskPlan(task_id="t-done", conversation_id="conv-immut", goal="Open Chrome", required_outcome="Chrome is open", status="verified", steps=[])
+    st.tasks[t.task_id] = t
+    out = coord.cancel_task("conv-immut", "t-done")
+    assert out["stale_ignored"] is True and out["task"]["status"] == "verified"
+
+    # 7) cancel_active_tts with all-empty IDs is a safe no-op (never cancels all streams globally)
+    from bridge.voice_engine import cancel_active_tts
+    res = asyncio.run(cancel_active_tts())
+    assert res["cancelled_active_streams"] == []
+
+
+
 

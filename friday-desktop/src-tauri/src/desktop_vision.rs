@@ -300,20 +300,62 @@ impl DesktopVisionService {
                         if w.width > 16 && w.height > 16 && !w.minimized {
                             (w.x, w.y, w.width, w.height, w.title.clone(), 1.0, Some(w.hwnd))
                         } else {
-                            let mon = resolve_monitor_selector(&mon_summary.monitors, "primary");
-                            if let Some(m) = mon {
-                                (m.x, m.y, m.width, m.height, format!("{} (minimized)", w.title), m.scale_factor, None)
-                            } else {
-                                (0, 0, 1920, 1080, w.title.clone(), 1.0, None)
-                            }
+                            let cursor = crate::win_native::get_cursor_position();
+                            return DesktopFrameResponse {
+                                ok: false,
+                                frame_id: self.frame_seq.load(Ordering::Relaxed),
+                                target_kind,
+                                target_id,
+                                target_label: format!("{} (minimized)", w.title),
+                                src_x: w.x,
+                                src_y: w.y,
+                                src_w: w.width,
+                                src_h: w.height,
+                                width: 0,
+                                height: 0,
+                                scale_factor: 1.0,
+                                changed: false,
+                                change_ratio: 0.0,
+                                capture_ms: 0,
+                                encode_ms: 0,
+                                format: "none".to_string(),
+                                byte_len: 0,
+                                data_base64: None,
+                                cursor_x: cursor.x,
+                                cursor_y: cursor.y,
+                                recommended_interval_ms: 1000,
+                                blocked_reason: Some("blocked_minimized".to_string()),
+                                error: Some(format!("Window '{}' is minimized.", w.title)),
+                            };
                         }
                     } else {
-                        let m = resolve_monitor_selector(&mon_summary.monitors, "primary");
-                        if let Some(mon) = m {
-                            (mon.x, mon.y, mon.width, mon.height, mon.label.clone(), mon.scale_factor, None)
-                        } else {
-                            (0, 0, 1920, 1080, "Primary Display".to_string(), 1.0, None)
-                        }
+                        let cursor = crate::win_native::get_cursor_position();
+                        return DesktopFrameResponse {
+                            ok: false,
+                            frame_id: self.frame_seq.load(Ordering::Relaxed),
+                            target_kind,
+                            target_id: target_id.clone(),
+                            target_label: target_id.clone(),
+                            src_x: 0,
+                            src_y: 0,
+                            src_w: 0,
+                            src_h: 0,
+                            width: 0,
+                            height: 0,
+                            scale_factor: 1.0,
+                            changed: false,
+                            change_ratio: 0.0,
+                            capture_ms: 0,
+                            encode_ms: 0,
+                            format: "none".to_string(),
+                            byte_len: 0,
+                            data_base64: None,
+                            cursor_x: cursor.x,
+                            cursor_y: cursor.y,
+                            recommended_interval_ms: 1000,
+                            blocked_reason: Some("window_not_found".to_string()),
+                            error: Some(format!("Target window '{}' not found.", target_id)),
+                        };
                     }
                 }
                 _ => {

@@ -718,14 +718,14 @@ export class MascotEngine {
   enqueue(item: MascotMessageItem, nowMs = Date.now()): { active: MascotMessageItem | null; preempted: boolean } {
     // Drop expired queued entries
     this.queue = this.queue.filter((q) => q.expiresAtMs > nowMs);
-    this.lastShownMsByEvent.set(item.eventId, nowMs);
 
     if (!this.active) {
       this.active = item;
+      this.lastShownMsByEvent.set(item.eventId, nowMs);
       return { active: this.active, preempted: false };
     }
 
-    // Deduplicate identical event already active or queued
+    // Deduplicate identical event already active or queued (don't poison cooldown on dup)
     if (this.active.eventId === item.eventId && item.category !== "preview") {
       return { active: this.active, preempted: false };
     }
@@ -733,18 +733,30 @@ export class MascotEngine {
     const incomingRank = PRIORITY_RANK[item.priority];
     const activeRank = PRIORITY_RANK[this.active.priority];
     if (incomingRank > activeRank || item.category === "preview") {
-      // Preempt lower-priority active message safely (keep old only if normal/high)
-      if (activeRank >= PRIORITY_RANK.normal && this.active.category !== "preview") {
+      // Preempt lower-priority active message safely (respect queue cap & expiry)
+      if (
+        activeRank >= PRIORITY_RANK.normal &&
+        this.active.category !== "preview" &&
+        this.active.expiresAtMs > nowMs
+      ) {
         this.queue.unshift(this.active);
+        if (this.queue.length > 4) this.queue.length = 4;
       }
       this.active = item;
+      this.lastShownMsByEvent.set(item.eventId, nowMs);
       return { active: this.active, preempted: true };
     }
 
     if (!this.queue.some((q) => q.eventId === item.eventId)) {
-      this.queue.push(item);
-      this.queue.sort((a, b) => PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]);
-      if (this.queue.length > 4) this.queue.length = 4;
+      if (this.queue.length < 4) {
+        this.queue.push(item);
+        this.queue.sort((a, b) => PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]);
+        this.lastShownMsByEvent.set(item.eventId, nowMs);
+      } else if (incomingRank > PRIORITY_RANK[this.queue[this.queue.length - 1].priority]) {
+        this.queue[this.queue.length - 1] = item;
+        this.queue.sort((a, b) => PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority]);
+        this.lastShownMsByEvent.set(item.eventId, nowMs);
+      }
     }
     return { active: this.active, preempted: false };
   }

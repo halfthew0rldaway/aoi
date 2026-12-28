@@ -392,6 +392,7 @@ async def _search_spotify(
     limit: int,
     *,
     sort_by: str = "relevance",
+    allow_catalog_fallback: bool = True,
 ) -> list[dict[str, Any]]:
     urls = await _search_web_site_urls(
         client,
@@ -422,6 +423,19 @@ async def _search_spotify(
             )
         if items:
             return items
+
+    if not allow_catalog_fallback:
+        return [
+            {
+                "platform": "spotify",
+                "title": f"Search Spotify for '{query}'",
+                "url": f"https://open.spotify.com/search/{urllib.parse.quote_plus(query)}",
+                "embed_url": None,
+                "fallback": True,
+                "catalog_only": True,
+                "is_spotify_desktop_search": False,
+            }
+        ]
 
     # Parallel reliable open music APIs: Deezer (embeddable widget + MP3 preview) + iTunes (releaseDate + M4A preview)
     dz_task = client.get(
@@ -498,6 +512,8 @@ async def _search_spotify(
                 "url": f"https://open.spotify.com/search/{urllib.parse.quote_plus(query)}",
                 "embed_url": None,
                 "fallback": True,
+                "catalog_only": True,
+                "is_spotify_desktop_search": False,
             }
         )
     return items

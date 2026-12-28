@@ -107,7 +107,13 @@ const WEB_COORD_START_RE =
 const WEB_COORD_FOLLOWUP_RE =
   /\b(?:also|too\b|as\s+well\b|include|prioriti[sz]e|first\b|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result)\b/i;
 
-const TERMINAL_STATUSES = new Set(["verified", "failed", "cancelled", "superseded"]);
+const TERMINAL_STATUSES = new Set([
+  "verified",
+  "failed",
+  "cancelled",
+  "superseded",
+  "partially_completed",
+]);
 
 export function useConversationSync(
   options: UseConversationSyncOptions,
@@ -132,6 +138,13 @@ export function useConversationSync(
   onTurnRef.current = onTurnRecorded;
 
   React.useEffect(() => {
+    // Reset monotonic guards when switching conversations so lower seq/revision values are never dropped
+    guardRef.current = {
+      lastSeq: 0,
+      lastRevision: 0,
+      seenResponseIds: new Set<string>(),
+      seenTurnIds: new Set<string>(),
+    };
     if (!enabled || typeof window === "undefined") return;
     let disposed = false;
     let source: EventSource | null = null;

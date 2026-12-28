@@ -109,20 +109,21 @@ export function MascotSpeechBubble({
     };
   }, [setTypingSync]);
 
-  // Auto-dismiss only AFTER typing finishes (and pause while user expanded the bubble)
+  // Auto-dismiss only AFTER typing finishes (keyed on message.id so unrelated re-renders never reset the timer)
   React.useEffect(() => {
     if (!isDone || expanded) return;
     const t = window.setTimeout(() => {
       onDismiss(message);
     }, Math.max(2500, message.durationMs));
     return () => window.clearTimeout(t);
-  }, [isDone, expanded, message, onDismiss]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDone, expanded, message.id, message.durationMs, onDismiss]);
 
   const skipTyping = () => {
     if (!isDone) {
       setRevealed(message.text);
       setIsDone(true);
-      onTypingChange?.(false);
+      setTypingSync(false);
     } else if (message.expandable) {
       setExpanded((e) => !e);
     }

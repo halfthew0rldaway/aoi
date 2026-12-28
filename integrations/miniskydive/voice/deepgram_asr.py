@@ -452,7 +452,7 @@ class DeepgramNova3DaemonASR:
                     except (asyncio.CancelledError, Exception):
                         pass
 
-                if not cancel_flag.is_set():
+                if not cancel_flag.is_set() and not stop_flag.is_set() and self._session_id == session_id:
                     flushed = acc.flush_pending()
                     if flushed and flushed.full_utterance:
                         final_chars += len(flushed.full_utterance)
@@ -481,15 +481,16 @@ class DeepgramNova3DaemonASR:
             self._last_error = f"{type(exc).__name__}: {str(exc)[:120]}"
             self.stats.last_error = self._last_error
             self.stats.sessions_errored += 1
-            self._dispatch(
-                {
-                    "type": "provider_disconnected",
-                    "provider": "deepgram_nova3",
-                    "error": self._last_error,
-                    "fallback_policy": get_deepgram_stt_fallback_policy(),
-                    "session_id": session_id,
-                }
-            )
+            if not stop_flag.is_set() and self._session_id == session_id:
+                self._dispatch(
+                    {
+                        "type": "provider_disconnected",
+                        "provider": "deepgram_nova3",
+                        "error": self._last_error,
+                        "fallback_policy": get_deepgram_stt_fallback_policy(),
+                        "session_id": session_id,
+                    }
+                )
         finally:
             total_conn_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
             calc_audio_ms = int(round((audio_bytes_sent / 32000.0) * 1000.0))

@@ -369,19 +369,50 @@ def release_ocr() -> None:
         pass
 
 
+def _crop_normalized_roi(
+    img: Any,
+    roi: tuple[float, float, float, float],
+) -> Any:
+    """Crop a PIL image to a validated normalized `[x0, y0, x1, y1]` ROI box."""
+    w, h = img.size
+    x0, y0, x1, y1 = (max(0.0, min(1.0, float(v))) for v in roi)
+    if x1 <= x0 or y1 <= y0:
+        raise ValueError("invalid_roi_bounds")
+    px0, py0 = int(round(x0 * w)), int(round(y0 * h))
+    px1, py1 = max(px0 + 1, int(round(x1 * w))), max(py0 + 1, int(round(y1 * h)))
+    return img.crop((px0, py0, min(w, px1), min(h, py1)))
+
+
 def extract_ocr_boxes(
     image_bytes: bytes,
     *,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    roi: tuple[float, float, float, float] | None = None,
+    require_roi: bool = False,
 ) -> dict[str, Any]:
     """Run local RapidOCR on demand and return normalized [0..1] bounding boxes for UI grounding.
 
     Reuses the existing CPU-only PP-OCRv4 singleton and dark-mode inversion fallback.
     Never stores images to disk and never invokes cloud vision models.
+    When `roi` is supplied, crops before inference to avoid expensive full-screen OCR.
     """
     t0 = time.monotonic()
     if not image_bytes or len(image_bytes) > MAX_OCR_BYTES:
         return {"ok": False, "boxes": [], "engine": "unavailable", "error": "invalid_image_bytes"}
+    if require_roi and roi is None:
+        return {"ok": False, "boxes": [], "engine": "rapidocr", "error": "roi_required_for_grounding"}
+    if roi is not None:
+        try:
+            from io import BytesIO
+            from PIL import Image
+
+            with Image.open(BytesIO(image_bytes)) as _img:
+                cropped = _crop_normalized_roi(_img.convert("RGB"), roi)
+                buf = BytesIO()
+                cropped.save(buf, format="PNG")
+                image_bytes = buf.getvalue()
+        except Exception as exc:
+            return {"ok": False, "boxes": [], "engine": "rapidocr", "error": f"invalid_roi:{exc}"}
     engine = _get_rapidocr()
     if engine is None:
         return {

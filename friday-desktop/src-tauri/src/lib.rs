@@ -2553,7 +2553,11 @@ async fn local_spotify_play(
                 });
             }
         }
-        selected_track = candidates.first().cloned();
+        selected_track = if ui_res.played_label.is_some() {
+            candidates.first().cloned()
+        } else {
+            None
+        };
         dispatch_result = Some(ui_res.played_label.unwrap_or_else(|| ui_res.detail));
     }
 
@@ -2859,20 +2863,28 @@ async fn desktop_capture_frame(
 
 #[tauri::command]
 async fn desktop_dispatch_input(
-    request: window_manager::DirectInputRequest,
-) -> window_manager::DirectInputResult {
-    tauri::async_runtime::spawn_blocking(move || window_manager::dispatch_direct_input(request))
-        .await
-        .unwrap_or_else(|e| window_manager::DirectInputResult {
-            ok: false,
-            verified: false,
-            status: "failed".to_string(),
-            message: format!("Direct input task failed: {e}"),
-            physical_x: None,
-            physical_y: None,
-            blocked_reason: None,
-            duration_ms: 0,
-        })
+    state: State<'_, AppState>,
+    mut request: window_manager::DirectInputRequest,
+) -> Result<window_manager::DirectInputResult, String> {
+    let vision_status = state.desktop_vision.status();
+    let authorized_mode = vision_status.authorized && vision_status.mode == "direct_control";
+    if !authorized_mode {
+        request.direct_control_authorized = false;
+    }
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || window_manager::dispatch_direct_input(request))
+            .await
+            .unwrap_or_else(|e| window_manager::DirectInputResult {
+                ok: false,
+                verified: false,
+                status: "failed".to_string(),
+                message: format!("Direct input task failed: {e}"),
+                physical_x: None,
+                physical_y: None,
+                blocked_reason: None,
+                duration_ms: 0,
+            }),
+    )
 }
 
 #[tauri::command]

@@ -269,6 +269,7 @@ class AppContext:
                     lock=self.personal_os._lock,
                     auto_init=False,
                 ),
+                web_intel=self.web_intel,
             )
             self._wire_conversation_aoi_executors()
         if self.device_tokens is None:

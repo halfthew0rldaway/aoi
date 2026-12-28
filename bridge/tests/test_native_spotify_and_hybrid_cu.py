@@ -88,8 +88,10 @@ def test_music_playback_8_states_and_stopword_guard() -> None:
     # 8. failed
     assert slot_filling.classify_music_playback_state(failed=True) == "failed"
 
-    # Stopword / wrong-track guard
-    assert slot_filling.spotify_media_matches_query("Taylor Swift Red", "Red (Taylor's Version)", "Taylor Swift")
+    # Stopword, whole-word, and version-tag compatibility guard
+    assert slot_filling.spotify_media_matches_query("Taylor Swift Red", "Red", "Taylor Swift")
+    assert not slot_filling.spotify_media_matches_query("Taylor Swift Red", "Red (Taylor's Version)", "Taylor Swift")
+    assert slot_filling.spotify_media_matches_query("Taylor Swift Red (Taylor's Version)", "Red (Taylor's Version)", "Taylor Swift")
     assert slot_filling.spotify_media_matches_query("The Black Dog", "The Black Dog", "Taylor Swift")
     assert not slot_filling.spotify_media_matches_query("The Black Dog", "The Alchemy", "Taylor Swift")
     assert not slot_filling.spotify_media_matches_query("Taylor Swift Red", "Cruel Summer", "Taylor Swift")

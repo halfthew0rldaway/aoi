@@ -408,7 +408,7 @@ _CAPABILITIES: tuple[CapabilitySpec, ...] = (
     ),
     # ── Media Fallback (Explicit YouTube) ─────────────────────────────────────
     CapabilitySpec(
-        capability_id="local.open_url",
+        capability_id="local.youtube.open",
         operation="play_media",
         target_app="YouTube",
         adapter="browser_youtube_url",
@@ -514,6 +514,17 @@ class UnifiedCapabilityRegistry:
                     available=False,
                     reason="desktop_client_not_connected",
                     limitation_explanation=f"Connect Friday Desktop on Windows so I can control {canon_app}.",
+                )
+            if spec.requires_protocol and not protos and not installed_apps:
+                return ExecutionStrategyResult(
+                    selected=None,
+                    precedence_tier="app_not_installed",
+                    target_app=canon_app,
+                    operation=op_low,
+                    available=False,
+                    reason="target_capability_unverified",
+                    limitation_explanation=f"I couldn't verify whether {canon_app} is installed on this PC yet. I won't open a browser automatically.",
+                    alternatives=[],
                 )
             if spec.requires_protocol and protos and spec.requires_protocol.lower() not in protos:
                 # Protocol explicitly reported absent -> check if app is installed before failing

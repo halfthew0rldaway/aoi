@@ -541,6 +541,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       const s = latestSettingsRef.current;
       const vis = getMascotVisibility(s);
       if (vis === "hidden" && !opts?.force) return;
+      if (!opts?.force && (s.mascotPaused || s.activityPrivateMode || s.notchLocked)) return;
       const isMilestone =
         eventId === "activity.focus_complete" ||
         eventId === "activity.task_complete" ||

@@ -793,19 +793,20 @@ pub fn position_mascot_clamped(
 
     if let Some(mon) = monitors.first() {
         let scale = mon.scale_factor().max(1.0);
-        let min_x = (mon.position().x as f64 / scale) as i32;
-        let min_y = (mon.position().y as f64 / scale) as i32;
-        let max_x = min_x + ((mon.size().width as f64 / scale) as i32) - (logical_width as i32);
-        let max_y = min_y + ((mon.size().height as f64 / scale) as i32) - (logical_height as i32);
+        let phys_x = (x as f64 * scale).round() as i32;
+        let phys_y = (y as f64 * scale).round() as i32;
         let inside_any = monitors.iter().any(|m| {
-            let s = m.scale_factor().max(1.0);
-            let mx = (m.position().x as f64 / s) as i32;
-            let my = (m.position().y as f64 / s) as i32;
-            let mw = (m.size().width as f64 / s) as i32;
-            let mh = (m.size().height as f64 / s) as i32;
-            x >= mx - 20 && x <= mx + mw - 40 && y >= my - 10 && y <= my + mh - 40
+            let mx = m.position().x;
+            let my = m.position().y;
+            let mw = m.size().width as i32;
+            let mh = m.size().height as i32;
+            phys_x >= mx - 20 && phys_x <= mx + mw - 40 && phys_y >= my - 10 && phys_y <= my + mh - 40
         });
         if !inside_any {
+            let min_x = (mon.position().x as f64 / scale) as i32;
+            let min_y = (mon.position().y as f64 / scale) as i32;
+            let max_x = min_x + ((mon.size().width as f64 / scale) as i32) - (logical_width as i32);
+            let max_y = min_y + ((mon.size().height as f64 / scale) as i32) - (logical_height as i32);
             clamped_x = x.clamp(min_x + 12, max_x.max(min_x + 12));
             clamped_y = y.clamp(min_y + 48, max_y.max(min_y + 48));
         }
@@ -895,7 +896,8 @@ pub fn query_native_media_state(preferred_source: Option<&str>) -> NativeMediaSt
                         playing: is_playing,
                     });
                     if let Some(pref) = preferred_source {
-                        if !pref.is_empty() && app_id == pref {
+                        let pref_low = pref.to_ascii_lowercase();
+                        if !pref_low.is_empty() && app_id.to_ascii_lowercase().contains(&pref_low) {
                             chosen = Some(sess);
                         }
                     }
@@ -903,9 +905,17 @@ pub fn query_native_media_state(preferred_source: Option<&str>) -> NativeMediaSt
             }
         }
 
-        let session = match chosen.or_else(|| manager.GetCurrentSession().ok()) {
-            Some(s) => s,
-            None => return NativeMediaState::default(),
+        // Never silently fall back to an unrelated session (e.g. Chrome) when a specific source was requested
+        let session = if preferred_source.map(|p| !p.trim().is_empty()).unwrap_or(false) {
+            match chosen {
+                Some(s) => s,
+                None => return NativeMediaState { sessions: sessions_summary, ..NativeMediaState::default() },
+            }
+        } else {
+            match chosen.or_else(|| manager.GetCurrentSession().ok()) {
+                Some(s) => s,
+                None => return NativeMediaState::default(),
+            }
         };
 
         let source_app = session
@@ -1122,13 +1132,14 @@ pub fn seek_native_media(position_sec: f64, preferred_source: Option<&str>) -> R
 
         let mut target = None;
         if let Some(pref) = preferred_source {
-            if !pref.is_empty() {
+            let pref_low = pref.to_ascii_lowercase();
+            if !pref_low.is_empty() {
                 if let Ok(list) = manager.GetSessions() {
                     let n = list.Size().unwrap_or(0);
                     for i in 0..n {
                         if let Ok(s) = list.GetAt(i) {
                             let id = s.SourceAppUserModelId().map(|v| v.to_string_lossy()).unwrap_or_default();
-                            if id == pref {
+                            if id.to_ascii_lowercase().contains(&pref_low) {
                                 target = Some(s);
                                 break;
                             }
@@ -1137,9 +1148,13 @@ pub fn seek_native_media(position_sec: f64, preferred_source: Option<&str>) -> R
                 }
             }
         }
-        let session = match target {
-            Some(s) => s,
-            None => manager.GetCurrentSession().map_err(|e| e.to_string())?,
+        let session = if preferred_source.map(|p| !p.trim().is_empty()).unwrap_or(false) {
+            target.ok_or_else(|| "preferred_media_session_not_found".to_string())?
+        } else {
+            match target {
+                Some(s) => s,
+                None => manager.GetCurrentSession().map_err(|e| e.to_string())?,
+            }
         };
         let ticks = (position_sec.max(0.0) * 10_000_000.0) as i64;
         let ok = session
@@ -1373,9 +1388,8 @@ pub fn write_clipboard_files(paths: &[String]) -> Result<(), String> {
 /// Return (mon_x, mon_y, mon_w, scale_factor) in physical pixels for the selected monitor.
 pub fn get_monitor_top_metrics(window: &WebviewWindow, monitor_index: usize) -> (i32, i32, i32, f64) {
     let monitors = window.available_monitors().unwrap_or_default();
-    let target = monitors
-        .get(monitor_index)
-        .or_else(|| window.current_monitor().ok().flatten().as_ref().and_then(|_| monitors.first()));
+    let cur = window.current_monitor().ok().flatten();
+    let target = monitors.get(monitor_index).or(cur.as_ref()).or_else(|| monitors.first());
     if let Some(m) = target {
         return (
             m.position().x,

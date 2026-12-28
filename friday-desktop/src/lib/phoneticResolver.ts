@@ -392,7 +392,7 @@ export function removeConfirmedPronunciationAlias(variant: string): boolean {
 // ── Contextual Resolution Engine ─────────────────────────────────────────────
 
 const OPEN_CMD_RE =
-  /^((?:(?:hey\s+friday|friday)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus|bukain|buka)\s+(?:up\s+)?)([^,.!?]+?)((?:\s+(?:please|now|for\s+me|and\s+.+))?[.,!?]*)$/i;
+  /^((?:(?:hey\s+friday|friday)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus|bukain|buka)\s+(?:up\s+)?)([^,.!?]+?)((?:\s+(?:please|now|for\s+me|and(?:\s+.+)?|or(?:\s+.+)?|then(?:\s+.+)?|to|for|with|in|on))?[.,!?]*)$/i;
 
 const PLAY_CMD_RE =
   /^((?:(?:yeah|yes|sure|ok(?:ay)?)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+)?(?:play|put\s+on|listen\s+to|find(?:\s+an?|\s+the)?)\s+)(.+)$/i;

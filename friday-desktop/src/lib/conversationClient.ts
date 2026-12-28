@@ -323,6 +323,12 @@ export class DesktopConversationClient {
       if (includeLive || TERMINAL_TASK_STATES.has(t.status)) {
         this.tasksById.delete(id);
         this.clearedTaskIds.add(id);
+        if (includeLive) {
+          this.cancelledTasks.add(id);
+          for (const key of Array.from(this.inFlightSteps)) {
+            if (key.startsWith(`${id}:`)) this.inFlightSteps.delete(key);
+          }
+        }
         if (this.clearedTaskIds.size > 80) {
           const oldest = this.clearedTaskIds.values().next().value;
           if (oldest) this.clearedTaskIds.delete(oldest);
@@ -734,7 +740,18 @@ export class DesktopConversationClient {
     } catch {
       const cur = this.tasksById.get(taskId);
       if (!modificationsOnly && cur) {
-        const updated: CoordinatorTaskPlan = { ...cur, status: "cancelled" };
+        const now = Date.now();
+        const updated: CoordinatorTaskPlan = {
+          ...cur,
+          status: "cancelled",
+          completed_at_ms: now,
+          updated_at_ms: now,
+          steps: cur.steps.map((s) =>
+            ["verified", "failed", "blocked", "cancelled", "superseded"].includes(s.status)
+              ? s
+              : { ...s, status: "cancelled", completed_at_ms: now },
+          ),
+        };
         this.upsertTask(updated);
         if (this.activeTask?.task_id === taskId) this.activeTask = updated;
         this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
@@ -824,8 +841,12 @@ export class DesktopConversationClient {
           streams: this.getStreams(),
         });
         if (task || recent.length > 0) {
-          this.activeTask = task ?? this.activeTask;
+          // Clear stale activeTask when server snapshot explicitly says none is active
+          this.activeTask = task;
           this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
+        } else if (this.activeTask && !TERMINAL_TASK_STATES.has(this.activeTask.status)) {
+          this.activeTask = null;
+          this.callbacks.onTaskUpdated(null, this.getAllTasks());
         }
       }
       return;
@@ -1641,7 +1662,7 @@ export class DesktopConversationClient {
                     : rawAct === "pause"
                       ? `Paused${targetApp ? ` on ${targetApp}` : ""}.`
                       : `Resumed${targetApp ? ` on ${targetApp}` : ""}.`,
-            evidence: { media_action: rawAct, target_app: targetApp || null, verified: Boolean(ok) },
+            evidence: { media_action: rawAct, target_app: targetApp || null, dispatched: Boolean(ok), verified: false },
           };
         }
         case "local.volume": {

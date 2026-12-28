@@ -378,7 +378,7 @@ function parseBrowserTabsCommand(text: string): { browser: string | null; tabs: 
 function parseSpotifyWorkflow(text: string): { playQuery: string | null; queueQuery: string | null } | null {
   if (!/\bspotify\b/i.test(text)) return null;
   const playMatch = text.match(
-    /\b(?:play|putar|putarin|setel)\s+(?:song\s+|track\s+|lagu\s+)?(.+?)(?:\s*(?:,|then|and\s+then|lalu|terus|\bon\s+spotify|\bdi\s+spotify|$))/i,
+    /\b(?:play|putar|putarin|setel|search(?:\s+for)?|find(?:\s+an?|\s+the)?)\s+(?:song\s+|track\s+|lagu\s+)?(.+?)(?:\s*(?:,|then|and\s+then|lalu|terus|\bon\s+spotify|\bin\s+spotify|\bdi\s+spotify|$))/i,
   );
   const queueMatch = text.match(
     /\b(?:add|queue|antriin|masukin)\s+(?:song\s+|track\s+|lagu\s+)?(.+?)(?:\s+(?:to\s+(?:the\s+)?queue|ke\s+(?:antrian|queue))|[.!?]*$)/i,
@@ -472,7 +472,23 @@ export function classifyIntent(rawInput: string): RoutedAction {
     };
   }
 
-  // 2b. Explicit web search requests -> AOI web_search capability
+  // 2b. Spotify-targeted search/find/play ALWAYS stays native inside Spotify (never hits WEB_SEARCH_RE)
+  if (/\bspotify\b/i.test(text) && /\b(?:search|find|play|queue|putar|setel)\b/i.test(text)) {
+    const spPre = parseSpotifyWorkflow(text);
+    if (spPre) {
+      return {
+        tier: 2,
+        provider: "native_local",
+        capabilityId: "local.spotify_workflow",
+        playQuery: spPre.playQuery,
+        queueQuery: spPre.queueQuery,
+        risk: "low",
+        requiresConfirmation: false,
+      };
+    }
+  }
+
+  // 2c. Explicit web search requests -> AOI web_search capability
   const searchMatch = text.match(WEB_SEARCH_RE);
   if (searchMatch && searchMatch[1].trim().length >= 2) {
     return {

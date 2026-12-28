@@ -184,11 +184,13 @@ def build_router(ctx: AppContext) -> APIRouter:
                 since_seq=effective_since,
             )
             try:
-                # Initial authoritative snapshot so reconnecting clients hydrate instantly
+                # Initial authoritative snapshot with id cursor so reconnects never lose ordering
                 snap = coord.get_active_snapshot(conversation_id)
-                yield _sse_event("conversation.snapshot", snap)
+                snap_seq = int(snap.get("latest_seq") or 0)
+                yield f"id: {snap_seq}\n" + _sse_event("conversation.snapshot", snap)
                 for ev in backlog:
-                    yield f"id: {ev.seq}\n" + _sse_event(ev.event_type, ev.to_dict())
+                    if ev.seq > snap_seq:
+                        yield f"id: {ev.seq}\n" + _sse_event(ev.event_type, ev.to_dict())
                 while True:
                     if await request.is_disconnected():
                         break
@@ -252,7 +254,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             running_apps=body.running_apps,
             registered_protocols=body.registered_protocols,
             source=body.source,
-            device_id=body.device_id,
+            device_id=body.origin_device_id,
         )
 
     @router.get("/aliases")

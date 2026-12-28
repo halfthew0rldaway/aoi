@@ -125,14 +125,14 @@ async def cancel_active_tts(
     matched: list[_ActiveTtsStreamHandle] = []
 
     with _ACTIVE_TTS_LOCK:
-        for h in list(_ACTIVE_TTS_STREAMS.values()):
-            if (
-                (rid and h.request_id == rid)
-                or (resp_id and h.response_id == resp_id)
-                or (conv_id and not rid and not resp_id and h.conversation_id == conv_id)
-                or (not rid and not resp_id and not conv_id)
-            ):
-                matched.append(h)
+        if rid or resp_id or conv_id:
+            for h in list(_ACTIVE_TTS_STREAMS.values()):
+                if (
+                    (rid and h.request_id == rid)
+                    or (resp_id and h.response_id == resp_id)
+                    or (conv_id and not rid and not resp_id and h.conversation_id == conv_id)
+                ):
+                    matched.append(h)
 
     cancelled_ids: list[str] = []
     for h in matched:
@@ -584,6 +584,14 @@ class VoicePlaybackCoordinator:
                 if rid:
                     self._records[rid] = rec
             else:
+                if rec.client_id not in {"", "unknown-client"} and cid not in {"", "unknown-client"} and rec.client_id != cid:
+                    return {
+                        "ok": False,
+                        "error": "playback_owner_mismatch",
+                        "response_id": rid,
+                        "owner_client_id": rec.client_id,
+                        "active_response_id": self._active_response_id,
+                    }
                 rec.state = st
                 rec.updated_at = now
                 if reason:

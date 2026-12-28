@@ -233,6 +233,7 @@ def validate_action_grounding(
     current_monitor_id: str | None = None,
     max_age_ms: int = 2500,
     now_ms: int | None = None,
+    require_fingerprint: bool = False,
 ) -> tuple[bool, str]:
     """Reject stale visual coordinates when frame expired, window moved, or monitor changed."""
     if obs is None:
@@ -245,6 +246,8 @@ def validate_action_grounding(
     age_ms = now - obs.captured_at_ms
     if age_ms > max_age_ms:
         return False, f"stale_frame:{age_ms}ms"
+    if require_fingerprint and expected_rect_fingerprint and not obs.rect_fingerprint:
+        return False, "missing_window_fingerprint"
     if expected_rect_fingerprint and obs.rect_fingerprint and expected_rect_fingerprint != obs.rect_fingerprint:
         return False, "stale_window_geometry"
     if current_monitor_id and obs.monitor_id and current_monitor_id != obs.monitor_id:
@@ -371,6 +374,18 @@ class InputOwnershipManager:
             lease.yield_reason = reason
             self._leases.pop(dev, None)
             return True
+
+    def interrupt_task(self, *, task_id: str, reason: str = "interrupted") -> int:
+        """Release any active lease owned by `task_id` regardless of device key alias."""
+        released = 0
+        with self._lock:
+            for dev, lease in list(self._leases.items()):
+                if lease.task_id == task_id:
+                    lease.interrupted = True
+                    lease.yield_reason = reason
+                    self._leases.pop(dev, None)
+                    released += 1
+        return released
 
     def release(self, *, device_id: str, task_id: str) -> bool:
         return self.interrupt(device_id=device_id, task_id=task_id, reason="released")
@@ -542,14 +557,25 @@ class HybridExecutionController:
                 error=sens_reason if sensitive else "assist_mode_confirmation",
             )
 
-        # 3. Initial observation + grounding validation
-        before = await observe_fn()
+        # 3. Initial observation + grounding validation (bounded timeout prevents hung leases)
+        import asyncio as _asyncio
+
+        try:
+            before = await _asyncio.wait_for(observe_fn(), timeout=10.0)
+        except _asyncio.TimeoutError:
+            return ClosedLoopResult(
+                ok=False, verified=False, status="failed", strategy=strat_dict,
+                attempts=0, before_frame_id=None, after_frame_id=None,
+                summary="Desktop observation timed out before acting.",
+                error="observe_timeout",
+            )
         if strategy.requires_visual_frame:
             ok_g, g_reason = validate_action_grounding(
                 before,
                 expected_rect_fingerprint=expected_rect_fingerprint,
                 current_monitor_id=current_monitor_id,
                 max_age_ms=max_age_ms,
+                require_fingerprint=True,
             )
             if not ok_g:
                 return ClosedLoopResult(
@@ -590,13 +616,31 @@ class HybridExecutionController:
 
         escalated = False
         try:
-            # 5. Optional System 2 reasoning hook (never mandatory!)
+            # 5. Optional System 2 reasoning hook (bounded timeout; never mandatory!)
             if strategy.runtime == "system2" and self.system2_reasoner is not None:
                 escalated = True
-                _ = await self.system2_reasoner(before, action_label)
+                _ = await _asyncio.wait_for(self.system2_reasoner(before, action_label), timeout=12.0)
 
-            # 6. Act -> Observe again -> Verify
-            act_res = await act_fn(before, strategy)
+            # Re-validate freshness immediately before acting so async waits never click stale coordinates
+            if strategy.requires_visual_frame:
+                ok_pre, pre_reason = validate_action_grounding(
+                    before,
+                    expected_rect_fingerprint=expected_rect_fingerprint,
+                    current_monitor_id=current_monitor_id,
+                    max_age_ms=max_age_ms,
+                    require_fingerprint=True,
+                )
+                if not ok_pre:
+                    return ClosedLoopResult(
+                        ok=False, verified=False, status="stale_target", strategy=strat_dict,
+                        attempts=0, before_frame_id=before.frame_id, after_frame_id=None,
+                        summary="Screen frame expired before input dispatch — aborted stale target.",
+                        escalated_system2=escalated,
+                        error=pre_reason,
+                    )
+
+            # 6. Act -> Observe again -> Verify (all bounded so leases can never leak on hangs)
+            act_res = await _asyncio.wait_for(act_fn(before, strategy), timeout=15.0)
             if act_res.get("cursor") and isinstance(act_res["cursor"], (tuple, list)) and len(act_res["cursor"]) == 2:
                 self.ownership.record_agent_cursor(
                     device_id=device_id,
@@ -604,8 +648,8 @@ class HybridExecutionController:
                     x=int(act_res["cursor"][0]),
                     y=int(act_res["cursor"][1]),
                 )
-            after = await observe_fn()
-            verified, v_summary = await verify_fn(before, after, act_res)
+            after = await _asyncio.wait_for(observe_fn(), timeout=10.0)
+            verified, v_summary = await _asyncio.wait_for(verify_fn(before, after, act_res), timeout=10.0)
             if verified:
                 return ClosedLoopResult(
                     ok=True, verified=True, status="verified", strategy=strat_dict,

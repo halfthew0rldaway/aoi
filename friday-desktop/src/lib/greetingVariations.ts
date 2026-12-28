@@ -102,7 +102,7 @@ const PHRASE_POOLS: Record<GreetingCategory, string[]> = {
 const ABSENCE_RETURN_POOL: string[] = [
   "Hey, welcome back.",
   "Been a while — ready to pick things back up?",
-  "There you are. Everything is right where you left it.",
+  "There you are. Ready when you are.",
   "Back at the desk. What's next?",
   "Good to see you back. Ready when you are.",
 ];

@@ -767,8 +767,9 @@ export class FridayVoiceController {
     }
     const awaiting = task.steps.some((s) => s.status === "awaiting_approval");
     const verified = task.status === "verified";
-    const running = task.status === "running" || task.status === "started" || task.status === "planned";
-    const hasLive = activeList.length > 0 || running || awaiting;
+    const running = task.status === "running" || task.status === "started";
+    const planned = task.status === "planned";
+    const hasLive = activeList.length > 0 || running || planned || awaiting;
     const voiceTurnActive = isActiveVoiceTurnState(this.snapshot.state);
     const hydratingTerminalWhileIdle =
       !hasLive && this.snapshot.state === "idle" && !this.ttsPlaying && !this.activeReqId;
@@ -778,15 +779,19 @@ export class FridayVoiceController {
         ? voiceTurnActive
           ? this.snapshot.state
           : "executing"
-        : voiceTurnActive || hydratingTerminalWhileIdle
-          ? this.snapshot.state
-          : verified
-            ? "completed"
-            : task.status === "failed"
-              ? "error"
-              : task.status === "cancelled"
-                ? "cancelled"
-                : this.snapshot.state;
+        : planned
+          ? voiceTurnActive
+            ? this.snapshot.state
+            : "thinking"
+          : voiceTurnActive || hydratingTerminalWhileIdle
+            ? this.snapshot.state
+            : verified
+              ? "completed"
+              : task.status === "failed"
+                ? "error"
+                : task.status === "cancelled"
+                  ? "cancelled"
+                  : this.snapshot.state;
     this.emit({
       state: nextState,
       ...(nextState === "error" && task.findings_summary ? { errorText: task.findings_summary } : {}),
@@ -1504,6 +1509,8 @@ export class FridayVoiceController {
     }
 
     if (this.daemonActive && this.daemonReachable && followUpTimeoutMs === 0) {
+      this.generation += 1;
+      this.activeReqId = null;
       this.clearIdleReturnTimer();
       this.stopTtsPlayback();
       this.stopCaptureHardware();
@@ -1919,11 +1926,15 @@ export class FridayVoiceController {
   /**
    * Public entrypoint for direct transcript execution (used by tests & wake-word triggers).
    */
-  public async handleTranscript(rawText: string): Promise<void> {
-    const resolved = this.applyContextualPhoneticResolution(rawText, 0.95);
+  public async handleTranscript(rawText: string, confidence?: number): Promise<void> {
+    const asrConf =
+      typeof confidence === "number" && Number.isFinite(confidence) && confidence > 0
+        ? Math.max(0.05, Math.min(1.0, confidence))
+        : 0.9;
+    const resolved = this.applyContextualPhoneticResolution(rawText, asrConf);
     const interpreted = interpretTranscript(
       resolved.normalizedTranscript || rawText,
-      0.95,
+      asrConf,
       this.settings.voiceCustomVocab || "",
     );
     if (!interpreted.interpretedTranscript) return;
@@ -1955,7 +1966,7 @@ export class FridayVoiceController {
       }
       return;
     }
-    await this.executeInterpretedUtterance(interpreted.interpretedTranscript, this.generation, 0.95);
+    await this.executeInterpretedUtterance(interpreted.interpretedTranscript, this.generation, asrConf);
   }
 
   private async executeSingleLocalAction(
@@ -2559,7 +2570,7 @@ export class FridayVoiceController {
         if (myGen !== this.generation) return;
         openedInSpotify = uriRes.ok !== false;
         if (openedInSpotify) {
-          steps[1] = { ...steps[1], status: "done", detail: `Opened in Spotify (${uri})` };
+          steps[1] = { ...steps[1], status: "done", detail: "Opened search in Spotify" };
         } else {
           playErr = uriRes.message || "Spotify didn't respond.";
           const isUnavailable = uriRes.status === "unavailable" || uriRes.status === "not_registered";
@@ -2575,7 +2586,7 @@ export class FridayVoiceController {
         verified: true,
         registeredProtocols: this.registeredProtocols,
       });
-      const verifiedAll = openedInSpotify && !flow.queueQuery;
+      const verifiedAll = false; // Opening spotify:search: URI never verifies active playback
       const naturalMsg = openedInSpotify
         ? flow.queueQuery
           ? `Opened ${playQuery} in Spotify. I can't add ${flow.queueQuery} to the queue automatically yet.`
@@ -3165,15 +3176,8 @@ export class FridayVoiceController {
       }
       const effectiveMode = next.mode || "normal";
       const nonBlockingAck = effectiveMode === "wake_ack" || effectiveMode === "short_ack";
-      if (this.daemonActive) {
-        void desktopBridge.voiceDaemonCommand("/control/speaking", {
-          speaking: true,
-          mode: effectiveMode,
-          spoken_text: next.text,
-        });
-      }
 
-      // Cross-client ownership check so Desktop Notch and Web App never speak the same response twice
+      // Cross-client ownership check BEFORE notifying daemon speaking state so denied playbacks never blind KWS
       const granted = await this.claimDesktopPlayback(next.responseId);
       if (next.gen !== this.generation) {
         this.ttsQueue = [];
@@ -3181,6 +3185,14 @@ export class FridayVoiceController {
       }
       if (!granted) {
         continue;
+      }
+
+      if (this.daemonActive) {
+        void desktopBridge.voiceDaemonCommand("/control/speaking", {
+          speaking: true,
+          mode: effectiveMode,
+          spoken_text: next.text,
+        });
       }
 
       this.activeTtsResponseId = next.responseId;
@@ -4045,10 +4057,11 @@ export class FridayVoiceController {
         this.stopTtsPlayback("barge_in");
       }
       this.generation += 1;
+      this.activeReqId = null;
       const nextSess = typeof evt.session_id === "string" ? evt.session_id : `sess-${Date.now()}`;
       this.speculativeCoord.startSession(nextSess);
       const detectMs = typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null;
-      // Instant (<15ms) local chime + immediate visual ack — zero 3s remote TTS stall!
+      // Instant (<15ms) local chime + immediate visual ack — zero 3s remote TTS stall or text overwrite!
       soundManager.playEvent("island.expand", this.settings);
       this.emit({
         ...this.finishedTurnClearPatch(true),
@@ -4061,11 +4074,6 @@ export class FridayVoiceController {
         lastLatencyMs: detectMs,
       });
       this.armListenWatchdog();
-      // Non-blocking backend wake context ping (dialogue mode="wake_ack" skips remote TTS)
-      void this.conversationClient.triggerWakeAcknowledgement({
-        bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
-        detectMs: detectMs ?? undefined,
-      });
       return;
     }
     if (type === "speaking") {
@@ -4139,6 +4147,7 @@ export class FridayVoiceController {
       return;
     }
     if (type === "partial_transcription") {
+      if (sessId && this.snapshot.activeSessionId && sessId !== this.snapshot.activeSessionId) return;
       const text = String(evt.text || "");
       if (!text) return;
       this.armListenWatchdog();
@@ -4189,9 +4198,11 @@ export class FridayVoiceController {
       return;
     }
     if (type === "final_transcription") {
+      if (sessId && this.snapshot.activeSessionId && sessId !== this.snapshot.activeSessionId) return;
       this.clearListenWatchdog();
       const text = String(evt.text || "").trim();
       if (!text) return;
+      const finalConf = typeof evt.confidence === "number" ? evt.confidence : undefined;
       if (evt.is_cancellation || detectExplicitCancellation(text)) {
         this.emergencyCancel("voice_cancel");
         return;
@@ -4217,7 +4228,7 @@ export class FridayVoiceController {
           decision.command.verb === "open_app" || decision.command.verb === "open_url"
             ? `open ${decision.command.target}`
             : text;
-        void this.handleTranscript(cmdText);
+        void this.handleTranscript(cmdText, finalConf);
         return;
       }
       // If a Class-A prefix (e.g. "open Chrome") already launched mid-speech, NEVER launch it twice!
@@ -4226,7 +4237,7 @@ export class FridayVoiceController {
         const remainder = extractRemainingClauseAfterEarlyAction(text, alreadyExecuted[0]);
         if (remainder) {
           this.emit({ finalTranscript: text });
-          void this.handleTranscript(remainder);
+          void this.handleTranscript(remainder, finalConf);
         } else {
           this.emit({
             state: "completed",
@@ -4236,7 +4247,7 @@ export class FridayVoiceController {
         }
         return;
       }
-      void this.handleTranscript(text);
+      void this.handleTranscript(text, finalConf);
       return;
     }
     if (type === "barge_in") {
@@ -4327,5 +4338,9 @@ export class FridayVoiceController {
     this.unlistenChat?.();
     this.unlistenConversation?.();
     this.unlistenConversation = null;
+    if (this.ttsAudioCtx) {
+      void this.ttsAudioCtx.close().catch(() => {});
+      this.ttsAudioCtx = null;
+    }
   }
 }

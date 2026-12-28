@@ -396,7 +396,7 @@ class TaskPlan:
     def lifecycle_state(self) -> str:
         """Canonical human-meaningful execution lifecycle derived strictly from real step/task state."""
         step_statuses = [s.status for s in self.steps]
-        if self.status == "cancelled":
+        if self.status in {"cancelled", "superseded"}:
             return "CANCELLED"
         if any(
             isinstance(s.verification_evidence, dict)
@@ -415,7 +415,7 @@ class TaskPlan:
         if self.status == "awaiting_approval" or any(st == "awaiting_approval" for st in step_statuses):
             return "AWAITING_INPUT"
         if self.status == "partially_completed":
-            if any(
+            if self.completed_at_ms is None and not all(st in TERMINAL_STEP_STATUSES for st in step_statuses) and any(
                 isinstance(s.verification_evidence, dict)
                 and s.verification_evidence.get("playback_state") in {"playback_dispatched", "playing"}
                 for s in self.steps
@@ -502,12 +502,15 @@ class TaskPlan:
             execution_scope=str(raw.get("execution_scope") or "local_desktop"),
             requested_capability=str(raw.get("requested_capability") or ""),
             selected_adapter=str(raw.get("selected_adapter") or ""),
+            trace_id=str(raw.get("trace_id") or f"tr-{uuid.uuid4().hex[:12]}"),
             routing_reason=str(raw.get("routing_reason") or ""),
             inherited_from_context=bool(raw.get("inherited_from_context", False)),
             explicit_device_override=bool(raw.get("explicit_device_override", False)),
             dispatch_status=str(raw.get("dispatch_status") or "pending"),
             execution_device_confirmed=str(raw.get("execution_device_confirmed") or ""),
             device_routing=dict(raw.get("device_routing") or {}),
+            browser_adapter_invocations=int(raw.get("browser_adapter_invocations") or 0),
+            routing_telemetry=dict(raw.get("routing_telemetry") or {}),
             created_at_ms=int(raw.get("created_at_ms") or _now_ms()),
             updated_at_ms=int(raw.get("updated_at_ms") or _now_ms()),
             completed_at_ms=raw.get("completed_at_ms"),
@@ -1620,21 +1623,22 @@ class ExecutionObserver:
             if ev_state == "awaiting_selection":
                 evidence["playback_verified"] = False
                 return True, str(observation.get("summary") or "Found multiple matches. Which version do you want?"), evidence
-            obs_playing = bool(evidence.get("playing") or observation.get("playing") or evidence.get("playback_verified"))
+            obs_playing = evidence.get("playing") is True or observation.get("playing") is True
             obs_title = str(evidence.get("observed_title") or evidence.get("observedTitle") or "").strip()
             obs_artist = str(evidence.get("observed_artist") or evidence.get("observedArtist") or "").strip()
             req_query = str(step.args.get("entity") or step.args.get("query") or "").strip()
             raw_verified = bool(evidence.get("playback_verified") or evidence.get("playbackVerified"))
-            matched = (
-                spotify_media_matches_query(req_query, obs_title, obs_artist)
-                if (req_query and (obs_title or obs_artist))
-                else raw_verified
+            # Never certify playback_verified without real GSMTC playing=True + non-empty matched title
+            matched = bool(
+                obs_playing
+                and obs_title
+                and (not req_query or spotify_media_matches_query(req_query, obs_title, obs_artist))
             )
             if not is_search_only:
                 if raw_verified and obs_playing and matched:
                     evidence["playback_state"] = "playback_verified"
                     evidence["playback_verified"] = True
-                elif obs_playing and not matched and req_query:
+                elif obs_playing and obs_title and not matched and req_query:
                     evidence["playback_state"] = "playing"
                     evidence["playback_verified"] = False
                     summary = f"Spotify is playing {obs_title or 'another track'} — could not confirm it matched {req_query}."
@@ -2000,12 +2004,14 @@ class ConversationCoordinator:
         connect_fn: Callable[[], sqlite3.Connection] | None = None,
         db_lock: threading.RLock | None = None,
         event_fabric: Any | None = None,
+        web_intel: Any | None = None,
         max_concurrent_steps: int = 4,
         max_event_history: int = 400,
     ) -> None:
         self._connect = connect_fn
         self._db_lock = db_lock or threading.RLock()
         self._event_fabric = event_fabric
+        self.web_intel = web_intel
         self._schema_ready = False
         self._state_lock = threading.RLock()
         self._conversations: dict[str, ConversationState] = {}
@@ -2234,6 +2240,24 @@ class ConversationCoordinator:
             self._latest_conversation_id = cid
             return st
 
+    @staticmethod
+    def _record_task_locked(st: ConversationState, plan: TaskPlan, *, max_tasks: int = 25) -> None:
+        """Record a task and prune only oldest terminal tasks (never evicting live tasks)."""
+        st.tasks[plan.task_id] = plan
+        if plan.task_id not in st.task_order:
+            st.task_order.append(plan.task_id)
+        if len(st.task_order) > max_tasks:
+            for tid in list(st.task_order):
+                if len(st.task_order) <= max_tasks:
+                    break
+                cand = st.tasks.get(tid)
+                if cand is None or cand.status in TERMINAL_TASK_STATUSES:
+                    st.task_order.remove(tid)
+                    st.tasks.pop(tid, None)
+        st.active_task_id = plan.task_id
+        st.active_topic = plan.goal[:96]
+        st.pending_question = None
+
     def sweep_expired_steps(self, st: ConversationState, *, now_ms: int | None = None) -> list[tuple[str, str]]:
         """Bound awaiting_client / running steps so no task can ever stall indefinitely in Observing."""
         now = now_ms if now_ms is not None else _now_ms()
@@ -2280,10 +2304,11 @@ class ConversationCoordinator:
                             f"{task.target_app or 'The app'} didn't respond in time, so I stopped waiting. Try again when it's ready."
                         )
                         task.updated_at_ms = now
+                        if st.active_task_id == task.task_id:
+                            st.active_task_id = None
                         changed_tasks.append(task)
         for task in changed_tasks:
-            self.input_ownership.interrupt(
-                device_id=task.target_device_id or "local",
+            self.input_ownership.interrupt_task(
                 task_id=task.task_id,
                 reason="timed_out_waiting_for_device",
             )
@@ -2574,8 +2599,11 @@ class ConversationCoordinator:
         running_apps: list[str] | None = None,
         registered_protocols: list[str] | None = None,
         source: str = "desktop_notch",
+        device_id: str | None = None,
+        origin_device_id: str | None = None,
     ) -> dict[str, Any]:
         """Allow fast local app launches/activations to register directly in ApplicationContext."""
+        _ = device_id or origin_device_id
         st = self.get_or_create_state(conversation_id)
         with self._state_lock:
             st.app_context.update_desktop_telemetry(
@@ -2773,7 +2801,7 @@ class ConversationCoordinator:
                 self.metrics.last_barge_in_ms = round(float(barge_in_ms), 2)
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(
+            cancel_task_handle = loop.create_task(
                 cancel_active_tts(
                     response_id=interrupted_rid or "",
                     conversation_id=conversation_id,
@@ -2781,6 +2809,7 @@ class ConversationCoordinator:
                     reason=reason,
                 )
             )
+            cancel_task_handle.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         except RuntimeError:
             pass
         if interrupted_rid and client_id:
@@ -2900,24 +2929,21 @@ class ConversationCoordinator:
         st = self.get_or_create_state(conversation_id)
         # Reap any expired awaiting_client / running steps before planning so stale tasks never hold locks.
         self.sweep_expired_steps(st)
-        # Deduplicate identical rapid-fire command submissions (e.g. double ASR finalization < 1.2s)
-        norm_raw = " ".join((raw_transcript or "").strip().lower().split())
+        # Deduplicate identical rapid-fire command submissions across ALL live tasks (e.g. double ASR finalization < 1.2s)
+        norm_raw = " ".join((raw_transcript or "").strip().lower().split()).rstrip(".!?")
+        norm_cmd = " ".join(ConversationInterpreter.normalize_repeated_command(raw_transcript).strip().lower().split()).rstrip(".!?")
         now_dup = _now_ms()
         with self._state_lock:
-            active_dup = st.active_task()
-            if (
-                norm_raw
-                and active_dup is not None
-                and active_dup.status not in TERMINAL_TASK_STATUSES
-                and (now_dup - active_dup.created_at_ms) < 1200
-                and active_dup.owner_client_id == client_id
-                and " ".join(active_dup.goal.strip().lower().split()) in {
-                    norm_raw,
-                    " ".join(ConversationInterpreter.normalize_repeated_command(raw_transcript).strip().lower().split()).rstrip(".!?"),
-                }
-            ):
-                interp_dup = ConversationInterpreter.interpret(raw_transcript, st)
-                return self._build_utterance_response(st, interp_dup, None, f"turn-dup-{now_dup}")
+            for live_t in st.live_tasks():
+                live_goal = " ".join(live_t.goal.strip().lower().split()).rstrip(".!?")
+                if (
+                    norm_raw
+                    and (now_dup - live_t.created_at_ms) < 1200
+                    and live_t.owner_client_id == client_id
+                    and live_goal in {norm_raw, norm_cmd}
+                ):
+                    interp_dup = ConversationInterpreter.interpret(raw_transcript, st)
+                    return self._build_utterance_response(st, interp_dup, None, f"turn-dup-{now_dup}")
         origin_dev: DeviceRecord | None = None
         if client_id or origin_device_id:
             existing_before = (
@@ -4018,12 +4044,13 @@ class ConversationCoordinator:
                                 synth.status = "planned"
                                 synth.completed_at_ms = None
                         if task.status in TERMINAL_TASK_STATUSES:
-                            task.status = "running"
-                            task.completed_at_ms = None
-                        task.plan_version += 1
-                        task.updated_at_ms = _now_ms()
-                        self.metrics.replans_total += 1
-                        added = True
+                            # Never silently reopen a terminal task; leave historical record immutable
+                            added = False
+                        else:
+                            task.plan_version += 1
+                            task.updated_at_ms = _now_ms()
+                            self.metrics.replans_total += 1
+                            added = True
             self._persist_task_checkpoint(task)
             self._emit(
                 "conversation.followup_received",
@@ -4195,7 +4222,8 @@ class ConversationCoordinator:
                 return {**self._build_utterance_response(st, interpreted, dlg, turn_id), "cancel": res}
 
         if interpreted.turn_kind == "resume_previous":
-            restored = st.active_task() or self._load_latest_checkpoint(conversation_id) or self._load_latest_checkpoint(None)
+            # Never leak checkpoints from another conversation_id!
+            restored = st.active_task() or self._load_latest_checkpoint(conversation_id)
             if restored is not None:
                 is_terminal = restored.status in TERMINAL_TASK_STATUSES or all(
                     s.status in TERMINAL_STEP_STATUSES for s in restored.steps
@@ -4308,6 +4336,7 @@ class ConversationCoordinator:
             client_id=client_id,
             desktop_connected=desktop_connected,
             t_start=t_start,
+            device_decision=device_decision,
         )
 
     async def _start_new_plan(
@@ -4319,6 +4348,7 @@ class ConversationCoordinator:
         client_id: str,
         desktop_connected: bool,
         t_start: float,
+        device_decision: ExecutionTargetDecision | None = None,
     ) -> dict[str, Any]:
         conversation_id = st.conversation_id
         t_plan0 = time.perf_counter()
@@ -4337,20 +4367,13 @@ class ConversationCoordinator:
                 tgt = str(plan.steps[0].args.get("target") or "")
                 if tgt:
                     plan.target_app = st.app_context.record_requested(tgt, task_id=plan.task_id)
-            dev_dec = getattr(self, "_active_device_decision", None)
+            dev_dec = device_decision or getattr(self, "_active_device_decision", None)
             if isinstance(dev_dec, ExecutionTargetDecision) and not plan.target_device_id:
                 plan.apply_device_decision(
                     dev_dec,
                     capability=plan.steps[0].capability if plan.steps else plan.domain,
                 )
-            st.tasks[plan.task_id] = plan
-            st.task_order.append(plan.task_id)
-            if len(st.task_order) > 25:
-                old_id = st.task_order.pop(0)
-                st.tasks.pop(old_id, None)
-            st.active_task_id = plan.task_id
-            st.active_topic = plan.goal[:96]
-            st.pending_question = None
+            self._record_task_locked(st, plan)
 
         self._persist_task_checkpoint(plan)
         self._update_stream(
@@ -5254,14 +5277,7 @@ class ConversationCoordinator:
         self.metrics.plans_created += 1
         self.record_stream_health("planner", ok=True)
         with self._state_lock:
-            st.tasks[plan.task_id] = plan
-            st.task_order.append(plan.task_id)
-            if len(st.task_order) > 25:
-                old_id = st.task_order.pop(0)
-                st.tasks.pop(old_id, None)
-            st.active_task_id = plan.task_id
-            st.active_topic = plan.goal[:96]
-            st.pending_question = None
+            self._record_task_locked(st, plan)
         # Attach authoritative originating/target device routing metadata onto every plan before dispatch
         dev_dec = getattr(self, "_active_device_decision", None)
         if isinstance(dev_dec, ExecutionTargetDecision) and not plan.target_device_id:
@@ -5485,11 +5501,7 @@ class ConversationCoordinator:
         self.metrics.plans_created += 1
         self.record_stream_health("planner", ok=True)
         with self._state_lock:
-            st.tasks[plan.task_id] = plan
-            st.task_order.append(plan.task_id)
-            st.active_task_id = plan.task_id
-            st.active_topic = plan.goal
-            st.pending_question = None
+            self._record_task_locked(st, plan)
         self._persist_task_checkpoint(plan)
         self._emit(
             "plan.created",
@@ -5675,6 +5687,9 @@ class ConversationCoordinator:
 
         cancelled_ids: list[str] = []
         with self._state_lock:
+            # Terminal tasks are immutable: never overwrite verified/completed with cancelled!
+            if task.status in TERMINAL_TASK_STATUSES:
+                return {"ok": True, "stale_ignored": True, "task_id": task_id, "cancelled_steps": [], "task": task.to_dict()}
             for s in task.steps:
                 if s.status not in TERMINAL_STEP_STATUSES:
                     s.status = "cancelled"
@@ -5686,8 +5701,7 @@ class ConversationCoordinator:
             task.status = "cancelled"
             task.completed_at_ms = _now_ms()
             task.updated_at_ms = task.completed_at_ms
-        self.input_ownership.interrupt(
-            device_id=task.target_device_id or "local",
+        self.input_ownership.interrupt_task(
             task_id=task.task_id,
             reason=reason,
         )
@@ -5784,8 +5798,15 @@ class ConversationCoordinator:
         step = task.get_step(step_id)
         if step is None:
             return {"ok": False, "error": "step_not_found"}
-        if step.status in TERMINAL_STEP_STATUSES:
-            return {"ok": True, "stale_ignored": True, "step": step.to_dict(), "task": task.to_dict()}
+        with self._state_lock:
+            if task.status in TERMINAL_TASK_STATUSES or step.status in TERMINAL_STEP_STATUSES:
+                return {"ok": True, "stale_ignored": True, "step": step.to_dict(), "task": task.to_dict()}
+            exp_exec = str(observation.get("execution_id") or "").strip()
+            if exp_exec and step.execution_id and exp_exec != step.execution_id:
+                return {"ok": True, "stale_ignored": True, "reason": "execution_id_mismatch", "step": step.to_dict(), "task": task.to_dict()}
+            exp_pv = observation.get("plan_version")
+            if isinstance(exp_pv, int) and exp_pv != task.plan_version:
+                return {"ok": True, "stale_ignored": True, "reason": "plan_version_mismatch", "step": step.to_dict(), "task": task.to_dict()}
         # Reject observations from a mismatched device when a task is pinned to a target device!
         if (
             device_id
@@ -5799,16 +5820,18 @@ class ConversationCoordinator:
                 "expected_device_id": task.target_device_id,
                 "received_device_id": device_id,
             }
-        if task.target_device_id:
-            task.execution_device_confirmed = device_id or task.target_device_id
-            task.dispatch_status = "accepted"
-            if task.device_routing:
-                task.device_routing["execution_device_confirmed"] = task.execution_device_confirmed
-                task.device_routing["dispatch_status"] = "accepted"
 
         verified, summary, evidence = ExecutionObserver.verify_observation(step, observation)
         now = _now_ms()
         with self._state_lock:
+            if task.status in TERMINAL_TASK_STATUSES or step.status in TERMINAL_STEP_STATUSES:
+                return {"ok": True, "stale_ignored": True, "step": step.to_dict(), "task": task.to_dict()}
+            if task.target_device_id:
+                task.execution_device_confirmed = device_id or task.target_device_id
+                task.dispatch_status = "accepted"
+                if task.device_routing:
+                    task.device_routing["execution_device_confirmed"] = task.execution_device_confirmed
+                    task.device_routing["dispatch_status"] = "accepted"
             step.completed_at_ms = now
             step.verification_evidence = evidence
             step.summary = summary
@@ -6070,6 +6093,10 @@ class ConversationCoordinator:
                     task.status = "verified"
                 elif verified_cnt > 0 and failed_cnt > 0:
                     task.status = "partially_completed"
+                elif statuses and all(s == "cancelled" for s in statuses):
+                    task.status = "cancelled"
+                elif statuses and all(s in {"cancelled", "superseded"} for s in statuses):
+                    task.status = "superseded"
                 else:
                     task.status = "failed"
                 task.completed_at_ms = _now_ms()
@@ -6847,8 +6874,8 @@ class ConversationCoordinator:
             title = str(step.args.get("title") or "").strip()
             summary_text = ""
             try:
-                if self.web_intel is not None and hasattr(self.web_intel, "fetch_page"):
-                    page = await self.web_intel.fetch_page(url)
+                if self.web_intel is not None and hasattr(self.web_intel, "fetch_url"):
+                    page = await self.web_intel.fetch_url(url)
                     if isinstance(page, dict):
                         title = title or str(page.get("title") or "").strip()
                         raw_txt = str(page.get("text") or page.get("content") or page.get("snippet") or "").strip()

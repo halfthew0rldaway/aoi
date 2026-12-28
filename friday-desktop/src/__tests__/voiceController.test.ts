@@ -448,10 +448,8 @@ describe("FridayVoiceController active-turn blink guard", () => {
     );
     expect(speakSpy).not.toHaveBeenCalled();
     expect(ctrl.getSnapshot().wakeAckText).toBe("Hmm? Yeah?");
-    expect(postSpy).toHaveBeenCalledWith(
-      expect.stringContaining("/wake"),
-      expect.anything(),
-    );
+    // Wake ack stays strictly local (no redundant /wake HTTP roundtrip or flicker overwrite)
+    expect(postSpy).not.toHaveBeenCalled();
     ctrl.dispose();
   });
 
@@ -656,5 +654,50 @@ describe("FridayVoiceController active-turn blink guard", () => {
     expect(submitSpy).not.toHaveBeenCalled();
     expect(ctrl.getSnapshot().state).toBe("completed");
     ctrl.dispose();
+  });
+
+  it("enforces overhaul invariants for incomplete Chrome utterance, offline Spotify search, and cancelled state", async () => {
+    const { resolveContextualEntities } = await import("../lib/phoneticResolver");
+    const { mapVoiceSnapshotToNotchState, SpeculativeTurnCoordinator } = await import(
+      "../lib/miniskydiveAdapter"
+    );
+
+    // 1) "Open Chrome and" never triggers Google Chrome vs Google Calendar ambiguity
+    const pr = resolveContextualEntities({
+      rawTranscript: "Open Chrome and",
+      asrConfidence: 0.91,
+      installedApps: [
+        { id: "chrome", displayName: "Google Chrome", aliases: ["chrome"] },
+        { id: "gcal", displayName: "Google Calendar", aliases: ["calendar"] },
+      ],
+    });
+    expect(pr.actionTier).not.toBe("ambiguous");
+
+    // 2) Speculative coordinator holds incomplete trailing "and"
+    const spec = new SpeculativeTurnCoordinator();
+    const sDec = spec.handleUtterance("Open Chrome and", {
+      flags: {
+        enabled: true,
+        voiceEnabled: true,
+        wakewordEnabled: true,
+        streamingEnabled: true,
+        earlyExecutionEnabled: true,
+        computerUseEnabled: false,
+        notchEnabled: true,
+        nocaExecutionEnabled: false,
+      },
+      isPartial: true,
+      sessionId: "sess-inc",
+    });
+    expect(sDec.action).toBe("ignore");
+    expect(sDec.reason).toBe("incomplete_trailing_clause");
+
+    // 3) Offline Spotify search stays native (never routes to aoi.web_search)
+    const routed = classifyIntent("search for Red on Spotify");
+    expect(routed.capabilityId).toBe("local.spotify_workflow");
+
+    // 4) Cancelled snapshot maps to "cancelled", never "interrupted" ("Listening")
+    const snap = createInitialVoiceSnapshot();
+    expect(mapVoiceSnapshotToNotchState({ ...snap, state: "cancelled" })).toBe("cancelled");
   });
 });

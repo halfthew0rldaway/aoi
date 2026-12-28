@@ -474,7 +474,6 @@ DEFAULT_APP_CATALOG: dict[str, tuple[str, ...]] = {
     "Steam": ("steam",),
     "Opera": ("opera",),
     "Blender": ("blender",),
-    "Notepad": ("notepad",),
     "Calculator": ("calculator", "calc"),
     "File Explorer": ("explorer", "file explorer"),
     "Obsidian": ("obsidian",),
@@ -494,7 +493,7 @@ _MUSIC_PHONETIC_NORMALIZATIONS: tuple[tuple[re.Pattern[str], str, str], ...] = (
 )
 
 _OPEN_CMD_RE = re.compile(
-    r"^(?P<prefix>(?:(?:hey\s+friday|friday)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?)(?P<entity>[^,.!?]+?)(?P<suffix>(?:\s+(?:please|now|for\s+me|and\s+.+))?[.,!?]*)$",
+    r"^(?P<prefix>(?:(?:hey\s+friday|friday)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?)(?P<entity>[^,.!?]+?)(?P<suffix>(?:\s+(?:please|now|for\s+me|and(?:\s+.+)?|or(?:\s+.+)?|then(?:\s+.+)?|to|for|with|in|on))?[.,!?]*)$",
     re.IGNORECASE,
 )
 

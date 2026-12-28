@@ -106,8 +106,12 @@ function statusLabelFor(mapped: NotchInteractionState, snap: VoiceSnapshot): str
       return "Verifying";
     case "speaking":
       return "Speaking";
+    case "cancelled":
+      return "Cancelled";
     case "interrupted":
-      return "Listening";
+      return snap.framesArriving && snap.recoveryState === "HEALTHY"
+        ? "Listening"
+        : "Interrupted";
     case "completed":
       return "Done";
     case "recovering_microphone":
@@ -135,8 +139,16 @@ function statusLabelFor(mapped: NotchInteractionState, snap: VoiceSnapshot): str
   }
 }
 
-function formatElapsed(createdAtMs?: number, completedAtMs?: number | null): string {
+function formatElapsed(
+  createdAtMs?: number,
+  completedAtMs?: number | null,
+  status?: string,
+): string {
   if (!createdAtMs) return "";
+  const isTerminal = status ? TERMINAL_TASK_STATUSES.has(status) : Boolean(completedAtMs);
+  if (isTerminal && (!completedAtMs || completedAtMs <= createdAtMs)) {
+    return "";
+  }
   const end = completedAtMs && completedAtMs > createdAtMs ? completedAtMs : Date.now();
   const sec = Math.max(0, (end - createdAtMs) / 1000);
   if (sec < 10) return `${sec.toFixed(1)}s`;
@@ -370,27 +382,41 @@ export function deriveMultiStreamView(
     activeTask?.goal ||
     (stPlan && stPlan.status !== "idle" ? stPlan.headline : "No active plan");
 
-  // Stream D — Execution
+  // Stream D — Execution (terminal task status always takes precedence so Cancelled + Completed can never coexist!)
   const stExec = streams?.execution;
-  const runningStep = activeTask?.steps.find(
-    (s) => s.status === "running" || s.status === "started" || s.status === "awaiting_client",
+  const activeTaskIsTerminal = Boolean(activeTask && TERMINAL_TASK_STATUSES.has(activeTask.status));
+  const runningStep = activeTaskIsTerminal
+    ? undefined
+    : activeTask?.steps.find(
+        (s) => s.status === "running" || s.status === "started" || s.status === "awaiting_client",
+      );
+  const failedStep =
+    activeTask?.status === "cancelled" || activeTask?.status === "superseded"
+      ? undefined
+      : activeTask?.steps.find((s) => s.status === "failed" || s.status === "blocked");
+  const executionActive = Boolean(
+    !activeTaskIsTerminal && (runningStep || voiceSnap.state === "executing"),
   );
-  const failedStep = activeTask?.steps.find((s) => s.status === "failed" || s.status === "blocked");
-  const executionActive = Boolean(runningStep || voiceSnap.state === "executing");
   const executionStatus =
-    failedStep || voiceSnap.state === "error"
-      ? "Failed"
-      : awaitingApproval
-        ? "Approval Needed"
-        : runningStep?.status === "awaiting_client"
-          ? `Waiting for ${activeTask?.target_app || "app"}`
-          : executionActive
-            ? "Running"
-            : activeTask?.status === "verified" || voiceSnap.action?.verified
-              ? "Completed"
-              : activeTask?.status === "cancelled" || voiceSnap.state === "cancelled"
-                ? "Cancelled"
-                : "Idle";
+    activeTask?.status === "cancelled" || activeTask?.status === "superseded"
+      ? "Cancelled"
+      : activeTask?.status === "verified"
+        ? "Completed"
+        : activeTask?.status === "partially_completed"
+          ? "Partial"
+          : activeTask?.status === "failed" || failedStep || voiceSnap.state === "error"
+            ? "Failed"
+            : awaitingApproval
+              ? "Approval Needed"
+              : runningStep?.status === "awaiting_client"
+                ? `Waiting for ${activeTask?.target_app || "app"}`
+                : executionActive
+                  ? "Running"
+                  : !activeTask && voiceSnap.action?.verified
+                    ? "Completed"
+                    : voiceSnap.state === "cancelled"
+                      ? "Cancelled"
+                      : "Idle";
   const executionTarget =
     activeTask?.target_app ||
     (typeof stExec?.meta?.target_app === "string" ? stExec.meta.target_app : "") ||
@@ -463,27 +489,33 @@ export function deriveMultiStreamView(
     musicPlaybackStates.includes("candidates_ready");
 
   const verificationBadge: DerivedStreamView["verificationBadge"] =
-    failedStep || activeTask?.status === "failed" || voiceSnap.state === "error"
-      ? { label: "Failed", tone: "err" }
-      : musicAwaitingSelection
-        ? { label: "Choose version", tone: "warn" }
-        : awaitingApproval || voiceSnap.state === "awaiting_confirmation"
-          ? { label: "Approval needed", tone: "warn" }
-          : runningStep?.status === "awaiting_client"
-            ? { label: `Waiting for ${executionTarget}`, tone: "run" }
-            : executionActive
-              ? { label: "Executing", tone: "run" }
-              : musicDispatchedUnverified
-                ? { label: "Unconfirmed", tone: "warn" }
-                : musicCandidatesOnly
-                  ? { label: "Matches found", tone: "muted" }
-                  : activeTask?.status === "verified" || voiceSnap.action?.verified
-                    ? { label: "Verified", tone: "ok" }
-                    : activeTask?.status === "partially_completed"
-                      ? { label: "Partial", tone: "warn" }
-                      : activeTask?.status === "cancelled" || voiceSnap.state === "cancelled"
-                        ? { label: "Cancelled", tone: "muted" }
-                        : { label: "Ready", tone: "muted" };
+    activeTask?.status === "cancelled" || activeTask?.status === "superseded"
+      ? { label: "Cancelled", tone: "muted" }
+      : activeTask?.status === "verified"
+        ? musicDispatchedUnverified
+          ? { label: "Unconfirmed", tone: "warn" }
+          : { label: "Verified", tone: "ok" }
+        : activeTask?.status === "partially_completed"
+          ? { label: musicDispatchedUnverified ? "Unconfirmed" : "Partial", tone: "warn" }
+          : activeTask?.status === "failed" || failedStep || voiceSnap.state === "error"
+            ? { label: "Failed", tone: "err" }
+            : musicAwaitingSelection
+              ? { label: "Choose version", tone: "warn" }
+              : awaitingApproval || voiceSnap.state === "awaiting_confirmation"
+                ? { label: "Approval needed", tone: "warn" }
+                : runningStep?.status === "awaiting_client"
+                  ? { label: `Waiting for ${executionTarget}`, tone: "run" }
+                  : executionActive
+                    ? { label: "Executing", tone: "run" }
+                    : musicDispatchedUnverified
+                      ? { label: "Unconfirmed", tone: "warn" }
+                      : musicCandidatesOnly
+                        ? { label: "Matches found", tone: "muted" }
+                        : !activeTask && voiceSnap.action?.verified
+                          ? { label: "Verified", tone: "ok" }
+                          : voiceSnap.state === "cancelled"
+                            ? { label: "Cancelled", tone: "muted" }
+                            : { label: "Ready", tone: "muted" };
 
   const executionDeviceLabel =
     activeTask?.target_device_name ||
@@ -915,8 +947,8 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                 {view.executionDeviceLabel}
                 {view.executionScopeLabel === "Remote execution" ? " · Remote" : ""}
               </span>
-              <span className="fd-ms-focus-title" title={view.planningHeadline}>
-                {voiceSnap.activeTask?.goal || voiceSnap.action?.actionLabel || view.executionHeadline}
+              <span className="fd-ms-focus-title" title={humanizePipelineText(view.planningHeadline)}>
+                {humanizePipelineText(voiceSnap.activeTask?.goal || voiceSnap.action?.actionLabel || view.executionHeadline)}
               </span>
             </div>
             <div className="fd-row-gap" style={{ gap: 6, flexShrink: 0 }}>
@@ -938,6 +970,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                   {formatElapsed(
                     voiceSnap.activeTask.created_at_ms,
                     voiceSnap.activeTask.completed_at_ms,
+                    voiceSnap.activeTask.status,
                   )}
                 </span>
               )}
@@ -1215,7 +1248,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                     }
                   >
                     {t.parent_task_id ? "↳ " : ""}
-                    {t.goal}
+                    {humanizePipelineText(t.goal)}
                   </span>
                   {t.target_app && <span className="fd-ms-task-app">{t.target_app}</span>}
                   <span className="fd-ms-task-st">
@@ -1227,11 +1260,17 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
                           ? "Approve"
                           : t.status === "running" || t.status === "started"
                             ? "Running"
-                            : t.status}
+                            : t.status === "cancelled"
+                              ? "Cancelled"
+                              : t.status === "superseded"
+                                ? "Replaced"
+                                : t.status === "failed"
+                                  ? "Failed"
+                                  : t.status}
                   </span>
                   {t.created_at_ms && isLive && (
                     <span className="fd-ms-task-time">
-                      {formatElapsed(t.created_at_ms, t.completed_at_ms)}
+                      {formatElapsed(t.created_at_ms, t.completed_at_ms, t.status)}
                     </span>
                   )}
                   {isLive && onCancelTask && (

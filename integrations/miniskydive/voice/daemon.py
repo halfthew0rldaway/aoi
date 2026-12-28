@@ -1378,7 +1378,7 @@ class VoiceDaemonCore:
                         events.append({"type": "partial_transcription", **payload})
                     return events
             if elapsed_speak >= 0.26:
-                barge_thresh = max(0.045, self._noise_floor_rms * 5.8)
+                barge_thresh = min(0.14, max(0.045, self._noise_floor_rms * 5.8))
                 # Suppress wake-word spotting during Friday's own voice to prevent Aoede self-retriggering!
                 kws_barge = False
                 if self.cfg.wake_enabled and rms >= 0.035 and now_perf >= self._kws_suppress_until:
@@ -1409,7 +1409,7 @@ class VoiceDaemonCore:
         if self._state == "listening":
             # Require real above-ambient speech (sustained >= 2 frames) so room hiss / fan hum
             # (-37 to -46 dB on Realtek mics) cannot keep Deepgram open for 30-50 seconds!
-            speech_gate = max(0.022, self._noise_floor_rms * 3.2)
+            speech_gate = min(0.08, max(0.022, self._noise_floor_rms * 3.2))
             if rms >= speech_gate:
                 self._speech_energy_streak += 1
             else:
@@ -1520,8 +1520,6 @@ class VoiceDaemonCore:
                 self._kws_frames_skipped += 1
                 return events
             self._kws_idle_since = now_s
-            self._kws_was_gated = False
-
             t0 = time.perf_counter()
             hit = None
             if self._kws_was_gated:
@@ -1691,32 +1689,39 @@ class VoiceDaemonCore:
             return
 
         if etype == "deepgram_final":
-            self.metrics.final_events += 1
-            self.metrics.last_final_ms = evt.get("elapsed_ms")
-            is_goodbye = detect_session_goodbye(text)
-            keep = (not self._ptt_active) and (not self._privacy_paused) and (not is_goodbye)
-            if not keep:
-                self._state = self._standby_state_unlocked()
-            else:
-                self._listen_started_at = now_perf
-                self._first_partial_recorded = False
-            payload = {
-                "text": text,
-                "raw_text": evt.get("raw_text", text),
-                "finalized_segments": evt.get("finalized_segments", [text]),
-                "speech_final": True,
-                "confidence": evt.get("confidence"),
-                "words": evt.get("words", []),
-                "provider": "deepgram_nova3",
-                "model": "nova-3",
-                "provider_metadata": evt.get("provider_metadata", {}),
-                "elapsed_ms": evt.get("elapsed_ms", 0.0),
-                "execution_class": classify_execution_class(text),
-                "is_cancellation": detect_cancellation(text),
-                "is_goodbye": is_goodbye,
-                "session_active": keep,
-                "intent": self._classify_intent_dict(text),
-            }
+            with self._lock:
+                # Drop stale finals from an already-replaced Deepgram session
+                ev_sid = evt.get("session_id")
+                if ev_sid and self._session_id and ev_sid != self._session_id:
+                    return
+                self.metrics.final_events += 1
+                self.metrics.last_final_ms = evt.get("elapsed_ms")
+                is_goodbye = detect_session_goodbye(text)
+                keep = (not self._ptt_active) and (not self._privacy_paused) and (not is_goodbye)
+                if not keep:
+                    self._state = self._standby_state_unlocked()
+                else:
+                    self._listen_started_at = now_perf
+                    self._first_partial_recorded = False
+                sess_id = self._session_id
+                payload = {
+                    "text": text,
+                    "raw_text": evt.get("raw_text", text),
+                    "finalized_segments": evt.get("finalized_segments", [text]),
+                    "speech_final": True,
+                    "confidence": evt.get("confidence"),
+                    "words": evt.get("words", []),
+                    "provider": "deepgram_nova3",
+                    "model": "nova-3",
+                    "provider_metadata": evt.get("provider_metadata", {}),
+                    "elapsed_ms": evt.get("elapsed_ms", 0.0),
+                    "execution_class": classify_execution_class(text),
+                    "is_cancellation": detect_cancellation(text),
+                    "is_goodbye": is_goodbye,
+                    "session_active": keep,
+                    "session_id": ev_sid or sess_id,
+                    "intent": self._classify_intent_dict(text),
+                }
             self._emit("final_transcription", payload)
             if not keep:
                 with self._lock:
@@ -1782,6 +1787,8 @@ class VoiceDaemonCore:
         with self._lock:
             if not self.cfg.mic_enabled or self._mic_muted:
                 return {"ok": False, "reason": "mic_muted" if self._mic_muted else "mic_disabled"}
+            if self._runtime_initialized and not self._stream_open:
+                return {"ok": False, "reason": "mic_unavailable"}
             self._speaking = False
             self.tts.cancel()
             self._active_turn_id += 1
@@ -1826,12 +1833,14 @@ class VoiceDaemonCore:
         ref_words = self._norm_echo_words(ref)
         if not cand_words or not ref_words:
             return False
+        # Never swallow short 1–2 word user commands like "Play" or "Open Spotify" as self-echo!
+        if len(cand_words) < 3:
+            return False
         if len(cand_words) > len(ref_words) + 1:
             return False
         ref_set = set(ref_words)
         overlap = sum(1 for w in cand_words if w in ref_set) / len(cand_words)
-        # Require high lexical overlap (>= 0.70) so genuine commands like "Open Spotify" are NEVER discarded!
-        return overlap >= 0.70
+        return overlap >= 0.75
 
     def _full_duplex_mode(self) -> str:
         if self.cfg.barge_in_enabled and self.cfg.mic_enabled and not self._mic_muted:
@@ -1849,10 +1858,16 @@ class VoiceDaemonCore:
             if self._speaking:
                 self._speaking_started_at = now_perf
                 self._speaking_text = (spoken_text or "").strip()
-                self._kws_suppress_until = now_perf + 8.0
+                # Scale echo guard modestly by reply length instead of blinding KWS barge-in for 8s
+                est_s = max(1.5, min(6.0, len(self._speaking_text) / 14.0 + 0.8))
+                self._kws_suppress_until = now_perf + est_s
                 if self._speaking_mode in ("wake_ack", "short_ack"):
-                    # Keep mic & streaming ASR hot throughout brief wake/task acknowledgements!
-                    self._state = "listening"
+                    # Keep mic & streaming ASR hot only when a session/stream is actually open!
+                    if self._session_id:
+                        self._listen_started_at = now_perf
+                        self._state = "listening"
+                    else:
+                        self._state = "speaking"
                 else:
                     self._state = "speaking"
                 self._emit(

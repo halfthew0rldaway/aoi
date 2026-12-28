@@ -64,9 +64,14 @@ _INCOMPLETE_DURATION_CLUE_RE = re.compile(
     re.IGNORECASE,
 )
 _TRAILING_CONNECTOR_RE = re.compile(
-    r"\b(?:that'?s|which\s+is|with|about|from|for|and|or|the\s+one\s+that'?s|longer\s+than|shorter\s+than)\s*(?:\.\.\.|…)?\s*$",
+    r"\b(?:that'?s|which\s+is|with|about|from|for|to|in|on|at|of|into|and|or|then|the|a|an|the\s+one\s+that'?s|longer\s+than|shorter\s+than)\s*(?:\.\.\.|…)?\s*$",
     re.IGNORECASE,
 )
+
+
+def has_incomplete_trailing_connector(text: str) -> bool:
+    clean = re.sub(r"[,.!?;:]+$", "", re.sub(r"\s+", " ", (text or "").strip())).strip()
+    return bool(clean and _TRAILING_CONNECTOR_RE.search(clean))
 
 _DURATION_MIN_RE = re.compile(
     r"\b(?:longer\s+than|more\s+than|over|at\s+least)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:min(?:ute)?s?|m\b|sec(?:ond)?s?|s\b)?",
@@ -305,12 +310,12 @@ class SlotFillingEngine:
                     resolved_entity=str(slot_state.slots.get("artist") or ""),
                 )
 
-            if is_partial and _TRAILING_CONNECTOR_RE.search(txt):
+            if has_incomplete_trailing_connector(txt):
                 slot_state.awaiting_continuation = True
                 return SlotResolutionResult(
                     handled=True,
                     status="incomplete_wait",
-                    domain="music",
+                    domain=slot_state.active_domain or "music",
                     missing_slot="continuation",
                     slots=dict(slot_state.slots),
                     resolved_entity=str(slot_state.slots.get("artist") or ""),
@@ -529,6 +534,8 @@ def rank_and_select_track_candidate(
     duration_min_sec: float | None = None,
     duration_max_sec: float | None = None,
     explicit_selection: bool = False,
+    selected_title: str = "",
+    selected_index: int | None = None,
 ) -> dict[str, Any]:
     """Deterministically rank music candidates using title, artist, duration, and version tag.
 
@@ -538,9 +545,19 @@ def rank_and_select_track_candidate(
     if not candidates:
         return {"decision": "none", "selected": None, "candidates": [], "reason": "no_candidates"}
     if explicit_selection:
+        chosen = candidates[0]
+        if isinstance(selected_index, int) and 0 <= selected_index < len(candidates):
+            chosen = candidates[selected_index]
+        elif selected_title:
+            want = " ".join(selected_title.lower().split())
+            for c in candidates:
+                ct = " ".join(str(c.get("track_name") or c.get("title") or "").lower().split())
+                if ct == want or want in ct:
+                    chosen = c
+                    break
         return {
             "decision": "selected",
-            "selected": candidates[0],
+            "selected": chosen,
             "candidates": candidates[:5],
             "reason": "explicit_user_selection",
         }
@@ -663,10 +680,10 @@ def classify_music_playback_state(
 
 
 def spotify_media_matches_query(query: str, title: str, artist: str) -> bool:
-    """Return True only when meaningful non-stopword query tokens match GSMTC title/artist.
+    """Return True only when whole-word meaningful query tokens AND version tags match GSMTC title/artist.
 
-    Requires all meaningful tokens for short queries (<= 4 tokens) so artist-only matches
-    like 'Taylor Swift Red' vs 'Cruel Summer' by 'Taylor Swift' are rejected.
+    Prevents false positives like 'red' matching 'tired'/'credit' or 'Red' matching
+    'Red (Taylor's Version)' / 'Red (Live)' when a standard recording was requested.
     """
     raw_tokens = [
         tok for tok in re.findall(r"[a-z0-9]+", (query or "").lower())
@@ -677,9 +694,16 @@ def spotify_media_matches_query(query: str, title: str, artist: str) -> bool:
     unique_tokens = list(dict.fromkeys(raw_tokens))
     hay = f"{title or ''} {artist or ''}".lower()
     hay_tokens = set(re.findall(r"[a-z0-9]+", hay))
-    matched = sum(1 for tok in unique_tokens if tok in hay_tokens or tok in hay)
+    matched = sum(1 for tok in unique_tokens if tok in hay_tokens)
     required = len(unique_tokens) if len(unique_tokens) <= 4 else max(3, int((len(unique_tokens) * 3 + 3) // 4))
-    return matched >= required
+    if matched < required:
+        return False
+    # Enforce version-tag compatibility when track title is present
+    req_ver = detect_track_version_tag(query)
+    obs_ver = detect_track_version_tag(title)
+    if req_ver != obs_ver:
+        return False
+    return True
 
 
 async def search_music_candidates(
@@ -771,12 +795,15 @@ async def search_music_candidates(
                 "album_name": str(item.get("collectionName") or "").strip(),
                 "duration_sec": dur_sec,
                 "duration_label": _format_duration(dur_sec),
+                "version_tag": detect_track_version_tag(t_name),
                 "source": "itunes_catalog",
                 "is_spotify_id": False,
             }
         )
-        if len(matches) >= eff_limit:
-            break
+    # Prefer matching standard studio recordings before truncating to eff_limit
+    req_ver = detect_track_version_tag(track_hint)
+    matches.sort(key=lambda c: (0 if c.get("version_tag") == req_ver else 1, 0 if c.get("version_tag") == "standard" else 1))
+    matches = matches[:eff_limit]
 
     result_payload = {
         "ok": True,

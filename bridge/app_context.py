@@ -381,6 +381,10 @@ class ApplicationContext:
     last_launched_app: str | None = None
     foreground_app: str | None = None
     task_bound_app: str | None = None
+    active_document: str | None = None
+    active_document_updated_at_ms: int = 0
+    active_media_session: dict[str, Any] | None = None
+    interaction_target: str | None = None
     preferred_app_by_domain: dict[str, str] = field(default_factory=dict)
     running_apps: list[str] = field(default_factory=list)
     installed_apps: list[str] = field(default_factory=list)
@@ -435,10 +439,11 @@ class ApplicationContext:
         now = now_ms if now_ms is not None else _now_ms()
         canonical = APP_CAPABILITY_REGISTRY.display_name(app_name)
         app_id = APP_CAPABILITY_REGISTRY.normalize_app_id(app_name) or canonical.lower()
-        self.last_requested_app = canonical
         if verified:
+            self.last_requested_app = canonical
             self.last_launched_app = canonical
             self.task_bound_app = canonical
+            self.interaction_target = canonical
             self.confidence = 0.96
             if canonical not in self.running_apps:
                 self.running_apps.append(canonical)
@@ -517,6 +522,9 @@ class ApplicationContext:
             "last_launched_app": self.last_launched_app,
             "foreground_app": self.foreground_app,
             "task_bound_app": self.task_bound_app,
+            "active_document": self.active_document,
+            "active_media_session": dict(self.active_media_session) if isinstance(self.active_media_session, dict) else None,
+            "interaction_target": self.interaction_target,
             "preferred_app_by_domain": dict(self.preferred_app_by_domain),
             "running_apps": list(self.running_apps[:12]),
             "registered_protocols": list(self.registered_protocols[:10]),

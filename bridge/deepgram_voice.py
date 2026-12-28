@@ -474,6 +474,20 @@ class DeepgramTranscriptUpdate:
         return asdict(self)
 
 
+_INCOMPLETE_TRAILING_RE = re.compile(
+    r"(?:\b(?:and|or|then|but|so|with|for|to|in|on|at|of|from|into|the|a|an|my|that'?s|which\s+is|about|open|launch|start|play|search|find|close|put)|(?:\.\.\.|…))\s*$",
+    re.IGNORECASE,
+)
+
+
+def is_incomplete_utterance(text: str) -> bool:
+    """Return True when a transcript ends mid-clause (dangling connector/preposition/verb)."""
+    clean = re.sub(r"[,.!?;:]+$", "", re.sub(r"\s+", " ", (text or "").strip())).strip()
+    if not clean:
+        return False
+    return bool(_INCOMPLETE_TRAILING_RE.search(clean))
+
+
 class DeepgramNova3TranscriptAccumulator:
     """Reconstructs complete spoken utterances from Deepgram Nova-3 streaming messages.
 
@@ -619,6 +633,21 @@ class DeepgramNova3TranscriptAccumulator:
             full_text = re.sub(r"\s+", " ", " ".join(self._finalized_segments)).strip()
             if not full_text:
                 return None
+            # Defer finalizing mid-clause transcripts on normal speech_final so "Open Chrome and..."
+            # waits for the rest of the sentence (or UtteranceEnd / explicit finalize).
+            if speech_final and not bool(msg.get("from_finalize")) and is_incomplete_utterance(full_text):
+                return DeepgramTranscriptUpdate(
+                    event_kind="segment_final",
+                    raw_transcript=full_text,
+                    interim_transcript="",
+                    finalized_segments=list(self._finalized_segments),
+                    full_utterance="",
+                    is_final=True,
+                    speech_final=False,
+                    words=list(self._finalized_words),
+                    confidence=self.avg_confidence(),
+                    provider_metadata={**meta, "held_incomplete": True},
+                )
             segs = list(self._finalized_segments)
             all_words = list(self._finalized_words)
             avg_c = self.avg_confidence()
@@ -658,6 +687,7 @@ class DeepgramNova3TranscriptAccumulator:
         full_text = self.current_accumulated_text()
         if not full_text:
             return None
+        had_interim = bool(self._interim_text)
         segs = list(self._finalized_segments)
         if self._interim_text:
             segs.append(self._interim_text)
@@ -674,7 +704,12 @@ class DeepgramNova3TranscriptAccumulator:
             speech_final=True,
             words=all_words,
             confidence=avg_c,
-            provider_metadata={"trigger": "session_flush", **self._last_metadata},
+            provider_metadata={
+                "trigger": "session_flush",
+                "from_interim": had_interim,
+                "incomplete": is_incomplete_utterance(full_text),
+                **self._last_metadata,
+            },
         )
 
 

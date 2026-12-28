@@ -48,6 +48,7 @@ export type NotchInteractionState =
   | "observing_verifying"
   | "speaking"
   | "interrupted"
+  | "cancelled"
   | "awaiting_confirmation"
   | "completed"
   | "failed"
@@ -177,8 +178,9 @@ export function mapVoiceSnapshotToNotchState(
     case "speaking":
       return "speaking";
     case "interrupted":
-    case "cancelled":
       return "interrupted";
+    case "cancelled":
+      return "cancelled";
     case "completed":
       return "completed";
     case "error":
@@ -637,6 +639,21 @@ export class SpeculativeTurnCoordinator {
           notchState: "partial_transcription",
           command: spec,
           reason: "early_execution_disabled",
+        };
+      }
+      const endsIncomplete =
+        /\b(?:and|or|then|but|so|with|for|to|in|on|at|of|from|into|the|a|an|my|open|launch|start|play|search|find)\s*(?:\.\.\.|…)?\s*$/i.test(
+          text.replace(/[,.!?;:]+$/, "").trim(),
+        );
+      if (endsIncomplete) {
+        return {
+          action: "ignore",
+          generation: this.generation,
+          executionClass: "A_safe_reversible",
+          lifecycleState: "candidate",
+          notchState: "partial_transcription",
+          command: spec,
+          reason: "incomplete_trailing_clause",
         };
       }
       const hasContinuation = CONTINUATION_CLAUSE_RE.test(text);
