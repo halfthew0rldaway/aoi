@@ -79,31 +79,72 @@ export function VoiceSessionOverlay({
     },
   });
   const convSync = sharedConvSync ?? localConvSync;
+  const voiceRef = React.useRef(voice);
+  voiceRef.current = voice;
 
   React.useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        voice.stopListening();
-        voice.stopSpeaking();
+        voiceRef.current.stopListening();
+        voiceRef.current.stopSpeaking();
         onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, voice]);
+  }, [open, onClose]);
+
+  const humanizeWebPipelineText = (raw?: string | null): string => {
+    const clean = (raw || "").trim();
+    if (!clean) return "";
+    if (/^analy[sz]e\s+request\s+with\s+aoi\b/i.test(clean)) return "Thinking through your request";
+    return clean.replace(/^answer:\s*/i, "");
+  };
+
+  const humanizeWebStatus = (raw?: string | null): string => {
+    switch ((raw || "").toLowerCase()) {
+      case "verified":
+        return "Done";
+      case "running":
+      case "started":
+        return "Running";
+      case "awaiting_client":
+        return "Waiting for app";
+      case "awaiting_approval":
+        return "Needs approval";
+      case "partially_completed":
+        return "Partial";
+      case "cancelled":
+        return "Cancelled";
+      case "superseded":
+        return "Replaced";
+      case "failed":
+        return "Failed";
+      case "planned":
+        return "Planned";
+      case "completed":
+        return "Completed";
+      case "idle":
+      case "":
+        return "Standby";
+      default:
+        return raw || "Standby";
+    }
+  };
 
   if (!open) {
     return null;
   }
 
-  const phase: "listening" | "thinking" | "speaking" | "idle" = voice.isListening
-    ? "listening"
-    : isStreaming
-      ? "thinking"
-      : voice.isSpeaking
-        ? "speaking"
-        : "idle";
+  const phase: "listening" | "thinking" | "speaking" | "idle" =
+    voice.isListening && !voice.providerDisconnected && voice.sttSupported
+      ? "listening"
+      : isStreaming
+        ? "thinking"
+        : voice.isSpeaking
+          ? "speaking"
+          : "idle";
 
   const statusCopy = voice.providerDisconnected
     ? "Voice provider disconnected — tap to retry"
@@ -421,16 +462,16 @@ export function VoiceSessionOverlay({
                           <span className={cn("size-1.5 rounded-full", dotCls)} />
                           {label}
                         </span>
-                        <span className="font-mono font-normal lowercase text-[var(--text-secondary)]">
-                          {st?.status || "idle"}
+                        <span className="font-mono font-normal text-[var(--text-secondary)]">
+                          {humanizeWebStatus(st?.status)}
                         </span>
                       </div>
                       <p className="mt-1 truncate text-xs font-medium text-[var(--text-primary)]">
-                        {st?.headline || "Standby"}
+                        {humanizeWebPipelineText(st?.headline) || "Standby"}
                       </p>
                       {st?.detail && (
                         <p className="truncate text-[10px] text-[var(--text-muted)]">
-                          {st.detail}
+                          {humanizeWebPipelineText(st.detail)}
                         </p>
                       )}
                     </div>
@@ -443,7 +484,7 @@ export function VoiceSessionOverlay({
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate font-medium text-[var(--text-primary)]">
-                        {convSync.activeTask.goal}
+                        {humanizeWebPipelineText(convSync.activeTask.goal)}
                       </span>
                       {convSync.activeTargetApp && (
                         <span className="shrink-0 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
@@ -453,7 +494,7 @@ export function VoiceSessionOverlay({
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                        v{convSync.activeTask.plan_version} · {convSync.activeTask.status}
+                        {humanizeWebStatus(convSync.activeTask.status)}
                       </span>
                       {convSync.activeTask.no_modify_constraint && (
                         <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">

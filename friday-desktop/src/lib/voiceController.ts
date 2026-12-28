@@ -450,6 +450,54 @@ export function extractFastChromeSearchQuery(raw: string, activeApp = ""): strin
   return query;
 }
 
+const SUBTLE_WAKE_ACKS: ReadonlyArray<string> = [
+  "Yeah?",
+  "I'm here.",
+  "Go ahead.",
+  "Listening.",
+  "What's up?",
+  "Ready.",
+];
+let subtleWakeAckIdx = 0;
+
+function pickSubtleWakeAck(): string {
+  const phrase = SUBTLE_WAKE_ACKS[subtleWakeAckIdx % SUBTLE_WAKE_ACKS.length];
+  subtleWakeAckIdx += 1;
+  return phrase;
+}
+
+/**
+ * Strip one or more leading wake phrases ("Hey Friday, Friday, open Spotify." -> "open Spotify.")
+ * without destroying genuine commands; returns `{ hadWake, remainder }`.
+ */
+export function stripRepeatedWakePhrases(
+  rawText: string,
+  wakePhrase = "hey friday",
+): { hadWake: boolean; remainder: string } {
+  let text = (rawText || "").trim().replace(/\s+/g, " ");
+  if (!text) return { hadWake: false, remainder: "" };
+  const esc = wakePhrase
+    .trim()
+    .toLowerCase()
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const wakePrefixRe = new RegExp(
+    `^(?:(?:${esc}|hey\\s+friday|hei\\s+friday|hay\\s+friday|hi\\s+friday|ok(?:ay)?\\s+friday|friday)[,.:;!?\\s—–-]+)+`,
+    "i",
+  );
+  const exactWakeRe = new RegExp(
+    `^(?:${esc}|hey\\s+friday|hei\\s+friday|hay\\s+friday|hi\\s+friday|ok(?:ay)?\\s+friday|friday)[,.:;!?\\s—–-]*$`,
+    "i",
+  );
+  if (exactWakeRe.test(text)) {
+    return { hadWake: true, remainder: "" };
+  }
+  const next = text.replace(wakePrefixRe, "").trim();
+  if (next !== text) {
+    return { hadWake: true, remainder: next };
+  }
+  return { hadWake: false, remainder: text };
+}
+
 const ACTIVE_VOICE_TURN_STATES: ReadonlySet<VoiceState> = new Set<VoiceState>([
   "initializing_mic",
   "connecting_provider",
@@ -469,6 +517,8 @@ export class FridayVoiceController {
   private snapshot: VoiceSnapshot = createInitialVoiceSnapshot();
   private listeners = new Set<(snap: VoiceSnapshot) => void>();
   private generation = 0;
+  private disposed = false;
+  private activeReqGen = 0;
   private voiceMode: VoiceCaptureMode = "command";
 
   private capture: AdaptiveAudioCapture | null = null;
@@ -713,6 +763,10 @@ export class FridayVoiceController {
     void desktopBridge
       .listenConversationEvents((ev) => this.conversationClient.handleStreamEvent(ev))
       .then((fn) => {
+        if (this.disposed) {
+          fn();
+          return;
+        }
         this.unlistenConversation = fn;
       })
       .catch(() => {});
@@ -1119,7 +1173,8 @@ export class FridayVoiceController {
     void desktopBridge
       .listenChatStream((chunk) => {
         if (!this.activeReqId || chunk.requestId !== this.activeReqId) return;
-        const gen = this.generation;
+        const gen = this.activeReqGen;
+        if (gen !== this.generation) return;
         if (
           chunk.event === "tool_start" ||
           chunk.event === "tool_call" ||
@@ -1931,9 +1986,24 @@ export class FridayVoiceController {
       typeof confidence === "number" && Number.isFinite(confidence) && confidence > 0
         ? Math.max(0.05, Math.min(1.0, confidence))
         : 0.9;
-    const resolved = this.applyContextualPhoneticResolution(rawText, asrConf);
+    const stripped = stripRepeatedWakePhrases(rawText, this.settings.wakePhrase || "hey friday");
+    if (stripped.hadWake && !stripped.remainder) {
+      // User only called "Hey Friday" / "Friday" and paused — acknowledge subtly and stay listening!
+      this.emit({
+        state: "listening",
+        voiceSessionActive: true,
+        wakeAckText: pickSubtleWakeAck(),
+        partialTranscript: "",
+        finalTranscript: "",
+        errorText: null,
+      });
+      this.armListenWatchdog();
+      return;
+    }
+    const cleanInput = stripped.remainder || rawText;
+    const resolved = this.applyContextualPhoneticResolution(cleanInput, asrConf);
     const interpreted = interpretTranscript(
-      resolved.normalizedTranscript || rawText,
+      resolved.normalizedTranscript || cleanInput,
       asrConf,
       this.settings.voiceCustomVocab || "",
     );
@@ -3022,6 +3092,7 @@ export class FridayVoiceController {
     this.streamChunker.reset();
     const reqId = `voice-${Date.now()}`;
     this.activeReqId = reqId;
+    this.activeReqGen = myGen;
     this.streamGuard?.cancel("superseded_by_new_turn");
     this.streamGuard = new ActionStreamGuard(reqId, myGen, this.turnClock ?? undefined);
     if (!this.activeThreadId) {
@@ -3392,6 +3463,16 @@ export class FridayVoiceController {
       let startedAudible = false;
       let lastNode: AudioBufferSourceNode | null = null;
       let tailTimer: ReturnType<typeof setTimeout> | null = null;
+      let chunkIdleTimer: ReturnType<typeof setTimeout> | null = null;
+      const armChunkIdleTimer = () => {
+        if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
+        // Rolling 12s mid-stream stall failsafe so a dropped HTTP/SSE TTS stream can never hang pumpTtsQueue
+        chunkIdleTimer = globalThis.setTimeout(() => {
+          if (!settled) {
+            finish({ ok: startedAudible, fallbackToBatch: !startedAudible, error: "TTS chunk stream stalled." }, !startedAudible);
+          }
+        }, 12000);
+      };
       const stallTimer = globalThis.setTimeout(() => {
         if (!settled && !startedAudible) {
           finish({ ok: false, fallbackToBatch: true, error: "TTS stream timed out." }, true);
@@ -3405,6 +3486,10 @@ export class FridayVoiceController {
         if (settled) return;
         settled = true;
         clearTimeout(stallTimer);
+        if (chunkIdleTimer) {
+          clearTimeout(chunkIdleTimer);
+          chunkIdleTimer = null;
+        }
         if (tailTimer) {
           clearTimeout(tailTimer);
           tailTimer = null;
@@ -3445,6 +3530,7 @@ export class FridayVoiceController {
             return;
           }
           if (chunk.pcmB64) {
+            armChunkIdleTimer();
             try {
               const bin = atob(chunk.pcmB64);
               const raw = new Uint8Array(bin.length);
@@ -3589,10 +3675,13 @@ export class FridayVoiceController {
       this.currentAudio = audio;
       let settled = false;
       let startedAudible = false;
+      // Bounded 45s safety timer so a stuck Audio element can never hang pumpTtsQueue forever
+      const maxPlayTimer = globalThis.setTimeout(() => finish(startedAudible), 45000);
 
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
+        clearTimeout(maxPlayTimer);
         audio.onplaying = null;
         audio.onended = null;
         audio.onerror = null;
@@ -4061,7 +4150,8 @@ export class FridayVoiceController {
       const nextSess = typeof evt.session_id === "string" ? evt.session_id : `sess-${Date.now()}`;
       this.speculativeCoord.startSession(nextSess);
       const detectMs = typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null;
-      // Instant (<15ms) local chime + immediate visual ack — zero 3s remote TTS stall or text overwrite!
+      const triggerKind = evt.trigger === "clap" ? "clap" : "sherpa_onnx_kws";
+      // Instant (<15ms) local chime + subtle varied visual ack — zero 3s remote TTS stall or text overwrite!
       soundManager.playEvent("island.expand", this.settings);
       this.emit({
         ...this.finishedTurnClearPatch(true),
@@ -4069,8 +4159,8 @@ export class FridayVoiceController {
         voiceSessionActive: true,
         activeSessionId: nextSess,
         detectedLanguage: "en",
-        engineUsed: "sherpa_onnx_kws",
-        wakeAckText: "Listening…",
+        engineUsed: triggerKind,
+        wakeAckText: pickSubtleWakeAck(),
         lastLatencyMs: detectMs,
       });
       this.armListenWatchdog();
@@ -4314,6 +4404,10 @@ export class FridayVoiceController {
       void desktopBridge
         .listenVoiceDaemonEvent((evt) => this.handleDaemonEvent(evt))
         .then((fn) => {
+          if (this.disposed || !this.daemonActive) {
+            fn();
+            return;
+          }
           this.unlistenDaemon = fn;
         });
     }
@@ -4322,6 +4416,7 @@ export class FridayVoiceController {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.clearListenWatchdog();
     if (this.privacyPollTimer) {
       clearInterval(this.privacyPollTimer);

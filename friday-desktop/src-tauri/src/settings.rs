@@ -254,6 +254,12 @@ pub struct DesktopSettings {
     pub wake_phrase: String,
     #[serde(default = "default_wake_sensitivity")]
     pub wake_sensitivity: f32,
+    #[serde(default = "default_true")]
+    pub clap_enabled: bool,
+    #[serde(default = "default_clap_mode")]
+    pub clap_mode: String,
+    #[serde(default = "default_wake_sensitivity")]
+    pub clap_sensitivity: f32,
     #[serde(default = "default_voice_id")]
     pub voice_id: String,
     #[serde(default = "default_auto")]
@@ -561,6 +567,9 @@ fn default_voice_silence_timeout() -> f32 {
 fn default_wake_sensitivity() -> f32 {
     0.65
 }
+fn default_clap_mode() -> String {
+    "double".to_string()
+}
 fn default_voice_id() -> String {
     "gemini:Aoede".to_string()
 }
@@ -707,6 +716,9 @@ impl Default for DesktopSettings {
             wake_word_enabled: false,
             wake_phrase: default_wake_phrase(),
             wake_sensitivity: default_wake_sensitivity(),
+            clap_enabled: true,
+            clap_mode: default_clap_mode(),
+            clap_sensitivity: default_wake_sensitivity(),
             voice_id: default_voice_id(),
             voice_lang: default_auto(),
             voice_rate: default_voice_rate(),

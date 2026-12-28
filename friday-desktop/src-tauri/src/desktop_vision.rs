@@ -13,11 +13,18 @@
 //! - Exact DPI- and negative-origin-safe coordinate transforms between preview space and
 //!   physical virtual-desktop coordinates.
 
-use crate::window_manager::{list_monitors_detailed, list_windows_detailed, resolve_monitor_selector};
+use crate::window_manager::{list_monitors_detailed, list_windows_detailed, make_rect_fingerprint, resolve_monitor_selector};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +72,57 @@ pub struct DesktopFrameResponse {
     pub recommended_interval_ms: u64,
     pub blocked_reason: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub captured_at_ms: u64,
+    #[serde(default)]
+    pub window_hwnd: Option<isize>,
+    #[serde(default)]
+    pub rect_fingerprint: Option<String>,
+    #[serde(default)]
+    pub monitor_id: Option<String>,
+}
+
+impl DesktopFrameResponse {
+    fn error_response(
+        frame_id: u64,
+        target_kind: String,
+        target_id: String,
+        target_label: String,
+        recommended_interval_ms: u64,
+        blocked_reason: &str,
+        error: String,
+    ) -> Self {
+        Self {
+            ok: false,
+            frame_id,
+            target_kind,
+            target_id,
+            target_label,
+            src_x: 0,
+            src_y: 0,
+            src_w: 0,
+            src_h: 0,
+            width: 0,
+            height: 0,
+            scale_factor: 1.0,
+            changed: false,
+            change_ratio: 0.0,
+            capture_ms: 0,
+            encode_ms: 0,
+            format: "none".to_string(),
+            byte_len: 0,
+            data_base64: None,
+            cursor_x: 0,
+            cursor_y: 0,
+            recommended_interval_ms,
+            blocked_reason: Some(blocked_reason.to_string()),
+            error: Some(error),
+            captured_at_ms: now_epoch_ms(),
+            window_hwnd: None,
+            rect_fingerprint: None,
+            monitor_id: None,
+        }
+    }
 }
 
 struct VisionInner {
@@ -220,63 +278,29 @@ impl DesktopVisionService {
         };
 
         if !authorized {
-            return DesktopFrameResponse {
-                ok: false,
-                frame_id: self.frame_seq.load(Ordering::Relaxed),
+            return DesktopFrameResponse::error_response(
+                self.frame_seq.load(Ordering::Relaxed),
                 target_kind,
                 target_id,
-                target_label: "Capture Off".to_string(),
-                src_x: 0,
-                src_y: 0,
-                src_w: 0,
-                src_h: 0,
-                width: 0,
-                height: 0,
-                scale_factor: 1.0,
-                changed: false,
-                change_ratio: 0.0,
-                capture_ms: 0,
-                encode_ms: 0,
-                format: "none".to_string(),
-                byte_len: 0,
-                data_base64: None,
-                cursor_x: 0,
-                cursor_y: 0,
-                recommended_interval_ms: 0,
-                blocked_reason: Some("not_authorized".to_string()),
-                error: Some("Screen capture is off. Enable Observe, Assist, or Direct Control to preview.".to_string()),
-            };
+                "Capture Off".to_string(),
+                0,
+                "not_authorized",
+                "Screen capture is off. Enable Observe, Assist, or Direct Control to preview.".to_string(),
+            );
         }
 
         if crate::win_native::is_workstation_locked() {
             let mut st = self.inner.lock().unwrap();
             st.blocked_reason = Some("secure_desktop".to_string());
-            return DesktopFrameResponse {
-                ok: false,
-                frame_id: self.frame_seq.load(Ordering::Relaxed),
+            return DesktopFrameResponse::error_response(
+                self.frame_seq.load(Ordering::Relaxed),
                 target_kind,
                 target_id,
-                target_label: "Secure Desktop".to_string(),
-                src_x: 0,
-                src_y: 0,
-                src_w: 0,
-                src_h: 0,
-                width: 0,
-                height: 0,
-                scale_factor: 1.0,
-                changed: false,
-                change_ratio: 0.0,
-                capture_ms: 0,
-                encode_ms: 0,
-                format: "none".to_string(),
-                byte_len: 0,
-                data_base64: None,
-                cursor_x: 0,
-                cursor_y: 0,
-                recommended_interval_ms: 900,
-                blocked_reason: Some("secure_desktop".to_string()),
-                error: Some("Capture paused while Windows lock screen or secure desktop is active.".to_string()),
-            };
+                "Secure Desktop".to_string(),
+                900,
+                "secure_desktop",
+                "Capture paused while Windows lock screen or secure desktop is active.".to_string(),
+            );
         }
 
         let mon_summary = list_monitors_detailed();
@@ -326,6 +350,10 @@ impl DesktopVisionService {
                                 recommended_interval_ms: 1000,
                                 blocked_reason: Some("blocked_minimized".to_string()),
                                 error: Some(format!("Window '{}' is minimized.", w.title)),
+                                captured_at_ms: now_epoch_ms(),
+                                window_hwnd: Some(w.hwnd),
+                                rect_fingerprint: None,
+                                monitor_id: None,
                             };
                         }
                     } else {
@@ -355,6 +383,10 @@ impl DesktopVisionService {
                             recommended_interval_ms: 1000,
                             blocked_reason: Some("window_not_found".to_string()),
                             error: Some(format!("Target window '{}' not found.", target_id)),
+                            captured_at_ms: now_epoch_ms(),
+                            window_hwnd: None,
+                            rect_fingerprint: None,
+                            monitor_id: None,
                         };
                     }
                 }
@@ -397,6 +429,7 @@ impl DesktopVisionService {
                     match encode_bgr24_to_jpeg_base64(&pixels, dst_w, dst_h, stride) {
                         Ok((b64, blen)) => (enc_t0.elapsed().as_millis() as u64, Some(b64), blen, "image/jpeg".to_string()),
                         Err(e) => {
+                            let enc_mon_id = if target_kind == "monitor" { Some(target_id.clone()) } else { None };
                             return DesktopFrameResponse {
                                 ok: false,
                                 frame_id: self.frame_seq.load(Ordering::Relaxed),
@@ -422,6 +455,10 @@ impl DesktopVisionService {
                                 recommended_interval_ms: 500,
                                 blocked_reason: Some("encode_error".to_string()),
                                 error: Some(e),
+                                captured_at_ms: now_epoch_ms(),
+                                window_hwnd,
+                                rect_fingerprint: window_hwnd.map(|h| make_rect_fingerprint(h, src_x, src_y, src_w, src_h)),
+                                monitor_id: enc_mon_id,
                             };
                         }
                     }
@@ -441,6 +478,8 @@ impl DesktopVisionService {
                 }
 
                 let interval = recommended_interval_ms(&mode, change_ratio);
+                let fp = window_hwnd.map(|h| make_rect_fingerprint(h, src_x, src_y, src_w, src_h));
+                let mon_id = if target_kind == "monitor" { Some(target_id.clone()) } else { None };
                 DesktopFrameResponse {
                     ok: true,
                     frame_id,
@@ -466,6 +505,10 @@ impl DesktopVisionService {
                     recommended_interval_ms: interval,
                     blocked_reason: None,
                     error: None,
+                    captured_at_ms: now_epoch_ms(),
+                    window_hwnd,
+                    rect_fingerprint: fp,
+                    monitor_id: mon_id,
                 }
             }
             Err(err) => {
@@ -496,8 +539,162 @@ impl DesktopVisionService {
                     recommended_interval_ms: 700,
                     blocked_reason: Some("capture_error".to_string()),
                     error: Some(err),
+                    captured_at_ms: now_epoch_ms(),
+                    window_hwnd,
+                    rect_fingerprint: None,
+                    monitor_id: None,
                 }
             }
+        }
+    }
+
+    /// Capture a strictly bounded normalized ROI `[x0, y0, x1, y1]` inside a named/HWND window
+    /// for fast on-demand ROI OCR without full-screen capture or primary-monitor fallback.
+    pub fn capture_window_roi(
+        &self,
+        target_id: &str,
+        roi: [f32; 4],
+        max_width_override: Option<u32>,
+    ) -> DesktopFrameResponse {
+        let (authorized, default_max_w) = {
+            let st = self.inner.lock().unwrap();
+            (st.authorized, st.max_width)
+        };
+        if !authorized {
+            return DesktopFrameResponse::error_response(
+                self.frame_seq.load(Ordering::Relaxed),
+                "window_roi".to_string(),
+                target_id.to_string(),
+                "Capture Off".to_string(),
+                0,
+                "not_authorized",
+                "Screen capture is off. Enable Observe, Assist, or Direct Control for ROI capture.".to_string(),
+            );
+        }
+        if crate::win_native::is_workstation_locked() {
+            return DesktopFrameResponse::error_response(
+                self.frame_seq.load(Ordering::Relaxed),
+                "window_roi".to_string(),
+                target_id.to_string(),
+                "Secure Desktop".to_string(),
+                900,
+                "secure_desktop",
+                "ROI capture paused while Windows lock screen or secure desktop is active.".to_string(),
+            );
+        }
+        let x0 = roi[0].clamp(0.0, 1.0);
+        let y0 = roi[1].clamp(0.0, 1.0);
+        let x1 = roi[2].clamp(0.0, 1.0);
+        let y1 = roi[3].clamp(0.0, 1.0);
+        if x1 <= x0 + 0.01 || y1 <= y0 + 0.01 {
+            return DesktopFrameResponse::error_response(
+                self.frame_seq.load(Ordering::Relaxed),
+                "window_roi".to_string(),
+                target_id.to_string(),
+                target_id.to_string(),
+                0,
+                "invalid_roi",
+                "ROI bounds must satisfy 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1.".to_string(),
+            );
+        }
+        let wins = list_windows_detailed();
+        let parsed_hwnd = target_id.parse::<isize>().ok();
+        let found = parsed_hwnd
+            .and_then(|h| wins.iter().find(|w| w.hwnd == h))
+            .or_else(|| {
+                let ql = target_id.to_ascii_lowercase();
+                wins.iter().find(|w| w.exe_name.eq_ignore_ascii_case(&ql) || w.title.to_ascii_lowercase().contains(&ql))
+            });
+        let Some(w) = found else {
+            return DesktopFrameResponse::error_response(
+                self.frame_seq.load(Ordering::Relaxed),
+                "window_roi".to_string(),
+                target_id.to_string(),
+                target_id.to_string(),
+                1000,
+                "window_not_found",
+                format!("Target window '{}' not found.", target_id),
+            );
+        };
+        if w.minimized || w.width <= 16 || w.height <= 16 {
+            return DesktopFrameResponse::error_response(
+                self.frame_seq.load(Ordering::Relaxed),
+                "window_roi".to_string(),
+                target_id.to_string(),
+                format!("{} (minimized)", w.title),
+                1000,
+                "blocked_minimized",
+                format!("Window '{}' is minimized.", w.title),
+            );
+        }
+        let rx = w.x + ((w.width as f32) * x0).round() as i32;
+        let ry = w.y + ((w.height as f32) * y0).round() as i32;
+        let rw = (((w.width as f32) * (x1 - x0)).round() as i32).max(16).min(w.width);
+        let rh = (((w.height as f32) * (y1 - y0)).round() as i32).max(16).min(w.height);
+        let max_w = max_width_override.unwrap_or(default_max_w).clamp(160, 1280);
+        let dst_w = (rw as u32).min(max_w).max(64);
+        let dst_h = ((dst_w as f64) * (rh as f64 / rw as f64)).round().max(32.0) as u32;
+        let cursor = crate::win_native::get_cursor_position();
+        let cap_t0 = Instant::now();
+        // Capture physical screen ROI rect directly (works across negative-origin / portrait monitors)
+        match capture_region_bgr24(rx, ry, rw, rh, dst_w, dst_h, None) {
+            Ok((pixels, stride)) => {
+                let capture_ms = cap_t0.elapsed().as_millis() as u64;
+                let enc_t0 = Instant::now();
+                match encode_bgr24_to_jpeg_base64(&pixels, dst_w, dst_h, stride) {
+                    Ok((b64, blen)) => {
+                        let frame_id = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                        DesktopFrameResponse {
+                            ok: true,
+                            frame_id,
+                            target_kind: "window_roi".to_string(),
+                            target_id: target_id.to_string(),
+                            target_label: format!("{} [ROI]", w.title),
+                            src_x: rx,
+                            src_y: ry,
+                            src_w: rw,
+                            src_h: rh,
+                            width: dst_w,
+                            height: dst_h,
+                            scale_factor: 1.0,
+                            changed: true,
+                            change_ratio: 1.0,
+                            capture_ms,
+                            encode_ms: enc_t0.elapsed().as_millis() as u64,
+                            format: "image/jpeg".to_string(),
+                            byte_len: blen,
+                            data_base64: Some(b64),
+                            cursor_x: cursor.x,
+                            cursor_y: cursor.y,
+                            recommended_interval_ms: 0,
+                            blocked_reason: None,
+                            error: None,
+                            captured_at_ms: now_epoch_ms(),
+                            window_hwnd: Some(w.hwnd),
+                            rect_fingerprint: Some(make_rect_fingerprint(w.hwnd, w.x, w.y, w.width, w.height)),
+                            monitor_id: None,
+                        }
+                    }
+                    Err(e) => DesktopFrameResponse::error_response(
+                        self.frame_seq.load(Ordering::Relaxed),
+                        "window_roi".to_string(),
+                        target_id.to_string(),
+                        w.title.clone(),
+                        0,
+                        "encode_error",
+                        e,
+                    ),
+                }
+            }
+            Err(e) => DesktopFrameResponse::error_response(
+                self.frame_seq.load(Ordering::Relaxed),
+                "window_roi".to_string(),
+                target_id.to_string(),
+                w.title.clone(),
+                0,
+                "capture_error",
+                e,
+            ),
         }
     }
 }
@@ -639,7 +836,16 @@ fn capture_region_bgr24(
         }
 
         let hdc_dst = CreateCompatibleDC(hdc_screen);
+        if hdc_dst.0.is_null() {
+            let _ = ReleaseDC(None, hdc_screen);
+            return Err("CreateCompatibleDC failed.".to_string());
+        }
         let hbm_dst = CreateCompatibleBitmap(hdc_screen, dst_w as i32, dst_h as i32);
+        if hbm_dst.0.is_null() {
+            let _ = DeleteDC(hdc_dst);
+            let _ = ReleaseDC(None, hdc_screen);
+            return Err("CreateCompatibleBitmap failed.".to_string());
+        }
         let old_dst = SelectObject(hdc_dst, hbm_dst);
         let _ = SetStretchBltMode(hdc_dst, HALFTONE);
         let _ = SetBrushOrgEx(hdc_dst, 0, 0, None);
@@ -978,5 +1184,20 @@ mod tests {
             (total_ms as f64) / (ok_frames.max(1) as f64),
             after_restart.ok
         );
+    }
+
+    #[test]
+    fn capture_window_roi_enforces_auth_and_roi_bounds() {
+        let svc = DesktopVisionService::new();
+        let unauth = svc.capture_window_roi("Spotify", [0.1, 0.0, 0.6, 0.2], Some(640));
+        assert!(!unauth.ok);
+        assert_eq!(unauth.blocked_reason.as_deref(), Some("not_authorized"));
+        assert!(unauth.captured_at_ms > 0);
+
+        svc.configure(true, "observe", "window", "Spotify", Some(960));
+        let bad_roi = svc.capture_window_roi("Spotify", [0.5, 0.5, 0.4, 0.6], Some(640));
+        assert!(!bad_roi.ok);
+        assert_eq!(bad_roi.blocked_reason.as_deref(), Some("invalid_roi"));
+        let _ = svc.stop();
     }
 }

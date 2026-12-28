@@ -2782,30 +2782,36 @@ async fn desktop_inspect_ui(
 
 #[tauri::command]
 async fn desktop_click_element(
+    state: State<'_, AppState>,
     hwnd: Option<isize>,
     query: Option<String>,
     element_name_or_id: String,
     expected_fingerprint: Option<String>,
-) -> window_manager::DirectInputResult {
-    tauri::async_runtime::spawn_blocking(move || {
-        window_manager::click_ui_element(
-            hwnd,
-            query.as_deref(),
-            &element_name_or_id,
-            expected_fingerprint.as_deref(),
-        )
-    })
-    .await
-    .unwrap_or_else(|e| window_manager::DirectInputResult {
-        ok: false,
-        verified: false,
-        status: "failed".to_string(),
-        message: format!("UI click task failed: {e}"),
-        physical_x: None,
-        physical_y: None,
-        blocked_reason: None,
-        duration_ms: 0,
-    })
+) -> Result<window_manager::DirectInputResult, String> {
+    let vision_status = state.desktop_vision.status();
+    let direct_ok = vision_status.authorized && vision_status.mode == "direct_control";
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || {
+            window_manager::click_ui_element(
+                hwnd,
+                query.as_deref(),
+                &element_name_or_id,
+                expected_fingerprint.as_deref(),
+                direct_ok,
+            )
+        })
+        .await
+        .unwrap_or_else(|e| window_manager::DirectInputResult {
+            ok: false,
+            verified: false,
+            status: "failed".to_string(),
+            message: format!("UI click task failed: {e}"),
+            physical_x: None,
+            physical_y: None,
+            blocked_reason: None,
+            duration_ms: 0,
+        }),
+    )
 }
 
 #[tauri::command]
@@ -2859,6 +2865,25 @@ async fn desktop_capture_frame(
     })
     .await
     .map_err(|e| format!("Capture worker failed: {e}"))
+}
+
+#[tauri::command]
+async fn desktop_capture_window_roi(
+    state: State<'_, AppState>,
+    target_id: String,
+    roi: [f32; 4],
+    max_width_override: Option<u32>,
+) -> Result<desktop_vision::DesktopFrameResponse, String> {
+    let svc = state.desktop_vision.clone();
+    tauri::async_runtime::spawn_blocking(move || svc.capture_window_roi(&target_id, roi, max_width_override))
+        .await
+        .map_err(|e| format!("ROI capture task failed: {e}"))
+}
+
+#[tauri::command]
+fn desktop_cancel_input_lease() -> bool {
+    window_manager::cancel_active_input_lease();
+    true
 }
 
 #[tauri::command]
@@ -4352,12 +4377,15 @@ pub fn run() {
                                 // Sync saved settings & centralized privacy/mute policy whenever changed
                                 if is_daemon_health_current(&h_now) {
                                     let cfg_fp = format!(
-                                        "{}|{}|{}|{}|{:.2}|{:.1}|{}|{}|{}",
+                                        "{}|{}|{}|{}|{:.2}|{}|{}|{:.2}|{:.1}|{}|{}|{}",
                                         cfg.wake_word_enabled,
                                         cfg.permissions.microphone,
                                         cfg.voice_global_mute,
                                         cfg.wake_phrase,
                                         cfg.wake_sensitivity,
+                                        cfg.clap_enabled,
+                                        cfg.clap_mode,
+                                        cfg.clap_sensitivity,
                                         cfg.voice_silence_timeout_sec,
                                         cfg.voice_barge_in_enabled,
                                         cfg.voice_mic_device_id,
@@ -4371,6 +4399,9 @@ pub fn run() {
                                         };
                                         let cfg_body = serde_json::json!({
                                             "wake_enabled": cfg.wake_word_enabled,
+                                            "clap_enabled": cfg.clap_enabled,
+                                            "clap_mode": if cfg.clap_mode.trim().is_empty() { "double" } else { cfg.clap_mode.trim() },
+                                            "clap_sensitivity": cfg.clap_sensitivity,
                                             "mic_enabled": cfg.permissions.microphone,
                                             "mic_muted": cfg.voice_global_mute,
                                             "wake_phrase": if cfg.wake_phrase.trim().is_empty() { "Hey Friday" } else { cfg.wake_phrase.trim() },
@@ -4579,6 +4610,8 @@ pub fn run() {
             desktop_capture_status,
             desktop_stop_capture,
             desktop_capture_frame,
+            desktop_capture_window_roi,
+            desktop_cancel_input_lease,
             desktop_dispatch_input,
             get_device_identity,
             local_open_folder,

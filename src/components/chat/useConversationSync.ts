@@ -211,9 +211,20 @@ export function useConversationSync(
             seq?: number;
             revision?: number;
             conversation_id?: string;
-            payload?: { task?: ConversationTaskPlan };
+            payload?: { stream?: ConversationStreamEntry; task?: ConversationTaskPlan };
           };
           if (!acceptCoordinatorEvent(guardRef.current, parsed.seq ?? 0, parsed.revision)) return;
+          if (parsed.payload?.stream) {
+            const stEntry = parsed.payload.stream;
+            setSnapshot((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    streams: { ...(prev.streams || {}), [stEntry.stream_id]: stEntry },
+                  }
+                : prev,
+            );
+          }
           if (parsed.payload?.task) {
             const nextTask = parsed.payload.task;
             setSnapshot((prev) => {
@@ -266,24 +277,6 @@ export function useConversationSync(
       ]) {
         source.addEventListener(name, (ev: MessageEvent) => {
           if (disposed) return;
-          try {
-            const parsed = JSON.parse(String(ev.data)) as {
-              seq?: number;
-              revision?: number;
-              payload?: { stream?: ConversationStreamEntry; task?: ConversationTaskPlan };
-            };
-            if (parsed.payload?.stream) {
-              const stEntry = parsed.payload.stream;
-              setSnapshot((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      streams: { ...(prev.streams || {}), [stEntry.stream_id]: stEntry },
-                    }
-                  : prev,
-              );
-            }
-          } catch {}
           handleTaskEvent(ev);
         });
       }

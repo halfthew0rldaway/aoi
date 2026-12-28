@@ -432,7 +432,9 @@ describe("FridayVoiceController active-turn blink guard", () => {
     // 4) wake_detected skips remote TTS cancel when nothing is playing & skips enqueueSpeak for wake_ack
     internal.handleDaemonEvent({ type: "wake_detected", session_id: "sess-1", detect_ms: 12 });
     expect(stopSpy).not.toHaveBeenCalled();
-    expect(ctrl.getSnapshot().wakeAckText).toBe("Listening…");
+    expect(["Yeah?", "I'm here.", "Go ahead.", "Listening.", "What's up?", "Ready."]).toContain(
+      ctrl.getSnapshot().wakeAckText,
+    );
     internal.handleCoordinatorDialogue(
       {
         response_id: "wake-1",
@@ -699,5 +701,50 @@ describe("FridayVoiceController active-turn blink guard", () => {
     // 4) Cancelled snapshot maps to "cancelled", never "interrupted" ("Listening")
     const snap = createInitialVoiceSnapshot();
     expect(mapVoiceSnapshotToNotchState({ ...snap, state: "cancelled" })).toBe("cancelled");
+  });
+
+  it("strips repeated wake phrases, holds listening on wake-only utterance, and rotates subtle clap/wake acks", async () => {
+    const { stripRepeatedWakePhrases } = await import("../lib/voiceController");
+
+    expect(stripRepeatedWakePhrases("Hey Friday, Friday, open Spotify.")).toEqual({
+      hadWake: true,
+      remainder: "open Spotify.",
+    });
+    expect(stripRepeatedWakePhrases("Hey Friday.")).toEqual({
+      hadWake: true,
+      remainder: "",
+    });
+    expect(stripRepeatedWakePhrases("Open Chrome.")).toEqual({
+      hadWake: false,
+      remainder: "Open Chrome.",
+    });
+
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      voiceAutoSpeak: false,
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+    });
+    const internal = ctrl as unknown as {
+      handleDaemonEvent: (evt: Record<string, unknown>) => void;
+    };
+
+    // Clap wake_detected sets engineUsed="clap" and subtle ack
+    internal.handleDaemonEvent({
+      type: "wake_detected",
+      trigger: "clap",
+      phrase: "double clap",
+      detect_ms: 0.1,
+      session_id: "sess-clap-1",
+    });
+    const ack1 = ctrl.getSnapshot().wakeAckText;
+    expect(ctrl.getSnapshot().engineUsed).toBe("clap");
+    expect(ack1).toBeTruthy();
+
+    // Wake-only final transcript keeps listening with a rotated subtle ack (no empty dispatch)
+    await ctrl.handleTranscript("Hey Friday.");
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().wakeAckText).toBeTruthy();
+    expect(ctrl.getSnapshot().wakeAckText).not.toBe(ack1);
+    ctrl.dispose();
   });
 });

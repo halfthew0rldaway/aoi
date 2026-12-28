@@ -1522,6 +1522,54 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
               </div>
               <div className="fd-sw-row">
                 <div>
+                  <div className="fd-sw-row-title">Clap-to-wake</div>
+                  <div className="fd-sw-row-sub">Activate Friday with a sharp hand clap (spectral filter rejects desk thumps &amp; chimes)</div>
+                </div>
+                <Toggle
+                  checked={settings.clapEnabled !== false}
+                  onChange={(v) => patch({ clapEnabled: v })}
+                  ariaLabel="Clap-to-wake"
+                />
+              </div>
+              {settings.clapEnabled !== false && (
+                <>
+                  <div className="fd-sw-row">
+                    <div>
+                      <div className="fd-sw-row-title">Clap gesture mode</div>
+                      <div className="fd-sw-row-sub">Double clap is safest against stray clicks; single or either triggers faster</div>
+                    </div>
+                    <select
+                      className="fd-sw-input"
+                      style={{ width: 130 }}
+                      value={settings.clapMode ?? "double"}
+                      onChange={(e) => patch({ clapMode: e.target.value as "double" | "single" | "either" })}
+                      aria-label="Clap gesture mode"
+                    >
+                      <option value="double">Double clap</option>
+                      <option value="single">Single clap</option>
+                      <option value="either">Either</option>
+                    </select>
+                  </div>
+                  <div className="fd-sw-row">
+                    <div>
+                      <div className="fd-sw-row-title">Clap sensitivity</div>
+                      <div className="fd-sw-row-sub">Higher triggers on quieter/distant claps (0.20–0.95) · current {(settings.clapSensitivity ?? 0.65).toFixed(2)}</div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={0.95}
+                      step={0.05}
+                      style={{ width: 130 }}
+                      value={settings.clapSensitivity ?? 0.65}
+                      onChange={(e) => patch({ clapSensitivity: Number(e.target.value) })}
+                      aria-label="Clap sensitivity"
+                    />
+                  </div>
+                </>
+              )}
+              <div className="fd-sw-row">
+                <div>
                   <div className="fd-sw-row-title">Full-duplex barge-in</div>
                   <div className="fd-sw-row-sub">Interrupt Friday immediately by speaking while TTS plays</div>
                 </div>

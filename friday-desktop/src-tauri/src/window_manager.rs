@@ -175,6 +175,126 @@ pub struct DirectInputResult {
     pub duration_ms: u64,
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Debug, Clone)]
+struct ActiveRustInputLease {
+    owner: String,
+    acquired_at: Instant,
+    ttl_ms: u64,
+}
+
+static RUST_INPUT_LEASE: OnceLock<Mutex<Option<ActiveRustInputLease>>> = OnceLock::new();
+static RUST_INPUT_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+fn rust_input_lease_slot() -> &'static Mutex<Option<ActiveRustInputLease>> {
+    RUST_INPUT_LEASE.get_or_init(|| Mutex::new(None))
+}
+
+/// Immediately cancel any in-flight native Rust input sequence (e.g., on voice barge-in or Escape).
+pub fn cancel_active_input_lease() {
+    RUST_INPUT_CANCELLED.store(true, Ordering::SeqCst);
+}
+
+/// RAII input lease guard guaranteeing single automated input ownership and guaranteed release
+/// of held mouse buttons / modifier keys on normal exit, error, user takeover, or panic!
+pub struct RustInputLeaseGuard {
+    owner: String,
+    left_mouse_down: bool,
+    held_vks: Vec<u16>,
+}
+
+impl RustInputLeaseGuard {
+    pub fn try_acquire(owner: &str, ttl_ms: u64) -> Result<Self, String> {
+        let mut slot = rust_input_lease_slot()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        if let Some(cur) = slot.as_ref() {
+            if now.duration_since(cur.acquired_at).as_millis() < cur.ttl_ms as u128 {
+                return Err(format!("input_lease_busy:{}", cur.owner));
+            }
+        }
+        RUST_INPUT_CANCELLED.store(false, Ordering::SeqCst);
+        *slot = Some(ActiveRustInputLease {
+            owner: owner.to_string(),
+            acquired_at: now,
+            ttl_ms: ttl_ms.max(1000),
+        });
+        Ok(Self {
+            owner: owner.to_string(),
+            left_mouse_down: false,
+            held_vks: Vec::new(),
+        })
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        RUST_INPUT_CANCELLED.load(Ordering::SeqCst)
+    }
+
+    pub fn mark_left_down(&mut self, down: bool) {
+        self.left_mouse_down = down;
+    }
+
+    pub fn track_held_vks(&mut self, vks: &[u16]) {
+        self.held_vks.clear();
+        self.held_vks.extend_from_slice(vks);
+    }
+
+    pub fn clear_held_vks(&mut self) {
+        self.held_vks.clear();
+    }
+}
+
+impl Drop for RustInputLeaseGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+                KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY,
+            };
+            if self.left_mouse_down {
+                let up = [INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dwFlags: MOUSEEVENTF_LEFTUP,
+                            ..Default::default()
+                        },
+                    },
+                }];
+                let _ = unsafe { SendInput(&up, std::mem::size_of::<INPUT>() as i32) };
+                self.left_mouse_down = false;
+            }
+            if !self.held_vks.is_empty() {
+                let ups: Vec<INPUT> = self
+                    .held_vks
+                    .iter()
+                    .rev()
+                    .map(|vk| INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(*vk),
+                                dwFlags: KEYEVENTF_KEYUP,
+                                ..Default::default()
+                            },
+                        },
+                    })
+                    .collect();
+                let _ = unsafe { SendInput(&ups, std::mem::size_of::<INPUT>() as i32) };
+                self.held_vks.clear();
+            }
+        }
+        if let Ok(mut slot) = rust_input_lease_slot().lock() {
+            if slot.as_ref().map(|c| c.owner.as_str()) == Some(self.owner.as_str()) {
+                *slot = None;
+            }
+        }
+    }
+}
+
 pub fn make_rect_fingerprint(hwnd: isize, x: i32, y: i32, w: i32, h: i32) -> String {
     format!("{hwnd}:{x},{y},{w}x{h}")
 }
@@ -1029,6 +1149,7 @@ pub fn click_ui_element(
     query_opt: Option<&str>,
     element_name_or_id: &str,
     expected_fingerprint: Option<&str>,
+    direct_control_authorized: bool,
 ) -> DirectInputResult {
     let t0 = Instant::now();
     let needle = element_name_or_id.trim().to_ascii_lowercase();
@@ -1172,6 +1293,18 @@ pub fn click_ui_element(
         }
 
         if let Some((cx, cy)) = fallback_center {
+            if !direct_control_authorized {
+                return DirectInputResult {
+                    ok: false,
+                    verified: false,
+                    status: "blocked_unauthorized".to_string(),
+                    message: "Coordinate click fallback blocked — switch to Direct Control mode to click non-invokable controls.".to_string(),
+                    physical_x: Some(cx),
+                    physical_y: Some(cy),
+                    blocked_reason: Some("observe_mode_active".to_string()),
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                };
+            }
             let _ = force_foreground_window(HWND(target.hwnd as *mut _));
             let res = dispatch_direct_input(DirectInputRequest {
                 action: "click".to_string(),
@@ -1185,7 +1318,7 @@ pub fn click_ui_element(
                 keys: None,
                 expected_hwnd: Some(target.hwnd),
                 expected_fingerprint: Some(target.rect_fingerprint),
-                direct_control_authorized: true,
+                direct_control_authorized,
             });
             return DirectInputResult {
                 message: if res.ok {
@@ -1277,6 +1410,22 @@ pub fn dispatch_direct_input(req: DirectInputRequest) -> DirectInputResult {
             duration_ms: t0.elapsed().as_millis() as u64,
         };
     }
+
+    let mut lease = match RustInputLeaseGuard::try_acquire(&format!("direct_input:{}", req.action), 12_000) {
+        Ok(g) => g,
+        Err(reason) => {
+            return DirectInputResult {
+                ok: false,
+                verified: false,
+                status: "blocked_ownership".to_string(),
+                message: "Another desktop action currently holds the input lease.".to_string(),
+                physical_x: req.x,
+                physical_y: req.y,
+                blocked_reason: Some(reason),
+                duration_ms: t0.elapsed().as_millis() as u64,
+            };
+        }
+    };
 
     #[cfg(not(windows))]
     {
@@ -1455,20 +1604,53 @@ pub fn dispatch_direct_input(req: DirectInputRequest) -> DirectInputResult {
                         duration_ms: t0.elapsed().as_millis() as u64,
                     };
                 }
+                lease.mark_left_down(true);
                 let steps = req.steps.unwrap_or(10).clamp(2, 32);
+                let mut prev_x = sx;
+                let mut prev_y = sy;
                 for i in 1..=steps {
+                    if lease.is_cancelled() {
+                        return DirectInputResult {
+                            ok: false,
+                            verified: false,
+                            status: "cancelled".to_string(),
+                            message: "Drag cancelled — released mouse button cleanly.".to_string(),
+                            physical_x: Some(prev_x),
+                            physical_y: Some(prev_y),
+                            blocked_reason: Some("lease_cancelled".to_string()),
+                            duration_ms: t0.elapsed().as_millis() as u64,
+                        };
+                    }
+                    let cur = crate::win_native::get_cursor_position();
+                    if ((cur.x - prev_x).abs() > 55 || (cur.y - prev_y).abs() > 55) && i > 1 {
+                        return DirectInputResult {
+                            ok: false,
+                            verified: false,
+                            status: "user_takeover".to_string(),
+                            message: "Paused drag because you moved the mouse — released controls.".to_string(),
+                            physical_x: Some(cur.x),
+                            physical_y: Some(cur.y),
+                            blocked_reason: Some("user_cursor_takeover".to_string()),
+                            duration_ms: t0.elapsed().as_millis() as u64,
+                        };
+                    }
                     let t = (i as f64) / (steps as f64);
                     let ix = sx + ((ex - sx) as f64 * t).round() as i32;
                     let iy = sy + ((ey - sy) as f64 * t).round() as i32;
                     let _ = unsafe { SetCursorPos(ix, iy) };
+                    prev_x = ix;
+                    prev_y = iy;
                     std::thread::sleep(std::time::Duration::from_millis(8));
                 }
-                // Always emit LEFTUP so the button can never remain stuck down.
+                // Always emit LEFTUP (and disarm Drop guard on success) so button can never remain stuck down.
                 let up = [INPUT {
                     r#type: INPUT_MOUSE,
                     Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_LEFTUP, ..Default::default() } },
                 }];
                 let sent_up = unsafe { SendInput(&up, std::mem::size_of::<INPUT>() as i32) };
+                if sent_up == 1 {
+                    lease.mark_left_down(false);
+                }
                 let ok = sent_up == 1;
                 DirectInputResult {
                     ok,
@@ -1573,8 +1755,12 @@ pub fn dispatch_direct_input(req: DirectInputRequest) -> DirectInputResult {
                         },
                     });
                 }
+                lease.track_held_vks(&vks);
                 let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
                 let ok = sent == inputs.len() as u32;
+                if ok {
+                    lease.clear_held_vks();
+                }
                 DirectInputResult {
                     ok,
                     verified: ok,
@@ -1718,6 +1904,7 @@ mod tests {
         assert!(!unauth.ok);
         assert_eq!(unauth.status, "blocked_unauthorized");
 
+        let _serial = LEASE_TEST_GUARD.lock().unwrap_or_else(|p| p.into_inner());
         let missing = dispatch_direct_input(DirectInputRequest {
             action: "drag".to_string(),
             x: Some(10),
@@ -1769,7 +1956,7 @@ mod tests {
             assert!(ui.ok);
 
             // Stale fingerprint MUST be rejected before clicking!
-            let stale = click_ui_element(Some(sp.hwnd), None, "Play", Some("stale:0,0,1x1"));
+            let stale = click_ui_element(Some(sp.hwnd), None, "Play", Some("stale:0,0,1x1"), false);
             println!("STALE_CHECK ok={} status={} reason={:?}", stale.ok, stale.status, stale.blocked_reason);
             assert!(!stale.ok && stale.status == "stale_geometry");
         }
@@ -1791,5 +1978,22 @@ mod tests {
             println!("CHROME_UIA ok={} count={} trunc={} ms={} err={:?}", ui.ok, ui.element_count, ui.truncated, ui.duration_ms, ui.error);
             assert!(ui.ok);
         }
+    }
+
+    static LEASE_TEST_GUARD: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn rust_input_lease_enforces_exclusivity_cancel_and_drop_cleanup() {
+        let _serial = LEASE_TEST_GUARD.lock().unwrap_or_else(|p| p.into_inner());
+        let g1 = RustInputLeaseGuard::try_acquire("task-a", 5000).expect("first lease must succeed");
+        let g2 = RustInputLeaseGuard::try_acquire("task-b", 5000);
+        assert!(g2.is_err(), "second concurrent lease must be rejected");
+        assert!(!g1.is_cancelled());
+        cancel_active_input_lease();
+        assert!(g1.is_cancelled());
+        drop(g1);
+        let g3 = RustInputLeaseGuard::try_acquire("task-b", 5000).expect("lease must be free after Drop");
+        assert!(!g3.is_cancelled());
+        drop(g3);
     }
 }

@@ -254,9 +254,9 @@ class SherpaOnnxWakeWordEngine:
         for p in self.phrases:
             words = p.strip().split()
             if len(words) == 1:
-                # Single-word "friday" uses a stricter threshold to avoid casual mentions
-                p_boost = round(max(1.20, kw_score - 0.10), 2)
-                p_thr = round(min(0.45, kw_thresh + 0.10), 2)
+                # Single-word "friday": balanced for reliable desk-distance recall without casual FPs
+                p_boost = round(max(1.30, kw_score + 0.05), 2)
+                p_thr = round(min(0.36, kw_thresh + 0.03), 2)
             else:
                 # Multi-word "hey friday" variants get generous boost for instant, quiet-voice response
                 p_boost = round(min(2.45, kw_score + 0.35), 2)

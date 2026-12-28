@@ -203,10 +203,11 @@ def _rms_to_db(val: float) -> float:
     return round(20.0 * float(np.log10(max(val, 1e-5))), 1)
 
 
-def preprocess_frame_for_kws(samples: np.ndarray) -> np.ndarray:
-    """Envelope-preserving standby conditioning: AC DC-offset removal + soft clipping guard.
+def preprocess_frame_for_kws(samples: np.ndarray, *, noise_floor_rms: float = 0.004) -> np.ndarray:
+    """Envelope-preserving standby conditioning: DC removal + quiet-speech lift + soft limiter.
 
-    Avoids per-frame AGC jumps that distort phoneme amplitude contrast between 'Hey' and 'Friday'.
+    Gently lifts distant/quiet speech above ambient floor into Zipformer KWS's optimal dynamic range
+    without amplifying steady fan/room hum or distorting phoneme amplitude contrast.
     """
     if samples.size == 0:
         return samples
@@ -216,6 +217,12 @@ def preprocess_frame_for_kws(samples: np.ndarray) -> np.ndarray:
     if ac_rms >= 1e-4:
         work = ac
     peak = float(np.max(np.abs(work)))
+    # Gentle bounded boost ONLY for genuine quiet speech above noise floor (never amplifies silence/hum)
+    if 0.008 <= peak < 0.32 and ac_rms > max(0.004, noise_floor_rms * 1.45):
+        gain = min(2.4, 0.38 / max(peak, 0.008))
+        if gain > 1.05:
+            work = work * gain
+            peak = float(np.max(np.abs(work)))
     if peak >= 0.90:
         work = (np.tanh(work * 1.15) / np.tanh(1.15)).astype(np.float32)
     return work
@@ -269,9 +276,173 @@ def detect_double_clap(
 
 
 @dataclass
+class ClapDetectionEvent:
+    fired: bool
+    mode: str  # "single" | "double"
+    confidence: float
+    peak: float
+    crest: float
+    hi_band_ratio: float
+    spectral_flatness: float
+    snr: float
+
+
+class AcousticClapDetector:
+    """Lightweight pure-NumPy spectral + envelope clap detector (0% GPU, <0.15ms/frame).
+
+    Distinguishes real hand claps (broadband 1–6.5 kHz impulsive transients with sharp attack
+    and high spectral flatness) from low-frequency desk thumps, tonal notifications, keyboard
+    clicks, loud speech vowels, and sustained music. Supports `double`, `single`, and `either`.
+    """
+
+    def __init__(
+        self,
+        *,
+        mode: str = "double",
+        sensitivity: float = 0.65,
+        sample_rate: int = SAMPLE_RATE,
+        refractory_s: float = 0.11,
+        min_gap_s: float = 0.14,
+        max_gap_s: float = 0.70,
+        cooldown_s: float = 2.2,
+    ) -> None:
+        self.mode = mode if mode in ("double", "single", "either") else "double"
+        self.sensitivity = max(0.1, min(1.0, float(sensitivity)))
+        self.sample_rate = int(sample_rate)
+        self.refractory_s = refractory_s
+        self.min_gap_s = min_gap_s
+        self.max_gap_s = max_gap_s
+        self.cooldown_s = cooldown_s
+        self._last_clap_mono = 0.0
+        self._last_fire_mono = 0.0
+        self._prev_rms = 0.004
+        self._hann_cache: dict[int, np.ndarray] = {}
+        self._freq_cache: dict[int, np.ndarray] = {}
+
+    def configure(self, *, mode: str | None = None, sensitivity: float | None = None) -> None:
+        if mode is not None and mode in ("double", "single", "either"):
+            self.mode = mode
+        if sensitivity is not None:
+            self.sensitivity = max(0.1, min(1.0, float(sensitivity)))
+
+    def reset(self) -> None:
+        self._last_clap_mono = 0.0
+        self._prev_rms = 0.004
+
+    def _spectral_features(self, samples: np.ndarray) -> tuple[float, float, float, float]:
+        n = int(samples.size)
+        if n < 32:
+            return 0.0, 1.0, 0.0, 0.0
+        freqs = self._freq_cache.get(n)
+        if freqs is None:
+            freqs = np.fft.rfftfreq(n, d=1.0 / float(self.sample_rate))
+            self._freq_cache[n] = freqs
+        ac = samples - float(np.mean(samples))
+        # Unwindowed (rectangular) FFT prevents attenuating claps that arrive near 32ms frame edges
+        mag = np.abs(np.fft.rfft(ac))
+        pwr = mag * mag
+        total_mask = (freqs >= 80.0) & (freqs <= 7500.0)
+        total_e = float(np.sum(pwr[total_mask])) + 1e-12
+        hi_mask = (freqs >= 1000.0) & (freqs <= 6500.0)
+        lo_mask = (freqs >= 80.0) & (freqs <= 450.0)
+        hi_ratio = float(np.sum(pwr[hi_mask])) / total_e
+        lo_ratio = float(np.sum(pwr[lo_mask])) / total_e
+        hi_pwr = pwr[hi_mask] + 1e-12
+        # Wiener spectral flatness on power spectrum cleanly rejects tonal chimes/notifications
+        # (power flatness ~0.01-0.08) while passing broadband claps (~0.35-0.75) even near frame edges.
+        flatness = float(np.exp(np.mean(np.log(hi_pwr))) / (float(np.mean(hi_pwr)) + 1e-12))
+        # Zero-crossing rate (normalized 0..1)
+        zcr = float(np.mean(ac[:-1] * ac[1:] < 0.0))
+        return hi_ratio, lo_ratio, flatness, zcr
+
+    def process_frame(
+        self,
+        samples: np.ndarray,
+        *,
+        rms: float,
+        peak: float,
+        noise_floor_rms: float,
+        now_mono: float,
+        during_tts: bool = False,
+    ) -> ClapDetectionEvent | None:
+        prev_rms = self._prev_rms
+        self._prev_rms = rms
+
+        if self._last_fire_mono > 0.0 and (now_mono - self._last_fire_mono) < self.cooldown_s:
+            self._last_clap_mono = 0.0
+            return None
+        if self._last_clap_mono > 0.0 and (now_mono - self._last_clap_mono) > self.max_gap_s:
+            self._last_clap_mono = 0.0
+
+        s = self.sensitivity
+        # Calibrated envelope thresholds (scaled gently by sensitivity; stricter during TTS)
+        base_peak = (0.54 - s * 0.28) + (0.10 if during_tts else 0.0)  # 0.36 at 0.65 standby
+        base_crest = max(2.8, 3.6 - s * 0.6)  # 3.21 at 0.65
+        base_snr = (3.4 if not during_tts else 4.8) - (s - 0.65) * 1.2
+        crest = peak / max(rms, 0.004)
+        snr = rms / max(noise_floor_rms, 0.003)
+
+        # Fast-reject frames that cannot be impulsive claps (saves FFT cost on 99% of frames!)
+        if peak < base_peak or crest < base_crest or snr < max(2.2, base_snr):
+            return None
+
+        # Reject sustained loud audio (music chorus / continuous speech) by requiring onset jump
+        if prev_rms > max(0.055, rms * 0.62):
+            return None
+
+        hi_ratio, lo_ratio, flatness, zcr = self._spectral_features(samples)
+        # Claps are broadband mid/high transients (1-6.5 kHz); reject desk thumps (high lo_ratio / low zcr)
+        # and tonal alerts/speech vowels (low flatness). Crisp claps can exceed 0.60 ZCR so keep ZCR open-ended.
+        is_clap = (
+            hi_ratio >= 0.36
+            and lo_ratio <= 0.42
+            and flatness >= 0.24
+            and zcr >= 0.06
+        )
+        if not is_clap:
+            return None
+
+        # Strong single-clap qualification (stricter amplitude, crest, broadband spread & onset)
+        is_strong_single = (
+            peak >= (base_peak + 0.09)
+            and crest >= (base_crest + 0.45)
+            and hi_ratio >= 0.42
+            and flatness >= 0.28
+            and snr >= max(4.2, base_snr + 1.2)
+            and prev_rms <= max(0.035, rms * 0.45)
+        )
+        conf = round(min(0.99, 0.55 + 0.22 * min(1.0, hi_ratio / 0.65) + 0.22 * min(1.0, flatness / 0.55)), 2)
+
+        if self.mode == "single":
+            if is_strong_single:
+                self._last_clap_mono = 0.0
+                self._last_fire_mono = now_mono
+                return ClapDetectionEvent(True, "single", conf, peak, crest, hi_ratio, flatness, snr)
+            return None
+
+        if self.mode == "either" and is_strong_single and self._last_clap_mono == 0.0:
+            self._last_clap_mono = 0.0
+            self._last_fire_mono = now_mono
+            return ClapDetectionEvent(True, "single", conf, peak, crest, hi_ratio, flatness, snr)
+
+        if self._last_clap_mono > 0.0:
+            dt = now_mono - self._last_clap_mono
+            if dt < self.refractory_s:
+                return None
+            if self.min_gap_s <= dt <= self.max_gap_s:
+                self._last_clap_mono = 0.0
+                self._last_fire_mono = now_mono
+                return ClapDetectionEvent(True, "double", conf, peak, crest, hi_ratio, flatness, snr)
+        self._last_clap_mono = now_mono
+        return None
+
+
+@dataclass
 class VoiceDaemonConfig:
     wake_enabled: bool = True
     clap_enabled: bool = True
+    clap_mode: str = "double"  # "double" | "single" | "either"
+    clap_sensitivity: float = 0.65
     mic_enabled: bool = True
     wake_phrase: str = "hey friday"
     sensitivity: float = 0.65
@@ -358,6 +529,10 @@ class VoiceDaemonCore:
         self._kws_frames_skipped = 0
         self._last_clap_mono = 0.0
         self._last_clap_fire_mono = 0.0
+        self.clap_detector = AcousticClapDetector(
+            mode=self.cfg.clap_mode,
+            sensitivity=self.cfg.clap_sensitivity,
+        )
         self._last_emitted_mic_level_at = 0.0
         self._last_mic_error: str | None = None
         self._last_failure_reason: str | None = None
@@ -1379,16 +1554,34 @@ class VoiceDaemonCore:
                     return events
             if elapsed_speak >= 0.26:
                 barge_thresh = min(0.14, max(0.045, self._noise_floor_rms * 5.8))
-                # Suppress wake-word spotting during Friday's own voice to prevent Aoede self-retriggering!
+                # Always allow clap-to-wake AND KWS ("Hey Friday" / "Friday") barge-in during TTS!
+                # Only suppress KWS when Friday's spoken text literally contains her own name.
+                clap_barge = None
+                if self.cfg.clap_enabled:
+                    clap_barge = self.clap_detector.process_frame(
+                        samples,
+                        rms=rms,
+                        peak=peak,
+                        noise_floor_rms=max(self._noise_floor_rms, 0.015),
+                        now_mono=now_s,
+                        during_tts=True,
+                    )
                 kws_barge = False
-                if self.cfg.wake_enabled and rms >= 0.035 and now_perf >= self._kws_suppress_until:
-                    hit = self.kws.process_float32(samples, sample_rate=SAMPLE_RATE, now_ms=now_ms)
+                if (
+                    not clap_barge
+                    and self.cfg.wake_enabled
+                    and self.kws.is_loaded()
+                    and rms >= max(0.025, self._noise_floor_rms * 2.2)
+                    and now_perf >= self._kws_suppress_until
+                ):
+                    cond_barge = preprocess_frame_for_kws(samples, noise_floor_rms=self._noise_floor_rms)
+                    hit = self.kws.process_float32(cond_barge, sample_rate=SAMPLE_RATE, now_ms=now_ms)
                     kws_barge = bool(hit and hit.matched)
                 if rms >= barge_thresh:
                     self._barge_in_streak += 1
                 else:
                     self._barge_in_streak = max(0, self._barge_in_streak - 1)
-                if kws_barge or self._barge_in_streak >= 4:  # ~128ms sustained user speech
+                if clap_barge or kws_barge or self._barge_in_streak >= 4:  # ~128ms sustained user speech
                     self._barge_in_streak = 0
                     self.metrics.barge_ins += 1
                     self._speaking = False
@@ -1396,12 +1589,17 @@ class VoiceDaemonCore:
                     self._recent_spoken_text = self._speaking_text
                     self._recent_spoken_until = now_perf + 1.4
                     self._speaking_text = ""
-                    self._kws_suppress_until = now_perf + 0.4
+                    self._kws_suppress_until = now_perf + 0.35
                     self.tts.cancel()
                     self._state = "interrupted"
-                    self._emit("barge_in", {"rms_db": rms_db, "via": "wake_word" if kws_barge else "speech_energy"})
-                    events.append({"type": "barge_in", "rms_db": rms_db})
-                    self._begin_listening_unlocked(reason="barge_in", include_pre_roll=not kws_barge)
+                    via = "clap" if clap_barge else ("wake_word" if kws_barge else "speech_energy")
+                    self._emit("barge_in", {"rms_db": rms_db, "via": via})
+                    events.append({"type": "barge_in", "rms_db": rms_db, "via": via})
+                    self._begin_listening_unlocked(
+                        reason=f"barge_in_{via}",
+                        include_pre_roll=True,
+                        pre_roll_frames=5 if (kws_barge or clap_barge) else 10,
+                    )
                     return events
             return events
 
@@ -1476,25 +1674,29 @@ class VoiceDaemonCore:
             and not self._privacy_paused
             and now_perf >= self._kws_suppress_until
         ):
-            # Pure-NumPy double-clap trigger works immediately even while KWS model finishes preloading
+            # Pure-NumPy spectral clap trigger works immediately even while KWS model finishes preloading
             if self.cfg.clap_enabled:
-                clap_fired, self._last_clap_mono, self._last_clap_fire_mono = detect_double_clap(
+                clap_ev = self.clap_detector.process_frame(
+                    samples,
                     rms=rms,
                     peak=peak,
+                    noise_floor_rms=self._noise_floor_rms,
                     now_mono=now_s,
-                    last_clap_mono=self._last_clap_mono,
-                    last_fire_mono=self._last_clap_fire_mono,
+                    during_tts=False,
                 )
-                if clap_fired:
+                if clap_ev and clap_ev.fired:
                     self.metrics.wake_hits += 1
                     self.metrics.last_wake_latency_ms = 0.1
                     self._active_turn_id += 1
                     self._session_id = f"sess-{self._active_turn_id}-{int(time.time())}"
                     self._ptt_active = False
                     self._state = "wake_detected"
+                    phrase_lbl = "single clap" if clap_ev.mode == "single" else "double clap"
                     payload = {
-                        "phrase": "double clap",
-                        "confidence": 0.9,
+                        "phrase": phrase_lbl,
+                        "trigger": "clap",
+                        "clap_mode": clap_ev.mode,
+                        "confidence": clap_ev.confidence,
                         "detect_ms": 0.1,
                         "is_local_only": True,
                         "session_id": self._session_id,
@@ -1503,8 +1705,8 @@ class VoiceDaemonCore:
                     self._last_wake_event = dict(payload)
                     self._emit("wake_detected", payload)
                     events.append({"type": "wake_detected", **payload})
-                    self._emit("session_started", {"reason": "double_clap", "silence_timeout_s": self.cfg.silence_timeout_s})
-                    self._begin_listening_unlocked(reason="double_clap", include_pre_roll=False)
+                    self._emit("session_started", {"reason": f"clap_{clap_ev.mode}", "silence_timeout_s": self.cfg.silence_timeout_s})
+                    self._begin_listening_unlocked(reason=f"clap_{clap_ev.mode}", include_pre_roll=True, pre_roll_frames=4)
                     return events
 
             if not self.cfg.wake_enabled:
@@ -1527,14 +1729,14 @@ class VoiceDaemonCore:
                 # Prime up to 3 pre-roll frames (~96ms) preceding current frame so onset of "Hey" is intact
                 pre_frames = list(self._pre_roll)[:-1][-3:]
                 for pf in pre_frames:
-                    cond_pf = preprocess_frame_for_kws(pf)
+                    cond_pf = preprocess_frame_for_kws(pf, noise_floor_rms=self._noise_floor_rms)
                     self._kws_frames_decoded += 1
                     hit = self.kws.process_float32(cond_pf, sample_rate=SAMPLE_RATE, now_ms=now_ms)
                     self.liveness.record_inference_progress(now_mono=now_s)
                     if hit and hit.matched:
                         break
             if not (hit and hit.matched):
-                cond_samples = preprocess_frame_for_kws(samples)
+                cond_samples = preprocess_frame_for_kws(samples, noise_floor_rms=self._noise_floor_rms)
                 self._kws_frames_decoded += 1
                 hit = self.kws.process_float32(cond_samples, sample_rate=SAMPLE_RATE, now_ms=now_ms)
                 self.liveness.record_inference_progress(now_mono=now_s)
@@ -1550,6 +1752,7 @@ class VoiceDaemonCore:
                 self._state = "wake_detected"
                 payload = {
                     "phrase": hit.phrase,
+                    "trigger": "wake_word",
                     "confidence": hit.confidence,
                     "detect_ms": det_ms,
                     "is_local_only": True,
@@ -1560,7 +1763,8 @@ class VoiceDaemonCore:
                 self._emit("wake_detected", payload)
                 events.append({"type": "wake_detected", **payload})
                 self._emit("session_started", {"reason": "wake_word", "silence_timeout_s": self.cfg.silence_timeout_s})
-                self._begin_listening_unlocked(reason="wake_word", include_pre_roll=False)
+                # Preserve last 5 frames (~160ms) so continuous "Hey Friday, open Spotify" never drops the first syllable!
+                self._begin_listening_unlocked(reason="wake_word", include_pre_roll=True, pre_roll_frames=5)
         return events
 
     def _classify_intent_dict(self, text: str) -> dict[str, Any] | None:
@@ -1744,7 +1948,13 @@ class VoiceDaemonCore:
         if events is not None:
             events.append({"type": "session_ended", **payload})
 
-    def _begin_listening_unlocked(self, *, reason: str, include_pre_roll: bool) -> None:
+    def _begin_listening_unlocked(
+        self,
+        *,
+        reason: str,
+        include_pre_roll: bool,
+        pre_roll_frames: int = 0,
+    ) -> None:
         self._state = "listening"
         self._speech_energy_streak = 0
         now_perf = time.perf_counter()
@@ -1752,6 +1962,11 @@ class VoiceDaemonCore:
         self._last_voice_activity_at = now_perf
         self._first_partial_recorded = False
         self._dg_fallback_active = False
+        roll_chunks = (
+            (list(self._pre_roll)[-pre_roll_frames:] if pre_roll_frames > 0 else list(self._pre_roll))
+            if include_pre_roll
+            else []
+        )
 
         if self.deepgram_asr.is_enabled_and_configured():
             sid = self._session_id or f"sess-{self._active_turn_id}-{int(time.time())}"
@@ -1761,9 +1976,8 @@ class VoiceDaemonCore:
             else:
                 self._using_deepgram_session = True
             if self._using_deepgram_session:
-                if include_pre_roll:
-                    for chunk in list(self._pre_roll):
-                        self.deepgram_asr.feed_float32(chunk, sample_rate=SAMPLE_RATE)
+                for chunk in roll_chunks:
+                    self.deepgram_asr.feed_float32(chunk, sample_rate=SAMPLE_RATE)
                 self._emit(
                     "listening",
                     {
@@ -1778,8 +1992,8 @@ class VoiceDaemonCore:
 
         self._using_deepgram_session = False
         self.asr.reset_stream()
-        if include_pre_roll:
-            for chunk in list(self._pre_roll):
+        if roll_chunks:
+            for chunk in roll_chunks:
                 self.asr.feed_float32(chunk, sample_rate=SAMPLE_RATE)
         self._emit("listening", {"reason": reason, "provider": "local_sherpa", "silence_timeout_s": self.cfg.silence_timeout_s})
 
@@ -1858,9 +2072,12 @@ class VoiceDaemonCore:
             if self._speaking:
                 self._speaking_started_at = now_perf
                 self._speaking_text = (spoken_text or "").strip()
-                # Scale echo guard modestly by reply length instead of blinding KWS barge-in for 8s
-                est_s = max(1.5, min(6.0, len(self._speaking_text) / 14.0 + 0.8))
-                self._kws_suppress_until = now_perf + est_s
+                # Keep KWS barge-in alive throughout TTS unless Friday's spoken text contains her own name!
+                if "friday" in self._speaking_text.lower():
+                    est_s = max(1.2, min(4.5, len(self._speaking_text) / 14.0 + 0.6))
+                    self._kws_suppress_until = now_perf + est_s
+                else:
+                    self._kws_suppress_until = now_perf + 0.26
                 if self._speaking_mode in ("wake_ack", "short_ack"):
                     # Keep mic & streaming ASR hot only when a session/stream is actually open!
                     if self._session_id:
@@ -2011,6 +2228,14 @@ class VoiceDaemonCore:
         with self._lock:
             if "wake_enabled" in patch:
                 self.cfg.wake_enabled = bool(patch["wake_enabled"])
+            if "clap_enabled" in patch:
+                self.cfg.clap_enabled = bool(patch["clap_enabled"])
+            if "clap_mode" in patch and str(patch["clap_mode"]).strip().lower() in ("double", "single", "either"):
+                self.cfg.clap_mode = str(patch["clap_mode"]).strip().lower()
+                self.clap_detector.configure(mode=self.cfg.clap_mode)
+            if "clap_sensitivity" in patch and patch["clap_sensitivity"] is not None:
+                self.cfg.clap_sensitivity = max(0.1, min(1.0, float(patch["clap_sensitivity"])))
+                self.clap_detector.configure(sensitivity=self.cfg.clap_sensitivity)
             if "mic_enabled" in patch:
                 self.cfg.mic_enabled = bool(patch["mic_enabled"])
                 if not self.cfg.mic_enabled:
@@ -2360,6 +2585,9 @@ class VoiceDaemonCore:
             "recovery": rec_st,
             "config": {
                 "wake_enabled": self.cfg.wake_enabled,
+                "clap_enabled": self.cfg.clap_enabled,
+                "clap_mode": self.cfg.clap_mode,
+                "clap_sensitivity": self.cfg.clap_sensitivity,
                 "mic_enabled": self.cfg.mic_enabled,
                 "wake_phrase": self.cfg.wake_phrase,
                 "sensitivity": self.cfg.sensitivity,

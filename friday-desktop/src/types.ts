@@ -118,6 +118,9 @@ export interface DesktopSettings {
   wakeWordEnabled?: boolean;
   wakePhrase?: string;
   wakeSensitivity?: number;
+  clapEnabled?: boolean;
+  clapMode?: "double" | "single" | "either";
+  clapSensitivity?: number;
   voiceMiniskydiveEnabled?: boolean;
   voiceMiniskydiveComputerUse?: boolean;
   voiceBargeInEnabled?: boolean;

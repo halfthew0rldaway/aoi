@@ -37,6 +37,7 @@ import {
   formatMinutesLabel,
 } from "../lib/breakReminder";
 import {
+  buildVerifiedPresenceDetail,
   getMascotVisibility,
   isQuietHours,
   MascotEngine,
@@ -313,6 +314,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const [liveActivity, setLiveActivity] = React.useState<string | null>(null);
   const [compactActive, setCompactActive] = React.useState(false);
   const [mediaPlaying, setMediaPlaying] = React.useState(false);
+  const spotifyPlayingVerifiedRef = React.useRef(false);
   const [mediaNotifStage, setMediaNotifStage] = React.useState<"label" | "track">("label");
   const [clock, setClock] = React.useState(() => formatSplitClock());
 
@@ -1202,9 +1204,16 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           setLiveAppName(st.currentDisplayName || "");
           setLiveAppSec(st.currentSessionSec || 0);
 
-          // Return from idle break reaction (real idle->active transition)
+          // Return from idle break reaction (real idle->active transition, strictly verified state only)
           if (prevIdleRef.current && !st.isIdle) {
-            emitMascotReaction("activity.return_from_idle");
+            const verifiedDetail = buildVerifiedPresenceDetail({
+              spotifyPlayingVerified: spotifyPlayingVerifiedRef.current,
+            });
+            if (verifiedDetail) {
+              emitMascotReaction("presence.returning_context", { detail: verifiedDetail });
+            } else {
+              emitMascotReaction("activity.return_from_idle");
+            }
           }
           prevIdleRef.current = Boolean(st.isIdle);
 
@@ -1723,15 +1732,33 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
 
   // Listen for detached Friday approaching the top notch to pulse a welcoming dock target!
   React.useEffect(() => {
+    let alive = true;
     let unlisten = () => {};
     void desktopBridge.listen<boolean>("mascot-dock-proximity", setDockIncoming).then((fn) => {
+      if (!alive) {
+        fn();
+        return;
+      }
       unlisten = fn;
     });
-    return () => unlisten();
+    return () => {
+      alive = false;
+      unlisten();
+    };
   }, []);
 
   // Listen for Rust HUD popups (Caps Lock, CoreAudio Volume), Global Hotkey (Alt+Space), Active App Context, & Live Activity
   React.useEffect(() => {
+    let listenersAlive = true;
+    const trackUnlisten = (p: Promise<() => void>, setFn: (u: () => void) => void) => {
+      void p.then((fn) => {
+        if (!listenersAlive) {
+          fn();
+          return;
+        }
+        setFn(fn);
+      });
+    };
     let unlistenHud = () => {};
     let unlistenNotify = () => {};
     let unlistenVol = () => {};
@@ -1740,8 +1767,8 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     let unlistenVoicePtt = () => {};
     let unlistenOverlay = () => {};
     void desktopBridge.getOverlayState().then(setOverlayPolicy).catch(() => {});
-    void desktopBridge
-      .listen<OverlayPolicyState>("overlay-state-changed", (nextPolicy) => {
+    trackUnlisten(
+      desktopBridge.listen<OverlayPolicyState>("overlay-state-changed", (nextPolicy) => {
         const prev = overlayPolicyRef.current;
         setOverlayPolicy(nextPolicy);
         if (!nextPolicy.allowHoverExpand && !nextPolicy.explicitlySummoned) {
@@ -1750,12 +1777,13 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           // Never spam a backlog of stale notifications when exiting Game Mode
           notifQueueRef.current.clear();
         }
-      })
-      .then((fn) => {
+      }),
+      (fn) => {
         unlistenOverlay = fn;
-      });
-    void desktopBridge
-      .listen<boolean>("island-voice-ptt", () => {
+      },
+    );
+    trackUnlisten(
+      desktopBridge.listen<boolean>("island-voice-ptt", () => {
         if (overlayPolicyRef.current.gameModeActive && latestSettingsRef.current.gameModeVoiceEnabled === false) {
           return;
         }
@@ -1767,55 +1795,62 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         } else {
           void ctrl.startListening();
         }
-      })
-      .then((fn) => {
+      }),
+      (fn) => {
         unlistenVoicePtt = fn;
-      });
+      },
+    );
     let unlistenCtx = () => {};
-    void desktopBridge.listen<string>("hud-popup", (msg) => showToast(msg, false)).then((fn) => {
+    trackUnlisten(desktopBridge.listen<string>("hud-popup", (msg) => showToast(msg, false)), (fn) => {
       unlistenHud = fn;
     });
-    void desktopBridge
-      .listen<{ title?: string; body?: string }>("friday-notify-event", (detail) => {
+    trackUnlisten(
+      desktopBridge.listen<{ title?: string; body?: string }>("friday-notify-event", (detail) => {
         if (detail?.title) {
           showToast(detail.body ? `${detail.title} · ${detail.body}` : detail.title, true);
         }
-      })
-      .then((fn) => {
+      }),
+      (fn) => {
         unlistenNotify = fn;
-      });
-    void desktopBridge
-      .listen<{ level: number; muted: boolean }>("hud-volume", (v) => {
+      },
+    );
+    trackUnlisten(
+      desktopBridge.listen<{ level: number; muted: boolean }>("hud-volume", (v) => {
         setHudVolume(v);
         if (volTimerRef.current !== null) window.clearTimeout(volTimerRef.current);
         volTimerRef.current = window.setTimeout(() => setHudVolume(null), 1700);
-      })
-      .then((fn) => {
+      }),
+      (fn) => {
         unlistenVol = fn;
-      });
-    void desktopBridge
-      .listen<boolean>("island-quick-launch", () => {
+      },
+    );
+    trackUnlisten(
+      desktopBridge.listen<boolean>("island-quick-launch", () => {
+        const s = latestSettingsRef.current;
         setQuickCaptureOpen(false);
         setActiveTab("launcher");
         setIslandState("expanded");
         setExpression("curious");
-        playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
-      })
-      .then((fn) => {
+        playFridaySfx("confirm_soft", s.soundEnabled, s.soundVolume);
+      }),
+      (fn) => {
         unlistenHotkey = fn;
-      });
-    void desktopBridge
-      .listen<boolean>("island-quick-capture", () => {
+      },
+    );
+    trackUnlisten(
+      desktopBridge.listen<boolean>("island-quick-capture", () => {
+        const s = latestSettingsRef.current;
         setQuickCaptureOpen(true);
         setIslandState("expanded");
         setExpression("listening");
-        playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
-      })
-      .then((fn) => {
+        playFridaySfx("confirm_soft", s.soundEnabled, s.soundVolume);
+      }),
+      (fn) => {
         unlistenCapture = fn;
-      });
-    void desktopBridge
-      .listen<{ title: string; category: string }>("active-window-context", (ctx) => {
+      },
+    );
+    trackUnlisten(
+      desktopBridge.listen<{ title: string; category: string }>("active-window-context", (ctx) => {
         const exprMap: Record<string, FridayExpression> = {
           coding: "thinking",
           media: "happy",
@@ -1823,10 +1858,11 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           chat: "listening",
         };
         setExpression(exprMap[ctx.category] || "neutral");
-      })
-      .then((fn) => {
+      }),
+      (fn) => {
         unlistenCtx = fn;
-      });
+      },
+    );
     const onNotify = (ev: Event) => {
       const detail = (ev as CustomEvent<{ title?: string; body?: string }>).detail;
       if (detail?.title) {
@@ -1895,12 +1931,12 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       if (activeFocusMeta?.status === "running") renderFocusPill();
     }, 1000);
     const onOnline = () => {
-      if (settings.hudWifi) showToast("Wi-Fi Connected", false);
+      if (latestSettingsRef.current.hudWifi) showToast("Wi-Fi Connected", false);
       emitMascotReaction("friday.reconnected");
       void flushPendingCaptures();
     };
     const onOffline = () => {
-      if (settings.hudWifi) showToast("Network Offline", false);
+      if (latestSettingsRef.current.hudWifi) showToast("Network Offline", false);
       emitMascotReaction("friday.offline");
     };
     window.addEventListener("friday-notify", onNotify);
@@ -1909,6 +1945,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     return () => {
+      listenersAlive = false;
       focusPollAlive = false;
       window.clearInterval(focusPollId);
       window.clearInterval(focusTickId);
@@ -1926,7 +1963,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [showToast, enqueueNotification, settings.hudWifi, settings.soundEnabled, settings.soundVolume]);
+  }, [showToast, enqueueNotification]);
 
   // Lightweight background Media Track-Change detector (coalesces rapid skips, never fires on unchanged metadata)
   React.useEffect(() => {
@@ -1938,6 +1975,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         if (!alive) return;
         const isPlaying = Boolean(m.available && m.playing);
         setMediaPlaying(isPlaying);
+        spotifyPlayingVerifiedRef.current = Boolean(isPlaying && /spotify/i.test(m.sourceApp || ""));
         if (!isPlaying || !m.title.trim()) return;
         const key = `${m.title.trim()}::${m.artist.trim()}`;
         if (!lastMediaTrackRef.current) {

@@ -597,5 +597,121 @@ def test_overhaul_invariants_incomplete_utterance_lifecycle_spotify_and_ocr() ->
     assert res["cancelled_active_streams"] == []
 
 
+def _synth_broadband_clap(peak: float = 0.78, n: int = 512, seed: int = 7) -> Any:
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    t = np.arange(n, dtype=np.float32) / 16000.0
+    # Percussive broadband hand clap: fast attack + ~6ms exponential decay concentrated in 1–6 kHz
+    noise = rng.standard_normal(n).astype(np.float32)
+    # High-pass difference emphasizes 1.5–6.5 kHz hand-clap snap
+    hp = np.diff(noise, prepend=noise[0])
+    env = np.zeros(n, dtype=np.float32)
+    env[40:] = np.exp(-(t[40:] - t[40]) / 0.0045)
+    sig = hp * env
+    sig = sig / (float(np.max(np.abs(sig))) + 1e-9) * peak
+    return sig.astype(np.float32)
+
+
+def test_acoustic_clap_detector_single_double_and_false_positive_rejection() -> None:
+    import numpy as np
+    from integrations.miniskydive.voice.daemon import AcousticClapDetector
+
+    t = np.arange(512, dtype=np.float32) / 16000.0
+    quiet = np.full(512, 0.002, dtype=np.float32)
+    clap1 = _synth_broadband_clap(peak=0.80, seed=11)
+    clap2 = _synth_broadband_clap(peak=0.82, seed=29)
+    # Desk thump: strong 110 Hz low-frequency impulse
+    thump = (np.sin(2.0 * np.pi * 110.0 * t) * np.exp(-t / 0.008)).astype(np.float32)
+    thump = thump / (float(np.max(np.abs(thump))) + 1e-9) * 0.88
+    # Tonal notification chime: 1800 Hz pure sine burst
+    chime = (np.sin(2.0 * np.pi * 1800.0 * t) * np.exp(-t / 0.010)).astype(np.float32)
+    chime = chime / (float(np.max(np.abs(chime))) + 1e-9) * 0.80
+    # Sustained loud music (continuous high RMS, low crest)
+    music = (0.35 * np.sin(2.0 * np.pi * 220.0 * t) + 0.25 * np.sin(2.0 * np.pi * 1600.0 * t)).astype(np.float32)
+
+    def _run(det: AcousticClapDetector, sig: np.ndarray, ts: float, *, during_tts: bool = False):
+        rms = float(np.sqrt(np.mean(sig * sig)))
+        peak = float(np.max(np.abs(sig)))
+        return det.process_frame(sig, rms=rms, peak=peak, noise_floor_rms=0.004, now_mono=ts, during_tts=during_tts)
+
+    # 1) Reject desk thump, chime, sustained music in both single & double modes
+    for mode in ("double", "single", "either"):
+        det = AcousticClapDetector(mode=mode, sensitivity=0.65)
+        _run(det, quiet, 0.5)
+        assert _run(det, thump, 1.0) is None
+        _run(det, quiet, 1.1)
+        assert _run(det, thump, 1.35) is None
+        _run(det, quiet, 1.6)
+        assert _run(det, chime, 2.0) is None
+        _run(det, quiet, 2.1)
+        assert _run(det, chime, 2.35) is None
+        assert _run(det, music, 3.0) is None
+        assert _run(det, music, 3.30) is None
+
+    # 2) Double-clap mode: single clap arms without firing; second clap 280ms later fires; cooldown blocks immediate refire
+    det_dbl = AcousticClapDetector(mode="double", sensitivity=0.65)
+    _run(det_dbl, quiet, 0.5)
+    assert _run(det_dbl, clap1, 1.00) is None
+    _run(det_dbl, quiet, 1.15)
+    ev = _run(det_dbl, clap2, 1.28)
+    assert ev is not None and ev.fired is True and ev.mode == "double"
+    _run(det_dbl, quiet, 1.50)
+    assert _run(det_dbl, clap1, 1.80) is None  # inside 2.2s cooldown
+
+    # 3) Single-clap mode: one clean broadband clap activates immediately
+    det_sgl = AcousticClapDetector(mode="single", sensitivity=0.65)
+    _run(det_sgl, quiet, 0.5)
+    ev_s = _run(det_sgl, clap1, 1.00)
+    assert ev_s is not None and ev_s.fired is True and ev_s.mode == "single"
+
+
+def test_always_on_tts_barge_in_preroll_buffering_and_quiet_kws_lift(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    import numpy as np
+    from integrations.miniskydive.voice.daemon import (
+        VoiceDaemonConfig,
+        VoiceDaemonCore,
+        preprocess_frame_for_kws,
+    )
+
+    # 1) Quiet speech lifted cleanly while ambient fan hum stays untouched
+    quiet_speech = np.sin(2.0 * np.pi * 440.0 * np.arange(512, dtype=np.float32) / 16000.0) * 0.04
+    lifted = preprocess_frame_for_kws(quiet_speech, noise_floor_rms=0.004)
+    assert float(np.max(np.abs(lifted))) > float(np.max(np.abs(quiet_speech))) * 1.8
+    fan_hum = np.full(512, 0.003, dtype=np.float32)
+    assert float(np.max(np.abs(preprocess_frame_for_kws(fan_hum, noise_floor_rms=0.004)))) <= 0.004
+
+    # 2) set_speaking keeps KWS hot during normal TTS, only guards when spoken text contains "friday"
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, clap_enabled=True, clap_mode="single", mic_enabled=True))
+    now_before = time.perf_counter()
+    core.set_speaking(True, mode="normal", spoken_text="Opening Chrome now.")
+    assert (core._kws_suppress_until - now_before) < 0.6
+    core.set_speaking(True, mode="normal", spoken_text="Hey, I am Friday and I am here.")
+    assert (core._kws_suppress_until - time.perf_counter()) >= 1.0
+
+    # 3) Clap during TTS triggers barge_in (via='clap'), stops speaking, and enters listening with pre-roll
+    fed_chunks: list[int] = []
+    monkeypatch.setattr(core.deepgram_asr, "is_enabled_and_configured", lambda: True)
+    monkeypatch.setattr(core.deepgram_asr, "is_session_active", lambda: False)
+    monkeypatch.setattr(core.deepgram_asr, "open_session", lambda **kw: True)
+    monkeypatch.setattr(core.deepgram_asr, "feed_float32", lambda s, **kw: (fed_chunks.append(int(s.size)) or True))
+
+    core.set_speaking(True, mode="normal", spoken_text="Opening Chrome now.")
+    core._speaking_started_at = time.perf_counter() - 0.5
+    core.process_audio_frame(np.full(512, 0.002, dtype=np.float32), from_capture_queue=True)
+    clap = _synth_broadband_clap(peak=0.88, seed=42)
+    evts = core.process_audio_frame(clap, from_capture_queue=True)
+    assert any(e.get("type") == "barge_in" and e.get("via") == "clap" for e in evts)
+    assert core._speaking is False
+    assert core._state == "listening"
+    assert len(fed_chunks) >= 2  # pre-roll frames preserved immediately into Deepgram queue!
+
+    # 4) update_config updates clap_mode & clap_sensitivity live
+    core.update_config({"clap_mode": "either", "clap_sensitivity": 0.8})
+    assert core.cfg.clap_mode == "either" and core.clap_detector.mode == "either"
+    assert abs(core.clap_detector.sensitivity - 0.8) < 1e-6
+
+
+
 
 
