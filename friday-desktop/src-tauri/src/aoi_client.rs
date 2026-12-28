@@ -226,6 +226,7 @@ pub async fn stream_aoi_chat(
     conversation_id: Option<String>,
     attachments: Option<Vec<AoiChatAttachment>>,
     client_surface: Option<String>,
+    voice_mode: Option<bool>,
 ) -> Result<(), String> {
     let client = build_client()?;
     let url = format!("{}/api/chat/stream", clean_base(&base_url));
@@ -242,6 +243,7 @@ pub async fn stream_aoi_chat(
         "attachments": attachments.unwrap_or_default(),
         "client_surface": surface,
         "device_id": device_id,
+        "voice_mode": voice_mode.unwrap_or(false),
         "persist_to_thread": true,
     }));
     if !bearer_token.trim().is_empty() {

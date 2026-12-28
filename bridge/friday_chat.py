@@ -124,11 +124,22 @@ _CASUAL_GREETINGS = frozenset(
         "ping",
         "hows it going",
         "how is it going",
+        "hey hows it going",
+        "hey how is it going",
         "how are you",
+        "hey how are you",
+        "how are you doing",
+        "how you doing",
+        "how are things",
+        "hows everything",
+        "how have you been",
         "whats up",
         "what is up",
+        "hey there",
+        "hi there",
         "apa kabar",
         "good morning",
+        "good afternoon",
         "good evening",
         "good night",
         "morning",
@@ -2021,6 +2032,7 @@ def _build_system_prompt(
     files = persona["files"]
 
     norm_msg = re.sub(r"[^a-z0-9\s]", "", (last_user_message or "").strip().lower()).strip()
+    norm_msg = re.sub(r"^(?:hey\s+)?friday\s+", "", norm_msg).strip()
     is_casual_greeting = bool(norm_msg and norm_msg in _CASUAL_GREETINGS)
 
     if is_casual_greeting:
@@ -2031,7 +2043,7 @@ def _build_system_prompt(
         ]
         if voice_mode:
             casual_sections.append(
-                "VOICE MODE ACTIVE: Reply in 1-2 short natural spoken sentences."
+                "VOICE MODE ACTIVE: Bleu is talking to you out loud. Reply in 1-2 very short, natural spoken sentences (under 24 words total) with warm human cadence."
             )
         if files["identity"]:
             casual_sections.append(f"## IDENTITY\n{files['identity'][:600]}")
@@ -2092,7 +2104,7 @@ def _build_system_prompt(
     ]
     if voice_mode:
         sections.append(
-            "VOICE MODE ACTIVE: You are talking aloud in a live conversation. Keep responses crisp (2-4 short spoken sentences), use natural conversational cadence and punctuation for smooth voice pacing, and avoid markdown tables, raw URLs, or dense bullet lists unless explicitly asked."
+            "VOICE MODE ACTIVE: You are talking aloud in a live voice conversation. Keep answers snappy and natural — 1-2 short spoken sentences (under ~35 words) for casual chat or simple questions, and at most 3 brief sentences for normal explanations unless Bleu explicitly asks for a deep dive or list. Avoid markdown formatting, tables, raw URLs, or long preambles."
         )
     elif classify_response_intent(last_user_message)["category"] == "news":
         sections.append(NEWS_EDITORIAL_PROMPT_DIRECTIVE)

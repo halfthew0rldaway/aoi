@@ -2061,7 +2061,13 @@ class VoiceDaemonCore:
             return "full_duplex"
         return "degraded_half_duplex"
 
-    def set_speaking(self, speaking: bool, mode: str = "normal", spoken_text: str = "") -> dict[str, Any]:
+    def set_speaking(
+        self,
+        speaking: bool,
+        mode: str = "normal",
+        spoken_text: str = "",
+        keep_listening: bool | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             self._speaking = bool(speaking)
             norm_mode = mode if (speaking and mode in ("wake_ack", "short_ack")) else "normal"
@@ -2102,17 +2108,37 @@ class VoiceDaemonCore:
                 self._speaking_text = ""
                 self._kws_suppress_until = now_perf + 0.4  # 400ms acoustic tail self-echo cooldown
                 self.kws.reset()
-                if self._state == "speaking":
-                    if self._session_id and not self._mic_muted and not (self._privacy_paused and not self._ptt_active):
-                        self._begin_listening_unlocked(reason="post_tts_followup", include_pre_roll=False)
-                    else:
-                        self._state = self._standby_state_unlocked()
-                        self._emit("idle", {"reason": "speaking_done"})
+                wants_followup = (
+                    (keep_listening is True)
+                    or (keep_listening is None and self._state == "speaking" and bool(self._session_id))
+                )
+                can_listen = (
+                    self.cfg.mic_enabled
+                    and not self._mic_muted
+                    and not (self._privacy_paused and not self._ptt_active)
+                    and (not self._runtime_initialized or self._stream_open)
+                )
+                if wants_followup and can_listen:
+                    # Guarantee continuous follow-up listening after Friday speaks, even if an earlier
+                    # silence timer closed `_session_id` during LLM thinking or the turn started via PTT.
+                    self._ptt_active = False
+                    if not self._session_id:
+                        self._active_turn_id += 1
+                        self._session_id = f"sess-{self._active_turn_id}-{int(time.time())}"
+                        self._emit(
+                            "session_started",
+                            {"reason": "post_tts_followup", "silence_timeout_s": self.cfg.silence_timeout_s},
+                        )
+                    self._begin_listening_unlocked(reason="post_tts_followup", include_pre_roll=False)
+                elif self._state == "speaking" or (keep_listening is False and self._state == "listening"):
+                    self._state = self._standby_state_unlocked()
+                    self._emit("idle", {"reason": "speaking_done"})
             return {
                 "ok": True,
                 "speaking": self._speaking,
                 "mode": self._speaking_mode,
                 "state": self._state,
+                "session_id": self._session_id,
                 "full_duplex_mode": self._full_duplex_mode(),
             }
 
@@ -2738,11 +2764,14 @@ def build_voice_daemon_app(
         if not _authorized(req):
             return _unauth()
         body = await req.json()
+        raw_keep = body.get("keep_listening", None)
+        keep_listening = None if raw_keep is None else bool(raw_keep)
         out = await asyncio.to_thread(
             daemon.set_speaking,
             bool(body.get("speaking", False)),
             str(body.get("mode", "normal")),
             str(body.get("spoken_text", "")),
+            keep_listening,
         )
         return JSONResponse(out)
 

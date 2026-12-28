@@ -558,6 +558,26 @@ export class FridayVoiceController {
   private activeTtsPlaybackStartedAt: number | null = null;
   private activeTtsStreamId: string | null = null;
   private activeTtsResponseId: string | null = null;
+  private claimedTurnGen: number | null = null;
+  private claimedTurnGranted = true;
+  private prefetchedTts: {
+    gen: number;
+    responseId: string;
+    streamId: string;
+    chunks: Array<{
+      pcmB64: string;
+      sampleRate: number;
+      requestId: string;
+      voiceId: string;
+      provider: string;
+    }>;
+    done: boolean;
+    cancelled: boolean;
+    error: string | null;
+    httpStatus?: number | null;
+    onUpdate: (() => void) | null;
+    dispose: () => void;
+  } | null = null;
   private lastFailedTtsText: string | null = null;
   private currentPlaybackAbort: (() => void) | null = null;
   private streamChunker = new SpeechSentenceChunker();
@@ -1245,12 +1265,18 @@ export class FridayVoiceController {
         } else if (chunk.event === "error") {
           const err = String(chunk.data?.error || "AOI connection failed");
           this.activeReqId = null;
+          if (this.daemonActive) {
+            void desktopBridge.voiceDaemonCommand("/control/executing", { executing: false });
+          }
           this.streamChunker.reset();
           this.finalizeTurnClock("error");
           this.emit({ state: "error", errorText: err });
           playFridaySfx("error_gentle", this.settings.soundEnabled, this.settings.soundVolume);
         } else if (chunk.event === "done") {
           this.activeReqId = null;
+          if (this.daemonActive) {
+            void desktopBridge.voiceDaemonCommand("/control/executing", { executing: false });
+          }
           this.streamGuard = null;
           if (typeof chunk.data?.thread_id === "string") {
             this.activeThreadId = chunk.data.thread_id;
@@ -1305,6 +1331,9 @@ export class FridayVoiceController {
     this.activeTtsRequestId = null;
     this.activeTtsPlaybackStartedAt = null;
     this.activeTtsStreamId = null;
+    this.claimedTurnGen = null;
+    this.claimedTurnGranted = true;
+    this.clearPrefetchedTts();
     this.streamChunker.reset();
     this.ttsQueue = [];
     this.ttsPlaying = false;
@@ -3104,18 +3133,25 @@ export class FridayVoiceController {
       }
     }
     try {
+      if (this.daemonActive) {
+        void desktopBridge.voiceDaemonCommand("/control/executing", { executing: true });
+      }
       await desktopBridge.aoiChatStream(
         reqId,
         [{ role: "user", content: llmContent }],
         this.activeThreadId,
         undefined,
         "desktop_notch",
+        true,
       );
       if (myGen === this.generation) {
         this.emit({ lastLatencyMs: Math.round(performance.now() - t0) });
       }
     } catch (err) {
       this.activeReqId = null;
+      if (this.daemonActive) {
+        void desktopBridge.voiceDaemonCommand("/control/executing", { executing: false });
+      }
       if (myGen !== this.generation) return;
       this.finalizeTurnClock("error");
       this.emit({
@@ -3174,7 +3210,126 @@ export class FridayVoiceController {
     });
     if (!this.ttsPlaying) {
       void this.pumpTtsQueue();
+    } else if (this.activeTtsPlaybackStartedAt !== null && !this.prefetchedTts && this.ttsQueue.length > 0) {
+      // Current sentence is already playing audibly -> immediately prefetch the next 1 sentence
+      // so the inter-sentence network gap drops from ~600ms to ~0ms without wasting synthesis on 3..N!
+      this.maybePrefetchNext(gen);
     }
+  }
+
+  private clearPrefetchedTts(): void {
+    if (this.prefetchedTts) {
+      const h = this.prefetchedTts;
+      this.prefetchedTts = null;
+      h.onUpdate = null;
+      try {
+        h.dispose();
+      } catch {}
+    }
+  }
+
+  private maybePrefetchNext(gen: number): void {
+    if (this.prefetchedTts || gen !== this.generation || this.ttsQueue.length === 0) return;
+    const peek = this.ttsQueue[0];
+    if (!peek || peek.gen !== gen || !peek.text.trim()) return;
+    if (typeof desktopBridge.listenTtsStreamChunk !== "function" || typeof desktopBridge.aoiVoiceTtsStream !== "function") {
+      return;
+    }
+    const streamId = `tts-pre-${gen}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    const handle = {
+      gen: peek.gen,
+      responseId: peek.responseId,
+      streamId,
+      chunks: [] as Array<{
+        pcmB64: string;
+        sampleRate: number;
+        requestId: string;
+        voiceId: string;
+        provider: string;
+      }>,
+      done: false,
+      cancelled: false,
+      error: null as string | null,
+      httpStatus: undefined as number | null | undefined,
+      onUpdate: null as (() => void) | null,
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        handle.onUpdate = null;
+        unlisten?.();
+        unlisten = null;
+      },
+    };
+    this.prefetchedTts = handle;
+    void desktopBridge
+      .listenTtsStreamChunk((chunk) => {
+        if (disposed || chunk.streamId !== streamId) return;
+        if (gen !== this.generation || chunk.cancelled) {
+          handle.cancelled = true;
+          handle.done = true;
+          handle.onUpdate?.();
+          handle.dispose();
+          return;
+        }
+        if (chunk.error) {
+          handle.error = chunk.error;
+          handle.httpStatus = chunk.httpStatus;
+          handle.done = true;
+          handle.onUpdate?.();
+          handle.dispose();
+          return;
+        }
+        if (chunk.pcmB64) {
+          handle.chunks.push({
+            pcmB64: chunk.pcmB64,
+            sampleRate: chunk.sampleRate || 24000,
+            requestId: chunk.requestId || "",
+            voiceId: chunk.voiceId || "",
+            provider: chunk.provider || "deepgram",
+          });
+        }
+        if (chunk.done) {
+          handle.done = true;
+          handle.onUpdate?.();
+          handle.dispose();
+          return;
+        }
+        handle.onUpdate?.();
+      })
+      .then((fn) => {
+        if (disposed || this.prefetchedTts !== handle) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+        void desktopBridge
+          .aoiVoiceTtsStream({
+            streamId,
+            text: peek.text,
+            rate: this.settings.voiceRate || 1.0,
+            responseId: peek.responseId,
+            clientId: this.desktopClientId,
+            conversationId: this.activeThreadId || "desktop-voice",
+          })
+          .catch(() => {
+            if (!disposed) {
+              handle.error = "Prefetch stream request failed.";
+              handle.done = true;
+              handle.onUpdate?.();
+              handle.dispose();
+            }
+          });
+      })
+      .catch(() => {
+        if (!disposed) {
+          handle.error = "Prefetch listener failed.";
+          handle.done = true;
+          handle.onUpdate?.();
+          handle.dispose();
+        }
+      });
   }
 
   private getOrCreateTtsAudioContext(): AudioContext | null {
@@ -3248,11 +3403,18 @@ export class FridayVoiceController {
       const effectiveMode = next.mode || "normal";
       const nonBlockingAck = effectiveMode === "wake_ack" || effectiveMode === "short_ack";
 
-      // Cross-client ownership check BEFORE notifying daemon speaking state so denied playbacks never blind KWS
-      const granted = await this.claimDesktopPlayback(next.responseId);
-      if (next.gen !== this.generation) {
-        this.ttsQueue = [];
-        break;
+      // Cross-client ownership check ONCE per turn (avoids a 200-400ms Tailscale roundtrip before every sentence!)
+      let granted = true;
+      if (this.claimedTurnGen === next.gen) {
+        granted = this.claimedTurnGranted;
+      } else {
+        granted = await this.claimDesktopPlayback(next.responseId);
+        if (next.gen !== this.generation) {
+          this.ttsQueue = [];
+          break;
+        }
+        this.claimedTurnGen = next.gen;
+        this.claimedTurnGranted = granted;
       }
       if (!granted) {
         continue;
@@ -3294,8 +3456,30 @@ export class FridayVoiceController {
         });
       }
 
-      // 1. Prefer low-latency incremental 24 kHz PCM streaming from Gemini Aoede (`/api/voice/tts/stream`)
-      let outcome = await this.playStreamedGeminiTts(next.text, next.responseId, next.gen, next.clock, prevChunkEndedAt);
+      // Consume matching 1-sentence lookahead prefetch if already buffered while the prior sentence played
+      const matchedPrefetch =
+        this.prefetchedTts &&
+        this.prefetchedTts.gen === next.gen &&
+        this.prefetchedTts.responseId === next.responseId
+          ? this.prefetchedTts
+          : null;
+      if (matchedPrefetch) {
+        this.prefetchedTts = null;
+      } else if (this.prefetchedTts && this.prefetchedTts.gen !== next.gen) {
+        this.clearPrefetchedTts();
+      }
+
+      // 1. Prefer low-latency incremental 24 kHz PCM streaming (`/api/voice/tts/stream` or local daemon)
+      let outcome = await this.playStreamedGeminiTts(
+        next.text,
+        next.responseId,
+        next.gen,
+        next.clock,
+        prevChunkEndedAt,
+        matchedPrefetch,
+        () => this.maybePrefetchNext(next.gen),
+      );
+      matchedPrefetch?.dispose();
       if (next.gen !== this.generation) {
         this.ttsQueue = [];
         break;
@@ -3380,22 +3564,35 @@ export class FridayVoiceController {
     this.activeTtsResponseId = null;
     this.activeTtsRequestId = null;
     this.activeTtsPlaybackStartedAt = null;
+    this.claimedTurnGen = null;
+    this.claimedTurnGranted = true;
+    this.clearPrefetchedTts();
     this.ttsPlaying = false;
     this.emit({ fullDuplexActive: false });
+    const hasFinishedTurn = !this.activeReqId && lastGen === this.generation;
+    const needsFollowUpListen =
+      hasFinishedTurn &&
+      (this.conversationClient.hasLiveTask() ||
+        this.conversationClient.hasPendingApproval() ||
+        this.conversationClient.isAwaitingContinuation() ||
+        this.snapshot.state === "clarifying" ||
+        this.lastTurnWasConversational);
+    const canFollowUpListen =
+      needsFollowUpListen &&
+      this.settings.permissions.microphone &&
+      !this.settings.voiceGlobalMute &&
+      !this.snapshot.privacyPaused;
     if (this.daemonActive) {
-      void desktopBridge.voiceDaemonCommand("/control/speaking", { speaking: false });
+      void desktopBridge.voiceDaemonCommand("/control/speaking", {
+        speaking: false,
+        keep_listening: canFollowUpListen,
+      });
     }
-    if (!this.activeReqId && lastGen === this.generation) {
+    if (hasFinishedTurn) {
       if (this.turnClock && this.pendingClockRoute) {
         this.turnClock.mark("speechComplete");
         this.finalizeTurnClock(this.pendingClockRoute);
       }
-      const needsFollowUpListen =
-        this.conversationClient.hasLiveTask() ||
-        this.conversationClient.hasPendingApproval() ||
-        this.conversationClient.isAwaitingContinuation() ||
-        this.snapshot.state === "clarifying" ||
-        (this.voiceMode === "conversation" && this.lastTurnWasConversational);
 
       if (
         this.snapshot.state === "speaking" ||
@@ -3405,18 +3602,31 @@ export class FridayVoiceController {
         this.snapshot.state === "awaiting_confirmation" ||
         this.snapshot.state === "clarifying"
       ) {
-        if (
-          needsFollowUpListen &&
-          this.settings.permissions.microphone &&
-          !this.settings.voiceGlobalMute &&
-          !(this.daemonActive && this.daemonReachable)
-        ) {
+        if (canFollowUpListen && this.daemonActive && this.daemonReachable) {
+          // Keep the voice conversation open so Bleu can reply naturally without saying "Hey Friday" again;
+          // if Bleu says nothing, the daemon's silence_timeout_s cleanly returns to wake_listening -> idle.
+          this.lastTurnWasConversational = false;
+          this.clearIdleReturnTimer();
+          const nextState: VoiceState =
+            this.snapshot.state === "awaiting_confirmation" || this.snapshot.state === "clarifying"
+              ? this.snapshot.state
+              : this.conversationClient.hasLiveTask()
+                ? "executing"
+                : "listening";
+          this.emit({
+            state: nextState,
+            voiceSessionActive: true,
+          });
+          if (nextState === "listening") {
+            const watchMs = Math.max(9500, Math.round((this.settings.voiceSilenceTimeoutSec ?? 6.5) * 1000) + 2500);
+            this.armListenWatchdog(watchMs);
+          }
+        } else if (canFollowUpListen && !(this.daemonActive && this.daemonReachable)) {
           this.lastTurnWasConversational = false;
           const timeoutMs = Math.max(4000, Math.round((this.settings.voiceSilenceTimeoutSec ?? 6.5) * 1000));
           void this.startListening(timeoutMs);
         } else if (this.snapshot.state === "speaking") {
-          // Promptly leave "speaking" even when the daemon handles continuous wake listening
-          // or a background task is still running, so voice never looks stuck speaking.
+          // Promptly leave "speaking" for one-shot commands so voice never looks stuck speaking.
           this.emit({
             state: this.conversationClient.hasLiveTask() ? "executing" : "idle",
           });
@@ -3436,6 +3646,25 @@ export class FridayVoiceController {
     gen: number,
     clock: VoiceTurnClock | null,
     prevChunkEndedAt: number | null,
+    prefetch: {
+      gen: number;
+      responseId: string;
+      streamId: string;
+      chunks: Array<{
+        pcmB64: string;
+        sampleRate: number;
+        requestId: string;
+        voiceId: string;
+        provider: string;
+      }>;
+      done: boolean;
+      cancelled: boolean;
+      error: string | null;
+      httpStatus?: number | null;
+      onUpdate: (() => void) | null;
+      dispose: () => void;
+    } | null = null,
+    onReadyForLookahead?: () => void,
   ): Promise<{ ok: boolean; fallbackToBatch: boolean; error?: string }> {
     const ctx = this.getOrCreateTtsAudioContext();
     if (!ctx) {
@@ -3449,7 +3678,7 @@ export class FridayVoiceController {
       return { ok: false, fallbackToBatch: true };
     }
 
-    const streamId = `tts-${gen}-${Date.now().toString(36)}`;
+    const streamId = prefetch?.streamId || `tts-${gen}-${Date.now().toString(36)}`;
     this.activeTtsStreamId = streamId;
     const gainNode = ctx.createGain();
     gainNode.gain.value = Math.max(0, Math.min(1, this.settings.voiceVolume ?? 0.92));
@@ -3461,9 +3690,15 @@ export class FridayVoiceController {
       let leftoverByte: number | null = null;
       let nextStartTime = ctx.currentTime + 0.025;
       let startedAudible = false;
+      let lookaheadTriggered = false;
       let lastNode: AudioBufferSourceNode | null = null;
       let tailTimer: ReturnType<typeof setTimeout> | null = null;
       let chunkIdleTimer: ReturnType<typeof setTimeout> | null = null;
+      const triggerLookahead = () => {
+        if (lookaheadTriggered) return;
+        lookaheadTriggered = true;
+        onReadyForLookahead?.();
+      };
       const armChunkIdleTimer = () => {
         if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
         // Rolling 12s mid-stream stall failsafe so a dropped HTTP/SSE TTS stream can never hang pumpTtsQueue
@@ -3496,6 +3731,7 @@ export class FridayVoiceController {
         }
         if (this.activeTtsStreamId === streamId) this.activeTtsStreamId = null;
         if (this.currentPlaybackAbort === abortFn) this.currentPlaybackAbort = null;
+        if (prefetch) prefetch.onUpdate = null;
         unlisten?.();
         unlisten = null;
         // Disconnect immediately on cancel/barge-in/error; on natural completion let WebAudio drain cleanly.
@@ -3510,129 +3746,168 @@ export class FridayVoiceController {
       const abortFn = () => finish({ ok: true, fallbackToBatch: false }, true);
       this.currentPlaybackAbort = abortFn;
 
+      const handleChunk = (chunk: {
+        pcmB64?: string;
+        sampleRate?: number;
+        requestId?: string;
+        voiceId?: string;
+        provider?: string;
+        done?: boolean;
+        cancelled?: boolean;
+        error?: string | null;
+        httpStatus?: number | null;
+      }) => {
+        if (settled) return;
+        if (gen !== this.generation || chunk.cancelled) {
+          finish({ ok: true, fallbackToBatch: false }, true);
+          return;
+        }
+        if (chunk.error) {
+          const isNoStreamRoute = chunk.httpStatus === 404 || chunk.httpStatus === 405;
+          finish(
+            {
+              ok: false,
+              fallbackToBatch: isNoStreamRoute && !startedAudible,
+              error: chunk.error,
+            },
+            true,
+          );
+          return;
+        }
+        if (chunk.pcmB64) {
+          armChunkIdleTimer();
+          try {
+            const bin = atob(chunk.pcmB64);
+            const raw = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
+            let bytes = raw;
+            if (leftoverByte !== null) {
+              const merged = new Uint8Array(raw.length + 1);
+              merged[0] = leftoverByte;
+              merged.set(raw, 1);
+              bytes = merged;
+              leftoverByte = null;
+            }
+            const usableLen = bytes.byteLength - (bytes.byteLength % 2);
+            if (bytes.byteLength % 2 === 1) {
+              leftoverByte = bytes[bytes.byteLength - 1];
+            }
+            if (usableLen >= 2) {
+              const samples = usableLen / 2;
+              const view = new DataView(bytes.buffer, bytes.byteOffset, usableLen);
+              const audioBuf = ctx.createBuffer(1, samples, chunk.sampleRate || 24000);
+              const ch = audioBuf.getChannelData(0);
+              for (let i = 0; i < samples; i++) {
+                ch[i] = view.getInt16(i * 2, true) / 32768;
+              }
+              const src = ctx.createBufferSource();
+              src.buffer = audioBuf;
+              src.connect(gainNode);
+              const startAt = Math.max(ctx.currentTime + 0.01, nextStartTime);
+              src.start(startAt);
+              nextStartTime = startAt + audioBuf.duration;
+              this.ttsStreamNodes.push(src);
+              lastNode = src;
+              src.onended = () => {
+                const idx = this.ttsStreamNodes.indexOf(src);
+                if (idx >= 0) this.ttsStreamNodes.splice(idx, 1);
+                try {
+                  src.disconnect();
+                } catch {}
+              };
+              if (chunk.requestId && !this.activeTtsRequestId) {
+                this.activeTtsRequestId = chunk.requestId;
+              }
+              if (!startedAudible) {
+                startedAudible = true;
+                this.activeTtsPlaybackStartedAt = performance.now();
+                clock?.mark("firstAudioChunk");
+                if (prevChunkEndedAt !== null) {
+                  clock?.recordChunkGap(performance.now() - prevChunkEndedAt);
+                }
+                const activeProv = chunk.provider === "gemini" ? "gemini" : "deepgram";
+                const vLabel =
+                  chunk.voiceId?.includes("pandora")
+                    ? "Pandora"
+                    : chunk.voiceId?.includes("draco")
+                      ? "Draco"
+                      : chunk.voiceId?.includes("sienna")
+                        ? "Sienna"
+                        : chunk.voiceId?.includes("Aoede")
+                          ? "Aoede"
+                          : "Jess";
+                clock?.setMetadata({ ttsProvider: activeProv });
+                clock?.mark("firstSpokenResponse");
+                this.emit({
+                  voiceProvider: activeProv,
+                  voiceName: vLabel,
+                  ttsProvider: activeProv === "deepgram" ? `deepgram_${vLabel.toLowerCase()}` : "gemini_aoede",
+                });
+                this.reportDesktopPlaybackState(
+                  responseId,
+                  "started",
+                  "",
+                  chunk.requestId || this.activeTtsRequestId || "",
+                );
+                // Begin prefetching the next 1 sentence as soon as audible playback starts!
+                triggerLookahead();
+              }
+            }
+          } catch {
+            finish({ ok: false, fallbackToBatch: !startedAudible, error: "PCM decode error." }, true);
+            return;
+          }
+        }
+        if (chunk.done) {
+          triggerLookahead();
+          if (!startedAudible || !lastNode) {
+            finish({ ok: false, fallbackToBatch: true }, true);
+            return;
+          }
+          const remainingMs = Math.max(0, (nextStartTime - ctx.currentTime) * 1000);
+          if (remainingMs <= 12) {
+            finish({ ok: true, fallbackToBatch: false }, false);
+            return;
+          }
+          const tailNode = lastNode;
+          const prevEnd = tailNode.onended;
+          tailNode.onended = (ev) => {
+            prevEnd?.call(tailNode, ev);
+            finish({ ok: true, fallbackToBatch: false }, false);
+          };
+          // Failsafe if AudioContext suspends or WebAudio misses tailNode.onended (never cap natural replies at 8s)
+          tailTimer = globalThis.setTimeout(
+            () => finish({ ok: true, fallbackToBatch: false }, false),
+            Math.max(400, Math.min(45000, Math.round(remainingMs + 1500))),
+          );
+        }
+      };
+
+      if (prefetch) {
+        let cursor = 0;
+        const drainPrefetch = () => {
+          while (!settled && cursor < prefetch.chunks.length) {
+            const c = prefetch.chunks[cursor++];
+            handleChunk(c);
+          }
+          if (!settled && prefetch.done) {
+            handleChunk({
+              done: true,
+              cancelled: prefetch.cancelled,
+              error: prefetch.error,
+              httpStatus: prefetch.httpStatus,
+            });
+          }
+        };
+        prefetch.onUpdate = drainPrefetch;
+        drainPrefetch();
+        return;
+      }
+
       void desktopBridge
         .listenTtsStreamChunk((chunk) => {
           if (chunk.streamId !== streamId || settled) return;
-          if (gen !== this.generation || chunk.cancelled) {
-            finish({ ok: true, fallbackToBatch: false }, true);
-            return;
-          }
-          if (chunk.error) {
-            const isNoStreamRoute = chunk.httpStatus === 404 || chunk.httpStatus === 405;
-            finish(
-              {
-                ok: false,
-                fallbackToBatch: isNoStreamRoute && !startedAudible,
-                error: chunk.error,
-              },
-              true,
-            );
-            return;
-          }
-          if (chunk.pcmB64) {
-            armChunkIdleTimer();
-            try {
-              const bin = atob(chunk.pcmB64);
-              const raw = new Uint8Array(bin.length);
-              for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
-              let bytes = raw;
-              if (leftoverByte !== null) {
-                const merged = new Uint8Array(raw.length + 1);
-                merged[0] = leftoverByte;
-                merged.set(raw, 1);
-                bytes = merged;
-                leftoverByte = null;
-              }
-              const usableLen = bytes.byteLength - (bytes.byteLength % 2);
-              if (bytes.byteLength % 2 === 1) {
-                leftoverByte = bytes[bytes.byteLength - 1];
-              }
-              if (usableLen >= 2) {
-                const samples = usableLen / 2;
-                const view = new DataView(bytes.buffer, bytes.byteOffset, usableLen);
-                const audioBuf = ctx.createBuffer(1, samples, chunk.sampleRate || 24000);
-                const ch = audioBuf.getChannelData(0);
-                for (let i = 0; i < samples; i++) {
-                  ch[i] = view.getInt16(i * 2, true) / 32768;
-                }
-                const src = ctx.createBufferSource();
-                src.buffer = audioBuf;
-                src.connect(gainNode);
-                const startAt = Math.max(ctx.currentTime + 0.01, nextStartTime);
-                src.start(startAt);
-                nextStartTime = startAt + audioBuf.duration;
-                this.ttsStreamNodes.push(src);
-                lastNode = src;
-                src.onended = () => {
-                  const idx = this.ttsStreamNodes.indexOf(src);
-                  if (idx >= 0) this.ttsStreamNodes.splice(idx, 1);
-                  try {
-                    src.disconnect();
-                  } catch {}
-                };
-                if (chunk.requestId && !this.activeTtsRequestId) {
-                  this.activeTtsRequestId = chunk.requestId;
-                }
-                if (!startedAudible) {
-                  startedAudible = true;
-                  this.activeTtsPlaybackStartedAt = performance.now();
-                  clock?.mark("firstAudioChunk");
-                  if (prevChunkEndedAt !== null) {
-                    clock?.recordChunkGap(performance.now() - prevChunkEndedAt);
-                  }
-                  const activeProv = chunk.provider === "gemini" ? "gemini" : "deepgram";
-                  const vLabel =
-                    chunk.voiceId?.includes("pandora")
-                      ? "Pandora"
-                      : chunk.voiceId?.includes("draco")
-                        ? "Draco"
-                        : chunk.voiceId?.includes("sienna")
-                          ? "Sienna"
-                          : chunk.voiceId?.includes("Aoede")
-                            ? "Aoede"
-                            : "Jess";
-                  clock?.setMetadata({ ttsProvider: activeProv });
-                  clock?.mark("firstSpokenResponse");
-                  this.emit({
-                    voiceProvider: activeProv,
-                    voiceName: vLabel,
-                    ttsProvider: activeProv === "deepgram" ? `deepgram_${vLabel.toLowerCase()}` : "gemini_aoede",
-                  });
-                  this.reportDesktopPlaybackState(
-                    responseId,
-                    "started",
-                    "",
-                    chunk.requestId || this.activeTtsRequestId || "",
-                  );
-                }
-              }
-            } catch {
-              finish({ ok: false, fallbackToBatch: !startedAudible, error: "PCM decode error." }, true);
-              return;
-            }
-          }
-          if (chunk.done) {
-            if (!startedAudible || !lastNode) {
-              finish({ ok: false, fallbackToBatch: true }, true);
-              return;
-            }
-            const remainingMs = Math.max(0, (nextStartTime - ctx.currentTime) * 1000);
-            if (remainingMs <= 12) {
-              finish({ ok: true, fallbackToBatch: false }, false);
-              return;
-            }
-            const tailNode = lastNode;
-            const prevEnd = tailNode.onended;
-            tailNode.onended = (ev) => {
-              prevEnd?.call(tailNode, ev);
-              finish({ ok: true, fallbackToBatch: false }, false);
-            };
-            // Failsafe if AudioContext suspends or WebAudio misses tailNode.onended (never cap natural replies at 8s)
-            tailTimer = globalThis.setTimeout(
-              () => finish({ ok: true, fallbackToBatch: false }, false),
-              Math.max(400, Math.min(45000, Math.round(remainingMs + 1500))),
-            );
-          }
+          handleChunk(chunk);
         })
         .then((fn) => {
           if (settled) {
@@ -4228,8 +4503,10 @@ export class FridayVoiceController {
       return;
     }
     if (type === "listening") {
+      this.clearIdleReturnTimer();
       this.emit({
         state: "listening",
+        voiceSessionActive: true,
         errorText: null,
         engineUsed: typeof evt.provider === "string" ? evt.provider : this.snapshot.engineUsed,
       });

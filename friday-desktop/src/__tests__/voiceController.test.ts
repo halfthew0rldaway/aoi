@@ -747,4 +747,85 @@ describe("FridayVoiceController active-turn blink guard", () => {
     expect(ctrl.getSnapshot().wakeAckText).not.toBe(ack1);
     ctrl.dispose();
   });
+
+  it("claims playback once per turn, prefetches next sentence, and stays listening after conversational TTS", async () => {
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      aoiBaseUrl: "https://aoi.example.test",
+      voiceMiniskydiveEnabled: true,
+      wakeWordEnabled: true,
+      voiceAutoSpeak: true,
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+    });
+    const internal = ctrl as unknown as {
+      daemonActive: boolean;
+      daemonReachable: boolean;
+      generation: number;
+      lastTurnWasConversational: boolean;
+      enqueueSpeak: (s: string, gen: number, rid?: string) => void;
+      playStreamedGeminiTts: (
+        text: string,
+        rid: string,
+        gen: number,
+        clock: unknown,
+        prev: number | null,
+        prefetch?: unknown,
+        onReady?: () => void,
+      ) => Promise<{ ok: boolean; fallbackToBatch: boolean }>;
+      prefetchedTts: { responseId: string; streamId: string } | null;
+    };
+    internal.daemonActive = true;
+    internal.daemonReachable = true;
+    internal.lastTurnWasConversational = true;
+
+    const claimUrls: string[] = [];
+    vi.spyOn(desktopBridge, "aoiPost").mockImplementation(async (path) => {
+      claimUrls.push(path);
+      return { granted: true } as never;
+    });
+    const cmdSpy = vi.spyOn(desktopBridge, "voiceDaemonCommand").mockResolvedValue({ ok: true });
+    vi.spyOn(desktopBridge, "listenTtsStreamChunk").mockResolvedValue(() => {});
+    const streamSpy = vi.spyOn(desktopBridge, "aoiVoiceTtsStream").mockResolvedValue(true);
+
+    const seenPrefetches: Array<string | null> = [];
+    vi.spyOn(internal, "playStreamedGeminiTts").mockImplementation(
+      async (_text, _rid, _gen, _clock, _prev, prefetch, onReady) => {
+        const pf = prefetch as { responseId?: string } | null;
+        seenPrefetches.push(pf?.responseId ?? null);
+        // Simulate audible playback starting -> triggers 1-sentence lookahead prefetch!
+        onReady?.();
+        await Promise.resolve();
+        return { ok: true, fallbackToBatch: false };
+      },
+    );
+
+    const g = internal.generation;
+    internal.enqueueSpeak("Hey Bleu, doing great!", g, "turn-1-s1");
+    internal.enqueueSpeak("What are we working on today?", g, "turn-1-s2");
+
+    await vi.waitFor(() => {
+      expect(seenPrefetches.length).toBe(2);
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 1) Playback claimed ONCE per turn (not once per sentence!)
+    expect(claimUrls.filter((u) => u === "/api/voice/playback/claim")).toHaveLength(1);
+    // 2) Sentence 2 was prefetched while Sentence 1 played and consumed seamlessly
+    expect(seenPrefetches).toEqual([null, "turn-1-s2"]);
+    expect(streamSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "What are we working on today?",
+        responseId: "turn-1-s2",
+      }),
+    );
+    // 3) Conversational reply keeps daemon + UI in continuous follow-up listening (NOT idle!)
+    expect(cmdSpy).toHaveBeenCalledWith("/control/speaking", {
+      speaking: false,
+      keep_listening: true,
+    });
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().voiceSessionActive).toBe(true);
+    ctrl.dispose();
+  });
 });

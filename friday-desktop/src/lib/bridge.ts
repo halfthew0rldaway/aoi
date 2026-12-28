@@ -1556,6 +1556,7 @@ export const desktopBridge = {
     conversationId?: string,
     attachments?: AoiChatAttachment[],
     clientSurface: "desktop_notch" | "desktop_mascot" = "desktop_notch",
+    voiceMode = false,
   ) =>
     invokeSafe<void>("aoi_chat_stream", {
       requestId,
@@ -1563,6 +1564,7 @@ export const desktopBridge = {
       conversationId: conversationId ?? null,
       attachments: attachments && attachments.length > 0 ? attachments : null,
       clientSurface,
+      voiceMode,
     }),
   startWindowDragging: async () => {
     if (!isTauriRuntime()) return;

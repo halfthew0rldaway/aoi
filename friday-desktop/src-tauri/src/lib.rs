@@ -1395,7 +1395,9 @@ async fn aoi_voice_tts_stream(
         )
     };
     let cancel_gen = state.tts_stream_gen.clone();
-    let my_gen = cancel_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    // Load (do NOT bump) cancel_gen here so 1-sentence lookahead prefetch can overlap with
+    // the currently playing stream; `aoi_voice_tts_cancel` bumps cancel_gen to abort all streams.
+    let my_gen = cancel_gen.load(Ordering::SeqCst);
     let eff_rate = rate.unwrap_or(def_rate);
     let rid = response_id.unwrap_or_default();
     let cid = client_id.unwrap_or_else(|| "desktop-notch".to_string());
@@ -3153,6 +3155,7 @@ async fn aoi_chat_stream(
     conversation_id: Option<String>,
     attachments: Option<Vec<AoiChatAttachment>>,
     client_surface: Option<String>,
+    voice_mode: Option<bool>,
 ) -> Result<(), String> {
     let (base, token) = {
         let cfg = state.settings.lock().unwrap();
@@ -3167,6 +3170,7 @@ async fn aoi_chat_stream(
         conversation_id,
         attachments,
         client_surface,
+        voice_mode,
     )
     .await
 }

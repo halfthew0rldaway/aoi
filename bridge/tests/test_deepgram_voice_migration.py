@@ -712,6 +712,54 @@ def test_always_on_tts_barge_in_preroll_buffering_and_quiet_kws_lift(monkeypatch
     assert abs(core.clap_detector.sensitivity - 0.8) < 1e-6
 
 
+def test_daemon_post_tts_followup_reopens_listening_and_preserves_barge_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    from integrations.miniskydive.voice.daemon import VoiceDaemonConfig, VoiceDaemonCore
+
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, mic_enabled=True))
+    monkeypatch.setattr(core.deepgram_asr, "is_enabled_and_configured", lambda: False)
+
+    # 1) Even if _session_id expired during slow LLM thinking, set_speaking(False, keep_listening=True)
+    #    recreates a session and enters `listening` so the user can reply immediately without re-waking!
+    core._session_id = None
+    core._state = "speaking"
+    out = core.set_speaking(False, keep_listening=True)
+    assert out["state"] == "listening"
+    assert core._session_id is not None
+
+    # 2) Explicit keep_listening=False returns cleanly to standby
+    core._state = "speaking"
+    out2 = core.set_speaking(False, keep_listening=False)
+    assert out2["state"] == "wake_listening"
+
+    # 3) If daemon already transitioned to `listening` (e.g. wake/clap barge-in), a late
+    #    set_speaking(False, keep_listening=None) must NOT reset or kill the live listening session!
+    core._state = "listening"
+    core._session_id = "sess-live-bargein"
+    out3 = core.set_speaking(False)
+    assert out3["state"] == "listening"
+    assert core._session_id == "sess-live-bargein"
+
+
+def test_friday_chat_casual_voice_greeting_strips_wake_and_enforces_short_spoken_reply(tmp_path: Path) -> None:
+    from friday_chat import _build_system_prompt
+    from snapshot_store import SnapshotStore
+
+    store = SnapshotStore(workspace_dir=tmp_path, live_mode=False)
+    prompt, meta = _build_system_prompt(
+        store=store,
+        last_user_message="Hey Friday, how's it going?",
+        include_memory=False,
+        include_pulse=False,
+        include_graph=False,
+        include_tasks=False,
+        voice_mode=True,
+    )
+    assert meta["recall_mode"] == "progressive_casual"
+    assert "VOICE MODE ACTIVE" in prompt
+    assert "1-2 very short" in prompt
+
+
+
 
 
 

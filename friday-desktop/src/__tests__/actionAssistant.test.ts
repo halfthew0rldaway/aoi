@@ -168,6 +168,7 @@ describe("Product Direction: Voice-First Action Assistant Scenarios", () => {
       "thr-1",
       undefined,
       "desktop_notch",
+      true,
     );
     expect(ctrl.getSnapshot().action?.capability).toBe("local.device_diagnosis");
   });

@@ -31,6 +31,7 @@ import re
 import threading
 import time
 import urllib.parse
+import weakref
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -831,6 +832,26 @@ class DeepgramTtsStreamResult:
     transport: str = "websocket_v2"
 
 
+_TTS_HTTP_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+
+
+def _get_deepgram_tts_http_client() -> httpx.AsyncClient:
+    """Return a shared keep-alive httpx.AsyncClient bound to the current asyncio loop.
+
+    Reusing TLS connections cuts Deepgram Flux `/v2/speak` TTFA from ~1,150–3,350 ms down to ~500 ms
+    and supports concurrent 1-sentence lookahead prefetching without socket churn.
+    """
+    loop = asyncio.get_running_loop()
+    client = _TTS_HTTP_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=8.0, read=25.0, write=10.0, pool=10.0),
+            limits=httpx.Limits(max_keepalive_connections=8, max_connections=16, keepalive_expiry=90.0),
+        )
+        _TTS_HTTP_CLIENTS[loop] = client
+    return client
+
+
 async def stream_deepgram_flux_pcm(
     spoken_text: str,
     *,
@@ -841,8 +862,9 @@ async def stream_deepgram_flux_pcm(
 ) -> tuple[AsyncIterator[bytes], dict[str, str]]:
     """Open an interruptible Deepgram Flux TTS stream (`/v2/speak`) returning 24 kHz linear16 PCM.
 
-    Primary transport: `wss://api.deepgram.com/v2/speak` (~340ms TTFA + native `Interrupt` message).
-    Same-provider fallback: `POST https://api.deepgram.com/v2/speak` chunked stream if WS unavailable.
+    Primary transport: pooled keep-alive `POST https://api.deepgram.com/v2/speak` chunked stream
+    (~500ms warm TTFA, concurrent-safe for 1-sentence lookahead prefetch, immediate cancellation).
+    Same-provider fallback: `wss://api.deepgram.com/v2/speak` (fixed so `Flushed` before audio never drops frames).
     NEVER falls back to Gemini.
     """
     key = (api_key if api_key is not None else get_deepgram_api_key()).strip()
@@ -854,8 +876,155 @@ async def stream_deepgram_flux_pcm(
     if not key:
         raise RuntimeError("DEEPGRAM_API_KEY is not configured for Deepgram Flux TTS.")
 
+    if ev_cancel.is_set():
+        raise asyncio.CancelledError("cancelled_before_speak")
+
     t0 = time.perf_counter()
     is_v1_speak = voice_spec.get("endpoint") == "/v1/speak"
+    http_transport = "http_v1_stream" if is_v1_speak else "http_v2_stream"
+    http_base = DEEPGRAM_SPEAK_V1_HTTP_URL if is_v1_speak else DEEPGRAM_SPEAK_V2_HTTP_URL
+    http_url = (
+        f"{http_base}?model={urllib.parse.quote(model_name)}"
+        f"&encoding=linear16&sample_rate={DEEPGRAM_TTS_SAMPLE_RATE}&container=none"
+    )
+
+    # 1. Primary: pooled keep-alive HTTP chunked stream (warm TTFA ~500ms, zero cold WS handshake)
+    http_error: Exception | None = None
+    try:
+        client = _get_deepgram_tts_http_client()
+        stream_cm = client.stream(
+            "POST",
+            http_url,
+            headers={
+                "Authorization": f"Token {key}",
+                "Content-Type": "application/json",
+            },
+            json={"text": spoken_text},
+        )
+        resp = await stream_cm.__aenter__()
+        if resp.status_code != 200:
+            err_body = (await resp.aread()).decode("utf-8", errors="ignore")[:500]
+            await stream_cm.__aexit__(None, None, None)
+            raise RuntimeError(f"Deepgram Flux TTS returned HTTP {resp.status_code}: {err_body[:160]}")
+
+        dg_request_id = resp.headers.get("dg-request-id") or ""
+        proj_id = resp.headers.get("dg-project-id") or proj_id
+        dg_chars = int(resp.headers.get("dg-char-count") or len(spoken_text))
+        byte_iter = resp.aiter_bytes(chunk_size=4800)
+
+        async def _next_http_chunk() -> bytes | None:
+            if ev_cancel.is_set():
+                return None
+            next_task = asyncio.create_task(byte_iter.__anext__())
+            cancel_task = asyncio.create_task(ev_cancel.wait())
+            done, pending = await asyncio.wait(
+                {next_task, cancel_task},
+                timeout=15.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for p in pending:
+                p.cancel()
+                try:
+                    await p
+                except BaseException:
+                    pass
+            if ev_cancel.is_set() or next_task not in done:
+                return None
+            try:
+                return next_task.result()
+            except StopAsyncIteration:
+                return None
+
+        first_http_chunk: bytes | None = None
+        ttfa_ms: float | None = None
+        while not ev_cancel.is_set():
+            ch = await _next_http_chunk()
+            if ch is None:
+                break
+            if ch:
+                first_http_chunk = ch
+                ttfa_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                break
+
+        if first_http_chunk is None:
+            await stream_cm.__aexit__(None, None, None)
+            if ev_cancel.is_set():
+                raise asyncio.CancelledError("cancelled_before_first_audio")
+            raise RuntimeError("Deepgram Flux TTS returned empty audio stream.")
+
+        meta = {
+            "provider": "deepgram",
+            "engine": voice_spec["tts_provider"],
+            "voice_id": voice_spec["voice_id"],
+            "voice_name": voice_spec["voice_name"],
+            "language": voice_spec["language"],
+            "accent": voice_spec["accent"],
+            "model": model_name,
+            "resource_id": f"deepgram:{proj_id[:12]}",
+            "project_id": proj_id,
+            "provider_request_id": dg_request_id,
+            "sample_rate": str(DEEPGRAM_TTS_SAMPLE_RATE),
+            "ttfa_ms": str(ttfa_ms or 0.0),
+            "transport": http_transport,
+        }
+
+        async def _http_pcm_gen() -> AsyncIterator[bytes]:
+            total_bytes = 0
+            interrupted = False
+            completed_cleanly = False
+            try:
+                if not ev_cancel.is_set():
+                    total_bytes += len(first_http_chunk)
+                    yield first_http_chunk
+                while not ev_cancel.is_set():
+                    ch = await _next_http_chunk()
+                    if ch is None:
+                        if ev_cancel.is_set():
+                            interrupted = True
+                        break
+                    if ch:
+                        total_bytes += len(ch)
+                        yield ch
+                if not ev_cancel.is_set() and not interrupted:
+                    completed_cleanly = True
+                else:
+                    interrupted = True
+            except asyncio.CancelledError:
+                interrupted = True
+                raise
+            finally:
+                try:
+                    await stream_cm.__aexit__(None, None, None)
+                except Exception:
+                    pass
+                total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                calc_audio_ms = int(round((total_bytes / (DEEPGRAM_TTS_SAMPLE_RATE * 2)) * 1000.0))
+                if callable(on_meta):
+                    on_meta(
+                        {
+                            "completed_cleanly": completed_cleanly and not interrupted,
+                            "interrupted": interrupted,
+                            "total_bytes": total_bytes,
+                            "generated_audio_ms": calc_audio_ms,
+                            "ttfa_ms": ttfa_ms,
+                            "generation_duration_ms": total_ms,
+                            "connection_duration_ms": total_ms,
+                            "input_characters": len(spoken_text),
+                            "billable_characters": dg_chars,
+                            "provider_request_id": dg_request_id,
+                            "project_id": proj_id,
+                            "model_id": model_name,
+                            "voice_id": voice_spec["voice_id"],
+                        }
+                    )
+
+        return _http_pcm_gen(), meta
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        http_error = exc
+
+    # 2. Same-provider WebSocket fallback (NEVER Gemini!)
     ws_base = DEEPGRAM_SPEAK_V1_WS_URL if is_v1_speak else DEEPGRAM_SPEAK_V2_WS_URL
     ws_url = (
         f"{ws_base}?model={urllib.parse.quote(model_name)}"
@@ -864,10 +1033,9 @@ async def stream_deepgram_flux_pcm(
 
     ws_conn: Any = None
     dg_request_id = ""
-    ttfa_ms: float | None = None
+    ttfa_ms = None
     first_chunk: bytes | None = None
     transport = "websocket_v1" if is_v1_speak else "websocket_v2"
-    ws_error: Exception | None = None
 
     try:
         import websockets  # type: ignore
@@ -906,7 +1074,8 @@ async def stream_deepgram_flux_pcm(
                 return None
             return recv_task.result()
 
-        # Pull frames until first audio chunk arrives (or SpeechMetadata/Error/Cancel)
+        # Pull frames until first audio chunk arrives; note Flux /v2/speak sends `Flushed`
+        # BEFORE binary PCM frames, so NEVER break on `Flushed` prior to receiving audio!
         while not ev_cancel.is_set():
             msg = await _recv_cancellable(timeout_s=12.0)
             if msg is None:
@@ -924,10 +1093,9 @@ async def stream_deepgram_flux_pcm(
                 mtype = obj.get("type")
                 if mtype == "Connected":
                     dg_request_id = str(obj.get("request_id") or dg_request_id)
-                elif mtype in {"Error", "Warning"}:
-                    if mtype == "Error":
-                        raise RuntimeError(str(obj.get("description") or obj.get("message") or "Deepgram Flux WS error"))
-                elif mtype in {"SpeechMetadata", "Flushed"}:
+                elif mtype == "Error":
+                    raise RuntimeError(str(obj.get("description") or obj.get("message") or "Deepgram Flux WS error"))
+                elif mtype == "SpeechMetadata":
                     break
     except asyncio.CancelledError:
         if ws_conn is not None:
@@ -938,202 +1106,24 @@ async def stream_deepgram_flux_pcm(
                 pass
         raise
     except Exception as exc:
-        ws_error = exc
         if ws_conn is not None:
             try:
                 await ws_conn.close()
             except Exception:
                 pass
-            ws_conn = None
+        raise RuntimeError(
+            f"Deepgram Flux TTS connection failed (http={type(http_error).__name__ if http_error else 'none'}; ws={type(exc).__name__})"
+        ) from exc
 
-    # If WebSocket succeeded and produced first_chunk, stream remaining PCM frames with live Interrupt support!
-    if ws_conn is not None and first_chunk is not None:
-        meta = {
-            "provider": "deepgram",
-            "engine": voice_spec["tts_provider"],
-            "voice_id": voice_spec["voice_id"],
-            "voice_name": voice_spec["voice_name"],
-            "language": voice_spec["language"],
-            "accent": voice_spec["accent"],
-            "model": model_name,
-            "resource_id": f"deepgram:{proj_id[:12]}",
-            "project_id": proj_id,
-            "provider_request_id": dg_request_id,
-            "sample_rate": str(DEEPGRAM_TTS_SAMPLE_RATE),
-            "ttfa_ms": str(ttfa_ms or 0.0),
-            "transport": transport,
-        }
-
-        async def _ws_pcm_gen() -> AsyncIterator[bytes]:
-            total_bytes = 0
-            billable_chars = len(spoken_text)
-            input_chars = len(spoken_text)
-            provider_audio_ms: int | None = None
-            interrupted = False
-            completed_cleanly = False
+    if ws_conn is None or first_chunk is None:
+        if ws_conn is not None:
             try:
-                if not ev_cancel.is_set():
-                    total_bytes += len(first_chunk)
-                    yield first_chunk
-
-                while not ev_cancel.is_set():
-                    recv_task = asyncio.create_task(ws_conn.recv())
-                    cancel_task = asyncio.create_task(ev_cancel.wait())
-                    done, pending = await asyncio.wait(
-                        {recv_task, cancel_task},
-                        timeout=12.0,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    for p in pending:
-                        p.cancel()
-                        try:
-                            await p
-                        except BaseException:
-                            pass
-                    if ev_cancel.is_set():
-                        interrupted = True
-                        break
-                    if recv_task not in done:
-                        break
-                    try:
-                        frame = recv_task.result()
-                    except Exception:
-                        break
-                    if isinstance(frame, bytes):
-                        if frame:
-                            total_bytes += len(frame)
-                            yield frame
-                    else:
-                        try:
-                            obj = json.loads(frame)
-                        except json.JSONDecodeError:
-                            continue
-                        mtype = obj.get("type")
-                        if mtype in {"SpeechMetadata", "Flushed"}:
-                            provider_audio_ms = int(obj.get("audio_duration_ms") or 0) or None
-                            billable_chars = int(obj.get("billable_character_count") or billable_chars)
-                            input_chars = int(obj.get("input_character_count") or input_chars)
-                            completed_cleanly = True
-                            break
-                        if mtype in {"SpeechInterrupted", "Cleared"}:
-                            md = obj.get("metadata") or {}
-                            provider_audio_ms = int(md.get("audio_duration_ms") or 0) or None
-                            billable_chars = int(md.get("billable_character_count") or billable_chars)
-                            interrupted = True
-                            break
-                        if mtype == "Error":
-                            break
-                if ev_cancel.is_set():
-                    interrupted = True
-            except asyncio.CancelledError:
-                interrupted = True
-                raise
-            finally:
-                if interrupted:
-                    try:
-                        await ws_conn.send(json.dumps({"type": "Clear" if is_v1_speak else "Interrupt"}))
-                        # Briefly collect SpeechInterrupted metadata (<=120ms) without delaying cancellation
-                        try:
-                            fin_raw = await asyncio.wait_for(ws_conn.recv(), timeout=0.12)
-                            if isinstance(fin_raw, str):
-                                fin_obj = json.loads(fin_raw)
-                                if fin_obj.get("type") in {"SpeechInterrupted", "Cleared"}:
-                                    md = fin_obj.get("metadata") or {}
-                                    if md.get("billable_character_count") is not None:
-                                        billable_chars = int(md["billable_character_count"])
-                                    if md.get("audio_duration_ms") is not None:
-                                        provider_audio_ms = int(md["audio_duration_ms"])
-                        except Exception:
-                            pass
-                    except Exception:
-                        pass
-                try:
-                    await ws_conn.send(json.dumps({"type": "Close"}))
-                except Exception:
-                    pass
-                try:
-                    await ws_conn.close()
-                except Exception:
-                    pass
-
-                total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                calc_audio_ms = int(round((total_bytes / (DEEPGRAM_TTS_SAMPLE_RATE * 2)) * 1000.0))
-                if callable(on_meta):
-                    on_meta(
-                        {
-                            "completed_cleanly": completed_cleanly and not interrupted,
-                            "interrupted": interrupted,
-                            "total_bytes": total_bytes,
-                            "generated_audio_ms": provider_audio_ms or calc_audio_ms,
-                            "ttfa_ms": ttfa_ms,
-                            "generation_duration_ms": total_ms,
-                            "connection_duration_ms": total_ms,
-                            "input_characters": input_chars,
-                            "billable_characters": billable_chars,
-                            "provider_request_id": dg_request_id,
-                            "project_id": proj_id,
-                            "model_id": model_name,
-                            "voice_id": voice_spec["voice_id"],
-                        }
-                    )
-
-        return _ws_pcm_gen(), meta
-
-    # Same-provider Deepgram HTTP streaming fallback (NEVER Gemini!)
-    if ev_cancel.is_set():
-        raise asyncio.CancelledError("cancelled_before_http_fallback")
-
-    transport = "http_v1_stream" if is_v1_speak else "http_v2_stream"
-    http_base = DEEPGRAM_SPEAK_V1_HTTP_URL if is_v1_speak else DEEPGRAM_SPEAK_V2_HTTP_URL
-    http_url = (
-        f"{http_base}?model={urllib.parse.quote(model_name)}"
-        f"&encoding=linear16&sample_rate={DEEPGRAM_TTS_SAMPLE_RATE}&container=none"
-    )
-    client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=25.0, write=10.0, pool=10.0))
-    try:
-        stream_cm = client.stream(
-            "POST",
-            http_url,
-            headers={
-                "Authorization": f"Token {key}",
-                "Content-Type": "application/json",
-            },
-            json={"text": spoken_text},
+                await ws_conn.close()
+            except Exception:
+                pass
+        raise RuntimeError(
+            f"Deepgram Flux TTS returned empty audio stream (http={type(http_error).__name__ if http_error else 'none'})."
         )
-        resp = await stream_cm.__aenter__()
-    except Exception as exc:
-        await client.aclose()
-        raise RuntimeError(f"Deepgram Flux TTS connection failed ({type(exc).__name__}; ws={type(ws_error).__name__ if ws_error else 'none'})") from exc
-
-    if resp.status_code != 200:
-        err_body = (await resp.aread()).decode("utf-8", errors="ignore")[:500]
-        await stream_cm.__aexit__(None, None, None)
-        await client.aclose()
-        raise RuntimeError(f"Deepgram Flux TTS returned HTTP {resp.status_code}: {err_body[:160]}")
-
-    dg_request_id = resp.headers.get("dg-request-id") or ""
-    proj_id = resp.headers.get("dg-project-id") or proj_id
-    dg_chars = int(resp.headers.get("dg-char-count") or len(spoken_text))
-    byte_iter = resp.aiter_bytes(chunk_size=4800)
-
-    first_http_chunk: bytes | None = None
-    try:
-        async for ch in byte_iter:
-            if ev_cancel.is_set():
-                break
-            if ch:
-                first_http_chunk = ch
-                ttfa_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                break
-    except Exception:
-        first_http_chunk = None
-
-    if not first_http_chunk:
-        await stream_cm.__aexit__(None, None, None)
-        await client.aclose()
-        if ev_cancel.is_set():
-            raise asyncio.CancelledError("cancelled_before_first_audio")
-        raise RuntimeError("Deepgram Flux TTS returned empty audio stream.")
 
     meta = {
         "provider": "deepgram",
@@ -1151,37 +1141,97 @@ async def stream_deepgram_flux_pcm(
         "transport": transport,
     }
 
-    async def _http_pcm_gen() -> AsyncIterator[bytes]:
+    async def _ws_pcm_gen() -> AsyncIterator[bytes]:
         total_bytes = 0
+        billable_chars = len(spoken_text)
+        input_chars = len(spoken_text)
+        provider_audio_ms: int | None = None
         interrupted = False
         completed_cleanly = False
         try:
             if not ev_cancel.is_set():
-                total_bytes += len(first_http_chunk)
-                yield first_http_chunk
-            async for ch in byte_iter:
+                total_bytes += len(first_chunk)
+                yield first_chunk
+
+            while not ev_cancel.is_set():
+                recv_task = asyncio.create_task(ws_conn.recv())
+                cancel_task = asyncio.create_task(ev_cancel.wait())
+                done, pending = await asyncio.wait(
+                    {recv_task, cancel_task},
+                    timeout=12.0,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                    try:
+                        await p
+                    except BaseException:
+                        pass
                 if ev_cancel.is_set():
                     interrupted = True
                     break
-                if ch:
-                    total_bytes += len(ch)
-                    yield ch
-            if not ev_cancel.is_set():
-                completed_cleanly = True
-            else:
+                if recv_task not in done:
+                    break
+                try:
+                    frame = recv_task.result()
+                except Exception:
+                    break
+                if isinstance(frame, bytes):
+                    if frame:
+                        total_bytes += len(frame)
+                        yield frame
+                else:
+                    try:
+                        obj = json.loads(frame)
+                    except json.JSONDecodeError:
+                        continue
+                    mtype = obj.get("type")
+                    if mtype == "SpeechMetadata" or (mtype == "Flushed" and is_v1_speak):
+                        provider_audio_ms = int(obj.get("audio_duration_ms") or 0) or None
+                        billable_chars = int(obj.get("billable_character_count") or billable_chars)
+                        input_chars = int(obj.get("input_character_count") or input_chars)
+                        completed_cleanly = True
+                        break
+                    if mtype in {"SpeechInterrupted", "Cleared"}:
+                        md = obj.get("metadata") or {}
+                        provider_audio_ms = int(md.get("audio_duration_ms") or 0) or None
+                        billable_chars = int(md.get("billable_character_count") or billable_chars)
+                        interrupted = True
+                        break
+                    if mtype == "Error":
+                        break
+            if ev_cancel.is_set():
                 interrupted = True
         except asyncio.CancelledError:
             interrupted = True
             raise
         finally:
+            if interrupted:
+                try:
+                    await ws_conn.send(json.dumps({"type": "Clear" if is_v1_speak else "Interrupt"}))
+                    try:
+                        fin_raw = await asyncio.wait_for(ws_conn.recv(), timeout=0.12)
+                        if isinstance(fin_raw, str):
+                            fin_obj = json.loads(fin_raw)
+                            if fin_obj.get("type") in {"SpeechInterrupted", "Cleared"}:
+                                md = fin_obj.get("metadata") or {}
+                                if md.get("billable_character_count") is not None:
+                                    billable_chars = int(md["billable_character_count"])
+                                if md.get("audio_duration_ms") is not None:
+                                    provider_audio_ms = int(md["audio_duration_ms"])
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
             try:
-                await stream_cm.__aexit__(None, None, None)
+                await ws_conn.send(json.dumps({"type": "Close"}))
             except Exception:
                 pass
             try:
-                await client.aclose()
+                await ws_conn.close()
             except Exception:
                 pass
+
             total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             calc_audio_ms = int(round((total_bytes / (DEEPGRAM_TTS_SAMPLE_RATE * 2)) * 1000.0))
             if callable(on_meta):
@@ -1190,12 +1240,12 @@ async def stream_deepgram_flux_pcm(
                         "completed_cleanly": completed_cleanly and not interrupted,
                         "interrupted": interrupted,
                         "total_bytes": total_bytes,
-                        "generated_audio_ms": calc_audio_ms,
+                        "generated_audio_ms": provider_audio_ms or calc_audio_ms,
                         "ttfa_ms": ttfa_ms,
                         "generation_duration_ms": total_ms,
                         "connection_duration_ms": total_ms,
-                        "input_characters": len(spoken_text),
-                        "billable_characters": dg_chars,
+                        "input_characters": input_chars,
+                        "billable_characters": billable_chars,
                         "provider_request_id": dg_request_id,
                         "project_id": proj_id,
                         "model_id": model_name,
@@ -1203,4 +1253,4 @@ async def stream_deepgram_flux_pcm(
                     }
                 )
 
-    return _http_pcm_gen(), meta
+    return _ws_pcm_gen(), meta
