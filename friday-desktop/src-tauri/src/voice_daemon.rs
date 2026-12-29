@@ -419,11 +419,47 @@ pub fn probe_windows_active_mic_sessions(game_mode_active: bool) -> VoicePrivacy
     }
 }
 
+struct OwnedDaemonChild(Mutex<Option<Child>>);
+
+impl OwnedDaemonChild {
+    fn kill_and_wait(&self) {
+        if let Ok(mut guard) = self.0.lock() {
+            if let Some(mut ch) = guard.take() {
+                #[cfg(target_os = "windows")]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let killed = Command::new("taskkill")
+                        .args(["/PID", &ch.id().to_string(), "/T", "/F"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .status();
+                    if !matches!(killed, Ok(s) if s.success()) {
+                        let _ = ch.kill();
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = ch.kill();
+                }
+                let _ = ch.wait();
+            }
+        }
+    }
+}
+
+impl Drop for OwnedDaemonChild {
+    fn drop(&mut self) {
+        self.kill_and_wait();
+    }
+}
+
 #[derive(Clone)]
 pub struct VoiceDaemonBridge {
     client: reqwest::Client,
     sse_gen: Arc<AtomicU64>,
-    child: Arc<Mutex<Option<Child>>>,
+    child: Arc<OwnedDaemonChild>,
 }
 
 impl VoiceDaemonBridge {
@@ -436,7 +472,7 @@ impl VoiceDaemonBridge {
         Self {
             client,
             sse_gen: Arc::new(AtomicU64::new(0)),
-            child: Arc::new(Mutex::new(None)),
+            child: Arc::new(OwnedDaemonChild(Mutex::new(None))),
         }
     }
 
@@ -553,7 +589,7 @@ impl VoiceDaemonBridge {
     }
 
     pub fn log_child_exit_if_any(&self) {
-        if let Ok(mut guard) = self.child.lock() {
+        if let Ok(mut guard) = self.child.0.lock() {
             if let Some(ref mut ch) = *guard {
                 if let Ok(Some(status)) = ch.try_wait() {
                     let pid = ch.id();
@@ -568,7 +604,7 @@ impl VoiceDaemonBridge {
     }
 
     pub fn ensure_started(&self, wake_phrase: &str, silence_timeout_s: f32) -> bool {
-        let mut guard = match self.child.lock() {
+        let mut guard = match self.child.0.lock() {
             Ok(g) => g,
             Err(_) => return false,
         };
@@ -733,29 +769,7 @@ impl VoiceDaemonBridge {
     }
 
     fn kill_owned_child_only(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut ch) = guard.take() {
-                #[cfg(target_os = "windows")]
-                {
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    let killed = Command::new("taskkill")
-                        .args(["/PID", &ch.id().to_string(), "/T", "/F"])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .status();
-                    if !matches!(killed, Ok(s) if s.success()) {
-                        let _ = ch.kill();
-                    }
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let _ = ch.kill();
-                }
-                let _ = ch.wait();
-            }
-        }
+        self.child.kill_and_wait();
     }
 
     pub fn shutdown(&self) {
@@ -1478,12 +1492,6 @@ impl VoiceDaemonBridge {
     }
 }
 
-impl Drop for VoiceDaemonBridge {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1573,5 +1581,21 @@ mod tests {
         assert!(!is_daemon_health_current(&h));
         h.daemon_version = EXPECTED_DAEMON_VERSION.to_string();
         assert!(is_daemon_health_current(&h));
+    }
+
+    #[test]
+    fn dropping_cloned_bridge_never_stops_sse_or_kills_shared_owner() {
+        let owner = VoiceDaemonBridge::new();
+        owner.sse_gen.store(1, Ordering::SeqCst); // Simulate active SSE listener
+        let strong_before = Arc::strong_count(&owner.child);
+        {
+            // Mirrors `let daemon = state.voice_daemon.clone(); tokio::spawn(async move { ... });`
+            let cloned = owner.clone();
+            assert_eq!(Arc::strong_count(&owner.child), strong_before + 1);
+            drop(cloned);
+        }
+        assert_eq!(Arc::strong_count(&owner.child), strong_before);
+        // CRITICAL regression check: dropping a clone MUST NOT call shutdown()/stop_event_stream()!
+        assert_eq!(owner.sse_gen.load(Ordering::SeqCst), 1);
     }
 }

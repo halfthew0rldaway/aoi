@@ -599,6 +599,15 @@ def test_youtube_chrome_search_and_play_plus_fuzzy_spotify_gsmtc() -> None:
     assert r_play.matched is True and r_play.intent == "media_play"
     assert r_play.explicit_app == "YouTube" and r_play.entity == "Alkatiri"
 
+    # Exact live transcript with sentence punctuation & trailing "on Chrome" + "first song"
+    r_play_sent = ContextualTargetResolver.interpret(
+        "Search Alkateri on YouTube on Chrome. Then play the first song.",
+        app_context=ApplicationContext(),
+        entity_context=EntityContext(),
+    )
+    assert r_play_sent.matched is True and r_play_sent.intent == "media_play"
+    assert r_play_sent.explicit_app == "YouTube" and r_play_sent.entity == "Alkateri"
+
     r_id_play = ContextualTargetResolver.interpret(
         "Buka Chrome dan putar Alkateri di YouTube",
         app_context=ApplicationContext(),

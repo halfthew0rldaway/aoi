@@ -709,9 +709,10 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
             </span>
             <div className="fd-row-gap" style={{ gap: 6 }}>
               <span className="fd-ms-card-state">
-                {voiceSnap.activeTasks.length > 0
-                  ? `${voiceSnap.activeTasks.length} running`
-                  : `${timelineTasks.length} recent`}
+                {(() => {
+                  const liveCount = voiceSnap.activeTasks.filter((t) => !TERMINAL_TASK_STATUSES.has(t.status)).length;
+                  return liveCount > 0 ? `${liveCount} running` : `${timelineTasks.length} recent`;
+                })()}
               </span>
               {onClearTasks && timelineTasks.length > 0 && (() => {
                 const hasFinishedTasks = timelineTasks.some((t) => TERMINAL_TASK_STATUSES.has(t.status));

@@ -798,16 +798,19 @@ _COMPOUND_WORD_WRITE_RE = re.compile(
 )
 _COMPOUND_YOUTUBE_SEARCH_PLAY_RE = re.compile(
     r"^\s*(?:(?:please|tolong|now|actually|can\s+you|could\s+you)[,.\s]+)*"
-    r"(?:(?:open|launch|start|buka|bukain)\s+(?:(google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser)\s+(?:and|dan|lalu|terus|,?\s*then)\s+)?"
-    r"(?:(?:search(?:\s+for)?|cari|look\s+up)\s+(.+?)\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt)\s+(?:and|dan|lalu|terus|,?\s*then)\s+(?:play(?:\s+it|\s+that|\s+the\s+(?:first|top)\s+(?:one|video|result))?|putar(?:\s+yang\s+pertama)?|mainkan)"
-    r"|(?:search\s+and\s+play|play|put\s+on|putar|putarin|mainkan|setel(?:\s+lagu)?)\s+(.+?)\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt))\s*[.!?]*$",
+    r"(?:(?:open|launch|start|buka|bukain)\s+(?:(google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser)(?:[.,;]\s*|\s+)(?:and|dan|lalu|terus|then|kemudian)\s+)?"
+    r"(?:(?:search(?:\s+for)?|cari|look\s+up)\s+(.+?)\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt)(?:\s+(?:on|in|di)\s+(?:(?:google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser))?(?:[.,;]\s*|\s+)(?:and|dan|lalu|terus|then|kemudian)\s+(?:play(?:\s+it|\s+that|\s+the\s+(?:first|1st|top)\s+(?:one|video|result|song|track|lagu))?|putar(?:\s+yang\s+pertama)?|mainkan(?:\s+yang\s+pertama)?)"
+    r"|(?:search\s+and\s+play|play|put\s+on|putar|putarin|mainkan|setel(?:\s+lagu)?)\s+(.+?)\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt)(?:\s+(?:on|in|di)\s+(?:(?:google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser))?)\s*[.!?]*$",
     re.IGNORECASE,
 )
 _COMPOUND_BROWSER_SEARCH_RE = re.compile(
     r"^\s*(?:(?:please|tolong|now|actually|can\s+you|could\s+you)[,.\s]+)*(?:open|launch|start|buka|bukain)\s+(?:(google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser)\s+(?:and|dan|lalu|terus|,?\s*then)\s+(?:search(?:\s+(?:the\s+web|online|google))?(?:\s+for)?|look\s+up|google|find|cari(?:\s+lagu)?)\s+(.+?)\s*[.!?]*$",
     re.IGNORECASE,
 )
-_ON_YOUTUBE_TAIL_RE = re.compile(r"\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt)\s*$", re.IGNORECASE)
+_ON_YOUTUBE_TAIL_RE = re.compile(
+    r"\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt)(?:\s+(?:on|in|di)\s+(?:(?:google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser))?\s*$",
+    re.IGNORECASE,
+)
 _YT_PLAY_FOLLOWUP_RE = re.compile(
     r"^\s*(?:(?:please|tolong|now|ok(?:ay)?|yeah|yes)[,.\s]+)*(?:play|open|putar|putarin|mainkan)\s+(?:it|that|this|the\s+video|the\s+song|the\s+(first|1st|top|second|2nd|third|3rd|fourth|4th)(?:\s+(?:one|video|result|song|link))?|yang\s+(pertama|kedua|ketiga))\s*[.!?]*$",
     re.IGNORECASE,
