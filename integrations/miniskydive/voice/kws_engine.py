@@ -30,12 +30,17 @@ def resolve_models_root() -> Path:
         p = Path(env_dir)
         if p.is_dir():
             return p
+    kws_name = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
     local_root = Path(__file__).resolve().parents[1] / ".runtime" / "models"
-    if local_root.is_dir():
-        return local_root
-    # Shared sibling worktree fallback (avoids duplicating ~340 MB of ONNX models on disk)
     repo_parent = Path(__file__).resolve().parents[4]
     sibling_root = repo_parent / "aoi-miniskydive" / "integrations" / "miniskydive" / ".runtime" / "models"
+    # Never let an empty/partial local models dir (e.g. holding only silero_vad.onnx) shadow the sibling KWS dir
+    if (local_root / kws_name).is_dir():
+        return local_root
+    if (sibling_root / kws_name).is_dir():
+        return sibling_root
+    if local_root.is_dir():
+        return local_root
     if sibling_root.is_dir():
         return sibling_root
     return local_root

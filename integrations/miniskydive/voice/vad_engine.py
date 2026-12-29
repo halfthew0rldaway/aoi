@@ -18,7 +18,19 @@ _LOG = logging.getLogger("friday.miniskydive.vad")
 
 SAMPLE_RATE = 16000
 WINDOW_SAMPLES = 512  # 32ms @ 16kHz — matches Silero VAD & daemon FRAME_SAMPLES
-DEFAULT_SILERO_VAD_MODEL = Path(__file__).resolve().parents[1] / ".runtime" / "models" / "silero_vad.onnx"
+_LOCAL_SILERO_MODEL = Path(__file__).resolve().parents[1] / ".runtime" / "models" / "silero_vad.onnx"
+_SIBLING_SILERO_MODEL = (
+    Path(__file__).resolve().parents[4]
+    / "aoi-miniskydive"
+    / "integrations"
+    / "miniskydive"
+    / ".runtime"
+    / "models"
+    / "silero_vad.onnx"
+)
+DEFAULT_SILERO_VAD_MODEL = (
+    _LOCAL_SILERO_MODEL if _LOCAL_SILERO_MODEL.is_file() else _SIBLING_SILERO_MODEL
+)
 _MAX_CONSECUTIVE_ERRORS = 3
 
 
