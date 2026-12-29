@@ -785,11 +785,11 @@ class ContextualIntentResult:
 
 
 _EXPLICIT_APP_CLAUSE_RE = re.compile(
-    r"\b(?:on|in|using|via|with|through|to)\s+(spotify|youtube\s+music|youtube|yt|google\s+chrome|chrome|edge|firefox|discord|vs\s*code|visual\s+studio\s+code|vlc|steam|notion|microsoft\s+word|ms\s+word|word)\b",
+    r"\b(?:on|in|using|via|with|through|to|di|pakai)\s+(spotify|youtube\s+music|youtube|yt|google\s+chrome|chrome|edge|firefox|discord|vs\s*code|visual\s+studio\s+code|vlc|steam|notion|microsoft\s+word|ms\s+word|word)\b",
     re.IGNORECASE,
 )
 _COMPOUND_SPOTIFY_PLAY_RE = re.compile(
-    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:open|launch|start)\s+(spotify|youtube\s+music|youtube)\s+(?:and|,?\s*then)\s+(?:play|put\s+on|listen\s+to)\s+(.+?)\s*[.!?]*$",
+    r"^\s*(?:(?:please|tolong|now|can\s+you|could\s+you)\s+)*(?:open|launch|start|buka|bukain|bukakan)\s+(spotify|youtube\s+music|youtube)\s+(?:and|dan|lalu|terus|,?\s*then)\s+(?:play|put\s+on|listen\s+to|putar|putarin|mainkan|setel(?:\s+lagu)?)\s+(.+?)\s*[.!?]*$",
     re.IGNORECASE,
 )
 _COMPOUND_WORD_WRITE_RE = re.compile(
@@ -869,16 +869,16 @@ _MEDIA_STATUS_RE = re.compile(
     re.IGNORECASE,
 )
 _PLAY_MEDIA_RE = re.compile(
-    r"^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|please|can\s+you|could\s+you)[,.\s]+)*"
-    r"(?:play|put\s+on|listen\s+to|queue)\s+(.+?)\s*[.!?]*$",
+    r"^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|please|tolong|can\s+you|could\s+you)[,.\s]+)*"
+    r"(?:play|put\s+on|listen\s+to|queue|putar|putarin|mainkan|setel(?:\s+lagu)?)\s+(.+?)\s*[.!?]*$",
     re.IGNORECASE,
 )
 _MEDIA_CONTROL_RE = re.compile(
-    r"^\s*(?:(?:please|can\s+you|could\s+you|ok(?:ay)?)[,.\s]+)*"
-    r"(?:(skip(?:\s+(?:this|that|it|song|track))?|next(?:\s+(?:song|track|one))?)|"
-    r"(previous(?:\s+(?:song|track|one))?|go\s+back(?:\s+a\s+(?:song|track))?|play\s+the\s+previous\s+one)|"
-    r"(pause(?:\s+(?:it|this|that|the\s+music|spotify|playback))?)|"
-    r"(resume(?:\s+(?:it|this|that|the\s+music|spotify|playback))?|unpause(?:\s+(?:it|the\s+music))?))\s*[.!?]*$",
+    r"^\s*(?:(?:please|tolong|can\s+you|could\s+you|ok(?:ay)?)[,.\s]+)*"
+    r"(?:(skip(?:\s+(?:this|that|it|song|track))?|next(?:\s+(?:song|track|one))?|ganti\s+lagu|lagu\s+berikutnya)|"
+    r"(previous(?:\s+(?:song|track|one))?|go\s+back(?:\s+a\s+(?:song|track))?|play\s+the\s+previous\s+one|lagu\s+sebelumnya)|"
+    r"(pause(?:\s+(?:it|this|that|the\s+music|spotify|playback|lagu(?:nya)?|musik(?:nya)?))?|jeda(?:\s+(?:lagu(?:nya)?|musik(?:nya)?))?)|"
+    r"(resume(?:\s+(?:it|this|that|the\s+music|spotify|playback|lagu(?:nya)?|musik(?:nya)?))?|unpause(?:\s+(?:it|the\s+music))?|lanjut(?:kan)?(?:\s+(?:lagu(?:nya)?|musik(?:nya)?))?))\s*[.!?]*$",
     re.IGNORECASE,
 )
 _VOLUME_NATURAL_RE = re.compile(
@@ -889,8 +889,8 @@ _VOLUME_NATURAL_RE = re.compile(
     re.IGNORECASE,
 )
 _OPEN_NOW_RE = re.compile(
-    r"^\s*(?:(?:actually|wait|no|instead|now|ok(?:ay)?|alright|next|please|can\s+you|could\s+you)[,.\s]+)*"
-    r"(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:instead|please|now|for\s+me))*\s*[.!?]*$",
+    r"^\s*(?:(?:actually|wait|no|instead|now|ok(?:ay)?|alright|next|please|tolong|can\s+you|could\s+you)[,.\s]+)*"
+    r"(?:open|launch|start|switch\s+to|focus|buka|bukain|bukakan|pindah\s+ke)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:instead|please|now|for\s+me|dong|ya))*\s*[.!?]*$",
     re.IGNORECASE,
 )
 _PRONOUN_LATEST_ALBUM_RE = re.compile(

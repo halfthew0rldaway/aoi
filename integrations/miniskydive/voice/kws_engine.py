@@ -361,6 +361,13 @@ class SherpaOnnxWakeWordEngine:
             return False
         try:
             if self._spotter is not None:
+                if self._stream is not None:
+                    try:
+                        # Reuse existing C++ stream instead of churning allocations on every turn
+                        self._spotter.reset_stream(self._stream)
+                        return True
+                    except Exception:
+                        pass
                 self._stream = self._spotter.create_stream()
                 return True
             return False

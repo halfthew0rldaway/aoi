@@ -1255,7 +1255,7 @@ describe("FridayVoiceController active-turn blink guard", () => {
     expect(cmdSpy).not.toHaveBeenCalledWith("/control/emergency-stop", expect.anything());
   });
 
-  it("command mode /api/chat/stream casual reply immediately rearms wake word (keep_listening=false)", async () => {
+  it("command mode /api/chat/stream reply transitions straight to follow-up listening (keep_listening=true)", async () => {
     const ctrl = new FridayVoiceController({
       ...DEFAULT_SETTINGS,
       aoiBaseUrl: "https://aoi.example.test",
@@ -1287,18 +1287,19 @@ describe("FridayVoiceController active-turn blink guard", () => {
     vi.spyOn(internal, "playStreamedGeminiTts").mockResolvedValue({ ok: true, fallbackToBatch: false });
 
     await internal.executeInterpretedUtterance("just say hello", internal.generation, 0.99);
-    expect(internal.lastTurnWasConversational).toBe(false);
-
+    // Simulate stream `done` event clearing activeReqId before final TTS playback finishes
+    (internal as unknown as { activeReqId: string | null }).activeReqId = null;
     internal.enqueueSpeak("Hey Bleu!", internal.generation, "hello-s1");
     await vi.waitFor(() => {
       expect(cmdSpy).toHaveBeenCalledWith(
         "/control/speaking",
         expect.objectContaining({
           speaking: false,
-          keep_listening: false,
+          keep_listening: true,
         }),
       );
     });
+    expect(ctrl.getSnapshot().state).toBe("listening");
     ctrl.dispose();
   });
 });

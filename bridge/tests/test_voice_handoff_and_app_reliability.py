@@ -520,3 +520,40 @@ def test_phantom_deepgram_vad_does_not_reset_silence_timer_and_stop_listening_no
     core.stop_listening()
     assert emitted.count("session_ended") == 1
     assert core._state == "wake_listening"
+
+
+def test_multilingual_indonesian_english_nova3_and_commands() -> None:
+    """Deepgram Nova-3 defaults to multi with id+en hints, includes Alkateri keyterm,
+    and Indonesian app/music commands route natively to Spotify/Windows."""
+    from bridge.deepgram_voice import build_deepgram_keyterms, build_deepgram_listen_params
+
+    for lang_in in ("multi", "auto", "id"):
+        params = build_deepgram_listen_params(language=lang_in, streaming=True)
+        assert ("language", "multi") in params
+        assert ("language_hint", "id") in params
+        assert ("language_hint", "en") in params
+
+    en_params = build_deepgram_listen_params(language="en-US", streaming=True)
+    assert ("language", "en-US") in en_params
+    assert all(k != "language_hint" for k, _ in en_params)
+    assert "Alkateri" in build_deepgram_keyterms()
+
+    c_open = ContextualTargetResolver.interpret(
+        "Buka Spotify", app_context=ApplicationContext(), entity_context=EntityContext()
+    )
+    assert c_open.matched is True and c_open.intent == "app_launch"
+    assert c_open.target is not None and c_open.target.target_app == "Spotify"
+
+    c_play = ContextualTargetResolver.interpret(
+        "Putar Alkateri di Spotify", app_context=ApplicationContext(), entity_context=EntityContext()
+    )
+    assert c_play.matched is True and c_play.intent == "media_play"
+    assert c_play.target is not None and c_play.target.target_app == "Spotify"
+    assert "alkateri" in c_play.entity.lower()
+
+    c_comp = ContextualTargetResolver.interpret(
+        "Buka Spotify dan putar Alkateri", app_context=ApplicationContext(), entity_context=EntityContext()
+    )
+    assert c_comp.matched is True and c_comp.intent == "media_play"
+    assert c_comp.ensure_launch_app == "Spotify"
+    assert "alkateri" in c_comp.entity.lower()

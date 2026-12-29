@@ -86,11 +86,11 @@ class DeepgramNova3DaemonASR:
         *,
         on_event: Callable[[dict[str, Any]], None] | None = None,
         endpointing_ms: int | None = None,
-        language: str = "en-US",
+        language: str | None = None,
     ) -> None:
         self._on_event = on_event
         self._endpointing_ms = endpointing_ms or get_deepgram_endpointing_ms()
-        self._language = language or "en-US"
+        self._language = language or get_voice_provider_status().get("deepgram_stt_language") or "multi"
         self._keyterms: list[str] = build_deepgram_keyterms()
         self._aoi_base_url: str = ""
         self._aoi_token: str = ""
@@ -272,7 +272,7 @@ class DeepgramNova3DaemonASR:
         api_key = get_deepgram_api_key()
         with self._lock:
             ep_ms = self._endpointing_ms
-            lang = self._language
+            lang = self._language or get_voice_provider_status().get("deepgram_stt_language") or "multi"
             terms = list(self._keyterms)
             acc = self._acc
 

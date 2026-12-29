@@ -493,7 +493,7 @@ _MUSIC_PHONETIC_NORMALIZATIONS: tuple[tuple[re.Pattern[str], str, str], ...] = (
 )
 
 _OPEN_CMD_RE = re.compile(
-    r"^(?P<prefix>(?:(?:hey\s+friday|friday)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?)(?P<entity>[^,.!?]+?)(?P<suffix>(?:\s+(?:please|now|for\s+me|and(?:\s+.+)?|or(?:\s+.+)?|then(?:\s+.+)?|to|for|with|in|on))?[.,!?]*)$",
+    r"^(?P<prefix>(?:(?:hey\s+friday|friday)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+|tolong\s+)?(?:open|launch|start|switch\s+to|focus|buka|bukain|bukakan|pindah\s+ke)\s+(?:up\s+)?)(?P<entity>[^,.!?]+?)(?P<suffix>(?:\s+(?:please|now|for\s+me|dong|ya|and(?:\s+.+)?|dan(?:\s+.+)?|lalu(?:\s+.+)?|terus(?:\s+.+)?|or(?:\s+.+)?|then(?:\s+.+)?|to|for|with|in|on|di))?[.,!?]*)$",
     re.IGNORECASE,
 )
 
@@ -503,7 +503,7 @@ _CONSEQUENTIAL_CMD_RE = re.compile(
 )
 
 _PLAY_CMD_RE = re.compile(
-    r"^(?P<prefix>(?:(?:yeah|yes|sure|ok(?:ay)?)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+)?(?:play|put\s+on|listen\s+to|find(?:\s+an?|\s+the)?)\s+)(?P<entity>.+)$",
+    r"^(?P<prefix>(?:(?:yeah|yes|sure|ok(?:ay)?)[,.\s]+)?(?:(?:could|can|would)\s+you\s+|please\s+|tolong\s+)?(?:play|put\s+on|listen\s+to|find(?:\s+an?|\s+the)?|putar|putarin|mainkan|setel(?:\s+lagu)?)\s+)(?P<entity>.+)$",
     re.IGNORECASE,
 )
 

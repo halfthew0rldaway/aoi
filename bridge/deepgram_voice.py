@@ -48,7 +48,7 @@ DEEPGRAM_SPEAK_V2_WS_URL = "wss://api.deepgram.com/v2/speak"
 DEEPGRAM_SPEAK_V2_HTTP_URL = "https://api.deepgram.com/v2/speak"
 
 DEEPGRAM_STT_MODEL_DEFAULT = "nova-3"
-DEEPGRAM_STT_LANGUAGE_DEFAULT = "en-US"
+DEEPGRAM_STT_LANGUAGE_DEFAULT = "multi"
 DEEPGRAM_ENDPOINTING_MS_DEFAULT = 350
 DEEPGRAM_UTTERANCE_END_MS_DEFAULT = 1100
 DEEPGRAM_TTS_SAMPLE_RATE = 24000
@@ -380,6 +380,7 @@ _CORE_AOI_KEYTERMS: tuple[str, ...] = (
     "VALORANT",
     "Steam",
     "Alkaline Trio",
+    "Alkateri",
     "Deepgram",
     "Nova-3",
     "PocketDock",
@@ -468,16 +469,21 @@ def build_deepgram_listen_params(
     st = get_voice_provider_status()
     eff_model = (model or st["deepgram_stt_model"] or DEEPGRAM_STT_MODEL_DEFAULT).strip()
     eff_lang = (language or st["deepgram_stt_language"] or DEEPGRAM_STT_LANGUAGE_DEFAULT).strip()
-    # Map legacy browser/Bridge locale hints to Nova-3 language
-    if eff_lang.lower() in {"auto", "en", "en-gb", "en-us"}:
-        eff_lang = "en-US"
-    elif eff_lang.lower().startswith("id"):
+    # Default "multi" + id/en hints enables seamless English + Indonesian code-switching (e.g. "play Alkateri").
+    # Explicit "en-US" / "en" / "en-GB" stays monolingual English when requested.
+    lang_low = eff_lang.lower()
+    lang_hints: list[str] = []
+    if lang_low in {"auto", "multi", "id", "id-id", "en-id", "id-en"} or lang_low.startswith("id"):
         eff_lang = "multi"
+        lang_hints = ["id", "en"]
+    elif lang_low in {"en", "en-gb", "en-us"}:
+        eff_lang = "en-US"
 
     eff_ep = max(150, min(2000, int(endpointing_ms if endpointing_ms is not None else st["deepgram_endpointing_ms"])))
     params: list[tuple[str, str]] = [
         ("model", eff_model),
         ("language", eff_lang),
+        *[("language_hint", h) for h in lang_hints],
         ("smart_format", "true"),
         ("punctuate", "true"),
     ]

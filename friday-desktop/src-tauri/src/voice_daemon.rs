@@ -552,6 +552,21 @@ impl VoiceDaemonBridge {
         is_port_open(VOICE_DAEMON_PORT)
     }
 
+    pub fn log_child_exit_if_any(&self) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(ref mut ch) = *guard {
+                if let Ok(Some(status)) = ch.try_wait() {
+                    let pid = ch.id();
+                    Self::append_supervisor_log(&format!(
+                        "daemon_child_exited pid={pid} status={status:?} code={:?}",
+                        status.code()
+                    ));
+                    *guard = None;
+                }
+            }
+        }
+    }
+
     pub fn ensure_started(&self, wake_phrase: &str, silence_timeout_s: f32) -> bool {
         let mut guard = match self.child.lock() {
             Ok(g) => g,

@@ -3768,6 +3768,30 @@ def main() -> None:
         probe.close()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    import atexit
+    import faulthandler
+    import sys as _sys
+
+    try:
+        # Capture exact C/Python thread stacks on native segfaults/aborts directly in voice_daemon.log
+        faulthandler.enable(file=_sys.stderr, all_threads=True)
+    except Exception:
+        pass
+    atexit.register(lambda: _LOG.info("daemon_atexit pid=%d", os.getpid()))
+    _prev_excepthook = _sys.excepthook
+
+    def _log_unhandled(exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        _LOG.error("daemon_unhandled_exception type=%s val=%s", exc_type, exc_val, exc_info=(exc_type, exc_val, exc_tb))
+        _prev_excepthook(exc_type, exc_val, exc_tb)
+
+    _sys.excepthook = _log_unhandled
+    threading.excepthook = lambda args: _LOG.error(
+        "daemon_thread_exception thread=%s type=%s val=%s",
+        getattr(args.thread, "name", "?"),
+        args.exc_type,
+        args.exc_value,
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
     cfg = VoiceDaemonConfig(
         wake_enabled=not args.wake_disabled,
         wake_phrase=wake_phrase,

@@ -3829,6 +3829,7 @@ pub fn run() {
 
                         if policy.wants_daemon {
                             if let Some(st) = sup_handle.try_state::<AppState>() {
+                                st.voice_daemon.log_child_exit_if_any();
                                 st.voice_daemon.start_event_stream(sup_handle.clone());
                                 let mut h_now = st.voice_daemon.health().await;
                                 let healthy = is_daemon_health_current(&h_now);

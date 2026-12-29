@@ -3733,15 +3733,18 @@ export class FridayVoiceController {
 
     const turnStillCurrent = lastGen === this.generation;
     const hasFinishedTurn = !this.activeReqId && turnStillCurrent;
-    // Separate task execution from wake-word readiness:
-    // Only stay in open Deepgram follow-up listening when genuinely waiting for user reply or in Chat mode.
-    // Completed commands immediately restore wake-word readiness (<50ms) so "Hey Friday" works right away!
+    // Keep follow-up listening hot right after completing a task or reply so chained commands
+    // ("Open Spotify" -> "Play Alkateri") work immediately without repeating "Hey Friday".
+    // Silent rooms close cleanly after silence_timeout_s (6.5s) and rearm wake in <1ms.
     const needsFollowUpListen =
       hasFinishedTurn &&
       (this.conversationClient.hasPendingApproval() ||
         this.conversationClient.isAwaitingContinuation() ||
         this.snapshot.state === "clarifying" ||
-        this.lastTurnWasConversational);
+        this.voiceMode === "conversation" ||
+        this.lastTurnWasConversational ||
+        this.snapshot.state === "speaking" ||
+        this.snapshot.state === "completed");
     const canFollowUpListen =
       needsFollowUpListen &&
       this.settings.permissions.microphone &&
@@ -4939,7 +4942,7 @@ export class FridayVoiceController {
         stableTranscript: stab.stableText,
         provisionalTranscript: stab.provisionalText,
         confidence: asrConf,
-        detectedLanguage: "en-US",
+        detectedLanguage: typeof evt.language === "string" && evt.language ? evt.language : "multi",
         engineUsed: typeof evt.provider === "string" ? evt.provider : "deepgram_nova3",
         preparedIntentLabel: previewSpeculativeIntent(evalText),
         correctionFeedback: partialCorrection,
