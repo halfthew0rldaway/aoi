@@ -100,6 +100,7 @@ class DeepgramNova3DaemonASR:
         self._connected = False
         self._connecting = False
         self._session_id = ""
+        self._conn_gen = 0
         self._pcm_q: queue.Queue[bytes | None] = queue.Queue(maxsize=240)
         self._stop_flag = threading.Event()
         self._cancel_flag = threading.Event()
@@ -179,6 +180,8 @@ class DeepgramNova3DaemonASR:
             self._stop_flag = threading.Event()
             self._cancel_flag = threading.Event()
             self._acc = DeepgramNova3TranscriptAccumulator()
+            self._conn_gen += 1
+            conn_gen = self._conn_gen
             self._active = True
             self._connecting = True
             self._connected = False
@@ -191,8 +194,8 @@ class DeepgramNova3DaemonASR:
 
             t = threading.Thread(
                 target=self._run_session_thread,
-                args=(session_id, reason, self._pcm_q, self._stop_flag, self._cancel_flag),
-                name=f"friday-dg-stt-{session_id[-6:]}",
+                args=(session_id, conn_gen, reason, self._pcm_q, self._stop_flag, self._cancel_flag),
+                name=f"friday-dg-stt-{session_id[-6:]}-{conn_gen}",
                 daemon=True,
             )
             self._worker_thread = t
@@ -249,19 +252,21 @@ class DeepgramNova3DaemonASR:
     def _run_session_thread(
         self,
         session_id: str,
+        conn_gen: int,
         reason: str,
         pcm_q: queue.Queue[bytes | None],
         stop_flag: threading.Event,
         cancel_flag: threading.Event,
     ) -> None:
         try:
-            asyncio.run(self._async_session(session_id, reason, pcm_q, stop_flag, cancel_flag))
+            asyncio.run(self._async_session(session_id, conn_gen, reason, pcm_q, stop_flag, cancel_flag))
         except Exception as exc:
             _LOG.warning("deepgram_stt_thread_error err=%s", exc)
 
     async def _async_session(
         self,
         session_id: str,
+        conn_gen: int,
         reason: str,
         pcm_q: queue.Queue[bytes | None],
         stop_flag: threading.Event,
@@ -315,7 +320,7 @@ class DeepgramNova3DaemonASR:
                 conn_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
                 should_abort_early = False
                 with self._lock:
-                    if stop_flag.is_set() or self._session_id != session_id:
+                    if stop_flag.is_set() or self._conn_gen != conn_gen:
                         should_abort_early = True
                     else:
                         self._connecting = False
@@ -371,7 +376,7 @@ class DeepgramNova3DaemonASR:
                 async def _receiver() -> None:
                     nonlocal dg_req_id, provider_dur_ms, first_partial_ms, final_chars
                     async for raw in ws:
-                        if stop_flag.is_set() or cancel_flag.is_set() or self._session_id != session_id:
+                        if stop_flag.is_set() or cancel_flag.is_set() or self._conn_gen != conn_gen:
                             break
                         if isinstance(raw, bytes):
                             continue
@@ -467,7 +472,7 @@ class DeepgramNova3DaemonASR:
                         pass
                     # Remote WS closed cleanly without raising while session was still active:
                     # notify daemon immediately so it never stays silently stuck in listening!
-                    if not stop_flag.is_set() and not cancel_flag.is_set() and self._session_id == session_id:
+                    if not stop_flag.is_set() and not cancel_flag.is_set() and self._conn_gen == conn_gen:
                         flushed = acc.flush_pending()
                         if flushed and flushed.full_utterance:
                             final_chars += len(flushed.full_utterance)
@@ -503,7 +508,7 @@ class DeepgramNova3DaemonASR:
                         )
                         return
 
-                if not cancel_flag.is_set() and not stop_flag.is_set() and self._session_id == session_id:
+                if not cancel_flag.is_set() and not stop_flag.is_set() and self._conn_gen == conn_gen:
                     flushed = acc.flush_pending()
                     if flushed and flushed.full_utterance:
                         final_chars += len(flushed.full_utterance)
@@ -532,7 +537,7 @@ class DeepgramNova3DaemonASR:
             self._last_error = f"{type(exc).__name__}: {str(exc)[:120]}"
             self.stats.last_error = self._last_error
             self.stats.sessions_errored += 1
-            if not stop_flag.is_set() and self._session_id == session_id:
+            if not stop_flag.is_set() and self._conn_gen == conn_gen:
                 self._dispatch(
                     {
                         "type": "provider_disconnected",
@@ -547,9 +552,9 @@ class DeepgramNova3DaemonASR:
             calc_audio_ms = int(round((audio_bytes_sent / 32000.0) * 1000.0))
             eff_audio_ms = provider_dur_ms or calc_audio_ms
             with self._lock:
-                # Only clear shared connection flags if this worker still owns the active session;
-                # prevents an older closing session from clobbering a freshly opened session!
-                if self._session_id == session_id:
+                # Only clear shared connection flags if this worker still owns the current generation;
+                # prevents an older closing WS with the same session_id from killing a fresh follow-up session!
+                if self._conn_gen == conn_gen:
                     self._connected = False
                     self._connecting = False
                     self._active = False
