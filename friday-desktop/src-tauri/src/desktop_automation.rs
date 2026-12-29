@@ -80,6 +80,8 @@ pub struct SpotifyPlayResult {
     pub gsmtc_verification_result: Option<String>,
     #[serde(default)]
     pub needs_ocr_fallback: bool,
+    #[serde(default)]
+    pub failed_stage: Option<String>,
     pub total_ms: u64,
 }
 
@@ -265,6 +267,8 @@ pub fn execute_word_action(
     }
 
     let text_b64 = base64::engine::general_purpose::STANDARD.encode(text.unwrap_or("").as_bytes());
+    let has_explicit_name = file_name.map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let explicit_name_flag = if has_explicit_name { "$true" } else { "$false" };
     let save_path = resolve_safe_word_save_path(file_name);
     let save_path_b64 = base64::engine::general_purpose::STANDARD
         .encode(save_path.to_string_lossy().as_bytes());
@@ -276,6 +280,7 @@ $ErrorActionPreference = 'Stop'
 $action = '{act}'
 $textUtf8 = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{text_b64}'))
 $savePath = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{save_path_b64}'))
+$hasExplicitName = {explicit_name_flag}
 $replaceMode = {replace_flag}
 
 function Out-JsonResult($obj) {{
@@ -317,28 +322,52 @@ try {{
   }}
 
   if ($action -eq 'write_text') {{
-    if ($word.Documents.Count -eq 0) {{
-      $null = $word.Documents.Add()
-    }}
-    $doc = $word.ActiveDocument
-    if ($replaceMode) {{
-      $doc.Content.Text = $textUtf8
-    }} else {{
-      $existing = [string]$doc.Content.Text
-      $sel = $word.Selection
-      if ($null -ne $sel) {{
-        $sel.EndKey(6) | Out-Null
-        if ($existing.Trim().Length -gt 0) {{
-          $sel.TypeParagraph()
+    $attempt = 0
+    $doneWrite = $false
+    $actual = ''
+    $doc = $null
+    while (-not $doneWrite -and $attempt -lt 2) {{
+      $attempt++
+      try {{
+        if ($word.Documents.Count -eq 0) {{
+          $null = $word.Documents.Add()
         }}
-        $sel.TypeText($textUtf8)
-      }} else {{
-        $doc.Content.InsertAfter($textUtf8)
+        $doc = $word.ActiveDocument
+        if ($replaceMode) {{
+          $doc.Content.Text = $textUtf8
+        }} else {{
+          $existing = [string]$doc.Content.Text
+          $sel = $word.Selection
+          if ($null -ne $sel) {{
+            $sel.EndKey(6) | Out-Null
+            if ($existing.Trim().Length -gt 0) {{
+              $sel.TypeParagraph()
+            }}
+            $sel.TypeText($textUtf8)
+          }} else {{
+            $doc.Content.InsertAfter($textUtf8)
+          }}
+        }}
+        $actual = ([string]$doc.Content.Text).Trim()
+        $doneWrite = $true
+      }} catch {{
+        if ($attempt -lt 2 -and ($_.Exception.Message -match 'RPC_E_CALL_REJECTED|0x80010001')) {{
+          Start-Sleep -Milliseconds 350
+        }} else {{
+          throw
+        }}
       }}
     }}
-    $actual = ([string]$doc.Content.Text).Trim()
-    $needle = $textUtf8.Trim()
-    $verified = ($needle.Length -eq 0) -or ($actual.Contains($needle))
+    function Normalize-WordText([string]$s) {{
+      if ($null -eq $s) {{ return '' }}
+      $n = $s.Replace("`r`n", "`r").Replace("`n", "`r")
+      $n = $n.Replace([char]0x2018, "'").Replace([char]0x2019, "'").Replace([char]0x201C, '"').Replace([char]0x201D, '"')
+      $n = $n.Replace([char]0x2013, '-').Replace([char]0x2014, '-')
+      return ($n -replace '\s+', ' ').Trim()
+    }}
+    $normActual = Normalize-WordText $actual
+    $normNeedle = Normalize-WordText $textUtf8
+    $verified = ($normNeedle.Length -eq 0) -or ($normActual.Contains($normNeedle))
     $preview = if ($actual.Length -gt 240) {{ $actual.Substring(0, 240) }} else {{ $actual }}
     Out-JsonResult @{{
       ok=$verified;
@@ -371,7 +400,7 @@ try {{
     }}
     $doc = $word.ActiveDocument
     $targetPath = [string]$doc.FullName
-    if ([string]::IsNullOrWhiteSpace($doc.Path)) {{
+    if ($hasExplicitName -or [string]::IsNullOrWhiteSpace($doc.Path)) {{
       $dir = [System.IO.Path]::GetDirectoryName($savePath)
       if ($dir -and -not (Test-Path $dir)) {{ New-Item -ItemType Directory -Path $dir -Force | Out-Null }}
       $word.DisplayAlerts = 0
@@ -473,7 +502,8 @@ try {{
     }
 }
 
-/// Focus a running application window by process/window name cleanly (restoring if minimized).
+/// Focus a running application window by process/window name cleanly via in-process Win32
+/// (`AttachThreadInput` + `SetForegroundWindow`, ~10ms with zero PowerShell spawn).
 pub fn focus_application_window(app_query: &str) -> DesktopAutoResult {
     let t0 = Instant::now();
     let clean = app_query.trim();
@@ -487,69 +517,177 @@ pub fn focus_application_window(app_query: &str) -> DesktopAutoResult {
             total_ms: t0.elapsed().as_millis() as u64,
         };
     }
-    let query_b64 = base64::engine::general_purpose::STANDARD.encode(clean.as_bytes());
-    let ps = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$q = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{query_b64}')).ToLowerInvariant()
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class WinFocus {{
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-}}
-"@
-$procs = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 }}
-$target = $procs | Where-Object {{
-  $_.ProcessName.ToLowerInvariant().Contains($q) -or $_.MainWindowTitle.ToLowerInvariant().Contains($q)
-}} | Select-Object -First 1
-if ($null -eq $target) {{
-  @{{ ok=$false; verified=$false; status='not_running'; message="Could not find an open window for $q." }} | ConvertTo-Json -Compress
-  exit 0
-}}
-$hwnd = $target.MainWindowHandle
-if ([WinFocus]::IsIconic($hwnd)) {{ [WinFocus]::ShowWindow($hwnd, 9) | Out-Null }}
-[WinFocus]::SetForegroundWindow($hwnd) | Out-Null
-Start-Sleep -Milliseconds 120
-$fg = [WinFocus]::GetForegroundWindow()
-$verified = ($fg -eq $hwnd)
-@{{ ok=$true; verified=$verified; status=$(if ($verified) {{ 'verified' }} else {{ 'completed' }}); message="Focused $($target.MainWindowTitle)."; targetWindow=$target.MainWindowTitle }} | ConvertTo-Json -Compress
-"#
-    );
 
-    match run_hidden_powershell(&ps) {
-        Ok(raw) => {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                DesktopAutoResult {
-                    ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
-                    verified: v.get("verified").and_then(|x| x.as_bool()).unwrap_or(false),
-                    status: v.get("status").and_then(|x| x.as_str()).unwrap_or("failed").to_string(),
-                    message: v.get("message").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                    target_window: v.get("targetWindow").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                    total_ms: t0.elapsed().as_millis() as u64,
-                }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+        let q = clean.to_ascii_lowercase();
+        let exe_alias = match q.as_str() {
+            "google chrome" | "chrome" => "chrome",
+            "microsoft edge" | "edge" | "msedge" => "msedge",
+            "mozilla firefox" | "firefox" => "firefox",
+            "microsoft word" | "word" | "ms word" => "winword",
+            "microsoft excel" | "excel" | "ms excel" => "excel",
+            "microsoft powerpoint" | "powerpoint" | "ppt" => "powerpnt",
+            "visual studio code" | "vscode" | "vs code" => "code",
+            "file explorer" | "explorer" => "explorer",
+            "windows settings" | "settings" => "applicationframehost",
+            _ => q.as_str(),
+        };
+
+        let windows = crate::window_manager::list_windows_detailed();
+        let target = windows
+            .iter()
+            .find(|w| w.exe_name.eq_ignore_ascii_case(exe_alias) && (exe_alias != "applicationframehost" || w.title.to_ascii_lowercase().contains("settings")))
+            .or_else(|| windows.iter().find(|w| w.exe_name.eq_ignore_ascii_case(&q)))
+            .or_else(|| windows.iter().find(|w| w.exe_name.to_ascii_lowercase().contains(&q)))
+            .or_else(|| windows.iter().find(|w| w.title.to_ascii_lowercase().contains(&q)))
+            .cloned();
+
+        let Some(win) = target else {
+            return DesktopAutoResult {
+                ok: false,
+                verified: false,
+                status: "not_running".to_string(),
+                message: format!("Could not find an open window for {clean}."),
+                target_window: None,
+                total_ms: t0.elapsed().as_millis() as u64,
+            };
+        };
+
+        let hwnd = HWND(win.hwnd as *mut _);
+        let focused = crate::window_manager::force_foreground_window(hwnd);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let verified = focused || unsafe { GetForegroundWindow() == hwnd };
+        DesktopAutoResult {
+            ok: verified || focused,
+            verified,
+            status: if verified { "verified".to_string() } else { "focus_denied".to_string() },
+            message: if verified {
+                format!("Focused {}.", win.title)
             } else {
-                DesktopAutoResult {
-                    ok: false,
-                    verified: false,
-                    status: "failed".to_string(),
-                    message: "Window focus check returned unexpected output.".to_string(),
-                    target_window: None,
-                    total_ms: t0.elapsed().as_millis() as u64,
-                }
-            }
+                format!("Found {}, but Windows kept another window focused.", win.title)
+            },
+            target_window: Some(win.title),
+            total_ms: t0.elapsed().as_millis() as u64,
         }
-        Err(e) => DesktopAutoResult {
+    }
+
+    #[cfg(not(windows))]
+    {
+        DesktopAutoResult {
             ok: false,
             verified: false,
-            status: "failed".to_string(),
-            message: format!("Failed to focus window: {e}"),
+            status: "unsupported".to_string(),
+            message: "Window focus is only supported on Windows.".to_string(),
             target_window: None,
             total_ms: t0.elapsed().as_millis() as u64,
-        },
+        }
+    }
+}
+
+/// Strictly allowlisted reversible browser navigation/tab shortcuts so browser commands
+/// ("go back", "new tab", "close tab", "next tab", "previous tab", "refresh") execute reliably
+/// without requiring Desktop Vision `direct_control` mode.
+pub fn is_allowlisted_browser_hotkey(keys: &[String]) -> bool {
+    let norm: Vec<String> = keys
+        .iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    let refs: Vec<&str> = norm.iter().map(|s| s.as_str()).collect();
+    matches!(
+        refs.as_slice(),
+        ["alt", "left"]
+            | ["alt", "right"]
+            | ["ctrl", "t"]
+            | ["ctrl", "w"]
+            | ["ctrl", "r"]
+            | ["ctrl", "tab"]
+            | ["ctrl", "shift", "tab"]
+            | ["ctrl", "l"]
+    )
+}
+
+/// Focus the intended browser (Chrome, Edge, or Firefox) and send an allowlisted
+/// reversible navigation/tab shortcut under `RustInputLeaseGuard`.
+pub fn run_browser_hotkey(target_app: &str, keys: &[String]) -> DesktopAutoResult {
+    let t0 = Instant::now();
+    if !is_allowlisted_browser_hotkey(keys) {
+        return DesktopAutoResult {
+            ok: false,
+            verified: false,
+            status: "blocked_hotkey".to_string(),
+            message: format!(
+                "Shortcut '{}' is not in the safe browser hotkey allowlist.",
+                keys.join("+")
+            ),
+            target_window: None,
+            total_ms: t0.elapsed().as_millis() as u64,
+        };
+    }
+    if crate::win_native::is_workstation_locked() {
+        return DesktopAutoResult {
+            ok: false,
+            verified: false,
+            status: "blocked_locked".to_string(),
+            message: "Workstation is locked — browser hotkey blocked.".to_string(),
+            target_window: None,
+            total_ms: t0.elapsed().as_millis() as u64,
+        };
+    }
+
+    let target = if target_app.trim().is_empty() {
+        "Google Chrome"
+    } else {
+        target_app.trim()
+    };
+    let focus = focus_application_window(target);
+    if !focus.ok {
+        return DesktopAutoResult {
+            ok: false,
+            verified: false,
+            status: focus.status,
+            message: focus.message,
+            target_window: focus.target_window,
+            total_ms: t0.elapsed().as_millis() as u64,
+        };
+    }
+
+    #[cfg(windows)]
+    {
+        match crate::window_manager::send_hotkey_keys(keys) {
+            Ok(()) => DesktopAutoResult {
+                ok: true,
+                verified: true,
+                status: "verified".to_string(),
+                message: format!("Sent {} to {}.", keys.join("+"), target),
+                target_window: focus.target_window,
+                total_ms: t0.elapsed().as_millis() as u64,
+            },
+            Err(err) => DesktopAutoResult {
+                ok: false,
+                verified: false,
+                status: "failed".to_string(),
+                message: err,
+                target_window: focus.target_window,
+                total_ms: t0.elapsed().as_millis() as u64,
+            },
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        DesktopAutoResult {
+            ok: false,
+            verified: false,
+            status: "unsupported".to_string(),
+            message: "Browser hotkeys are only supported on Windows.".to_string(),
+            target_window: focus.target_window,
+            total_ms: t0.elapsed().as_millis() as u64,
+        }
     }
 }
 
@@ -654,9 +792,8 @@ pub fn send_unicode_text(text: &str, target_app: Option<&str>) -> DesktopAutoRes
     }
 }
 
-/// Return true only when meaningful non-stopword query tokens match GSMTC title or artist.
-/// Prevents false-positive verification from generic leading tokens ("the", "a") or blind URI skips.
-pub fn matches_spotify_media(query: &str, title: &str, artist: &str) -> bool {
+/// Return true when meaningful non-stopword query tokens match title/artist (ignoring version tags).
+fn matches_spotify_core_tokens(query: &str, title: &str, artist: &str) -> bool {
     const STOPWORDS: &[&str] = &[
         "the", "a", "an", "my", "on", "in", "to", "for", "of", "by", "and",
         "song", "track", "music", "play", "spotify",
@@ -689,10 +826,37 @@ pub fn matches_spotify_media(query: &str, title: &str, artist: &str) -> bool {
     } else {
         ((query_tokens.len() * 3 + 3) / 4).max(3)
     };
-    if matched < required {
+    matched >= required
+}
+
+/// Return true only when meaningful non-stopword query tokens AND version tags match GSMTC title/artist.
+/// Prevents false-positive verification from generic leading tokens ("the", "a") or blind URI skips.
+pub fn matches_spotify_media(query: &str, title: &str, artist: &str) -> bool {
+    if !matches_spotify_core_tokens(query, title, artist) {
         return false;
     }
     detect_version_tag(query) == detect_version_tag(title)
+}
+
+/// Match GSMTC playback against either an explicit user-selected / UIA-invoked `selected_title`
+/// (e.g. `"Red (Taylor's Version)"`) or the original user `query`.
+pub fn matches_spotify_media_with_selection(
+    query: &str,
+    title: &str,
+    artist: &str,
+    selected_title: Option<&str>,
+) -> bool {
+    if let Some(sel) = selected_title {
+        let sel_clean = sel.trim();
+        if !sel_clean.is_empty() {
+            let norm_sel = sel_clean.replace('\u{2019}', "'").to_ascii_lowercase();
+            let norm_title = title.trim().replace('\u{2019}', "'").to_ascii_lowercase();
+            if norm_title == norm_sel || matches_spotify_media(sel_clean, title, artist) {
+                return true;
+            }
+        }
+    }
+    matches_spotify_media(query, title, artist)
 }
 
 /// Detect non-standard version markers so "Play Red by Taylor Swift" prefers the standard recording.
@@ -703,14 +867,29 @@ pub fn detect_version_tag(title: &str) -> &'static str {
         .to_ascii_lowercase();
     if low.contains("taylor's version") || low.contains("taylors version") {
         "taylors_version"
-    } else if low.contains("cma awards") || low.contains("live") || low.contains("concert") || low.contains("performance") {
+    } else if low.contains("cma awards")
+        || low.contains("live")
+        || low.contains("concert")
+        || low.contains("performance")
+        || low.contains("session")
+    {
         "live"
     } else if low.contains("acoustic") {
         "acoustic"
     } else if low.contains("remix") {
         "remix"
-    } else if low.contains("karaoke") || low.contains("instrumental") || low.contains("tribute") {
+    } else if low.contains("sped up") || low.contains("slowed") || low.contains("nightcore") {
+        "sped_up"
+    } else if low.contains("karaoke")
+        || low.contains("instrumental")
+        || low.contains("tribute")
+        || low.contains("cover")
+    {
         "derivative"
+    } else if low.contains("remaster") {
+        "remastered"
+    } else if low.contains("radio edit") || low.contains("single version") {
+        "radio_edit"
     } else if low.contains("deluxe") || low.contains("extended") || low.contains("bonus") {
         "deluxe"
     } else if low.contains("from the vault") {
@@ -741,6 +920,19 @@ fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
         .any(|w| w.iter().zip(n_tokens.iter()).all(|(a, b)| a == b))
 }
 
+fn split_query_track_artist_fallback(query: &str) -> (String, String) {
+    let trimmed = query.trim();
+    let low = trimmed.to_ascii_lowercase();
+    if let Some(idx) = low.rfind(" by ") {
+        let left = trimmed[..idx].trim();
+        let right = trimmed[idx + 4..].trim();
+        if !left.is_empty() && !right.is_empty() {
+            return (left.to_ascii_lowercase(), right.to_ascii_lowercase());
+        }
+    }
+    (String::new(), String::new())
+}
+
 /// Score observed Spotify desktop UIA candidates and decide whether selection is unambiguous or needs clarification.
 pub fn select_spotify_candidate(
     query: &str,
@@ -752,15 +944,29 @@ pub fn select_spotify_candidate(
         return (None, Vec::new(), "none");
     }
     let q_low = query.trim().to_ascii_lowercase();
-    let artist_low = artist_hint.unwrap_or("").trim().to_ascii_lowercase();
-    let track_low = track_hint.unwrap_or("").trim().to_ascii_lowercase();
-    let requested_version = detect_version_tag(&q_low);
+    let mut artist_low = artist_hint.unwrap_or("").trim().to_ascii_lowercase();
+    let mut track_low = track_hint.unwrap_or("").trim().to_ascii_lowercase();
+    // Self-heal unsplit compound queries like "Red by Taylor Swift" if caller omitted track_hint.
+    if track_low.is_empty() {
+        let (fb_track, fb_artist) = split_query_track_artist_fallback(query);
+        if !fb_track.is_empty() {
+            track_low = fb_track;
+            if artist_low.is_empty() || artist_low == q_low {
+                artist_low = fb_artist;
+            }
+        }
+    }
+    let requested_version = detect_version_tag(if !track_low.is_empty() {
+        &track_low
+    } else {
+        &q_low
+    });
     let user_wants_non_standard = requested_version != "standard";
 
     let mut scored: Vec<(i32, usize, SpotifyTrackCandidate)> = Vec::new();
     for (idx, c) in candidates.iter().enumerate() {
-        let title_low = c.title.trim().to_ascii_lowercase();
-        let art_low = c.artist.trim().to_ascii_lowercase();
+        let title_low = c.title.trim().replace('\u{2019}', "'").to_ascii_lowercase();
+        let art_low = c.artist.trim().replace('\u{2019}', "'").to_ascii_lowercase();
         let tag = if c.version_tag.is_empty() {
             detect_version_tag(&c.title)
         } else {
@@ -770,18 +976,19 @@ pub fn select_spotify_candidate(
         let mut track_matched = false;
         let mut artist_matched = false;
         if !track_low.is_empty() {
-            if title_low == track_low {
+            let norm_track = track_low.replace('\u{2019}', "'");
+            if title_low == norm_track {
                 score += 120;
                 track_matched = true;
-            } else if contains_word_phrase(&title_low, &track_low) && title_low.contains('(') {
+            } else if contains_word_phrase(&title_low, &norm_track) && title_low.contains('(') {
                 score += 75;
                 track_matched = true;
-            } else if contains_word_phrase(&title_low, &track_low) {
+            } else if contains_word_phrase(&title_low, &norm_track) {
                 score += 55;
                 track_matched = true;
             }
-        } else if !q_low.is_empty() && matches_spotify_media(&q_low, &c.title, &c.artist) {
-            score += 70;
+        } else if !q_low.is_empty() && matches_spotify_core_tokens(&q_low, &c.title, &c.artist) {
+            score += 75;
             track_matched = true;
         }
         if !artist_low.is_empty() {
@@ -808,9 +1015,12 @@ pub fn select_spotify_candidate(
         } else {
             match tag {
                 "standard" => score += 45,
+                "remastered" => score += 25,
                 "deluxe" => score += 10,
+                "radio_edit" => score += 5,
                 "taylors_version" => score -= 10,
                 "live" | "acoustic" | "remix" => score -= 35,
+                "sped_up" => score -= 45,
                 "derivative" => score -= 70,
                 _ => {}
             }
@@ -829,6 +1039,10 @@ pub fn select_spotify_candidate(
     scored.sort_by(|a, b| b.0.cmp(&a.0));
     let top_ranked: Vec<SpotifyTrackCandidate> = scored.iter().take(4).map(|x| x.2.clone()).collect();
     if scored.len() == 1 {
+        let sole_tag = scored[0].2.version_tag.as_str();
+        if !user_wants_non_standard && matches!(sole_tag, "derivative" | "live" | "remix" | "sped_up") {
+            return (None, top_ranked, "ambiguous");
+        }
         return (Some(scored[0].1), top_ranked, "unambiguous");
     }
     let gap = scored[0].0 - scored[1].0;
@@ -849,14 +1063,200 @@ pub struct SpotifyUiSearchOutcome {
     pub played_label: Option<String>,
     pub needs_ocr_fallback: bool,
     pub detail: String,
+    pub stage_reached: String,
+    pub failed_stage: Option<String>,
 }
 
-/// Operate the installed Spotify desktop app directly via Windows UI Automation + Unicode keyboard input:
-/// 1. Find existing Spotify window (unminimizing if needed) and bring to foreground.
-/// 2. Locate Spotify's native search input (opening Search with Ctrl+K if needed).
-/// 3. Type `query` into the search input using physical keyboard input (no browser/URI fallback!).
-/// 4. Read visible track/artist/button result nodes from Spotify's UIA tree.
-/// 5. Optionally invoke the selected row's Play button (NEVER a random bottom player-bar Play button!).
+#[cfg(windows)]
+fn parse_spotify_play_button_label(name: &str) -> Option<(String, String)> {
+    let trimmed = name.trim();
+    if trimmed.len() < 7 {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if !low.starts_with("play ") {
+        return None;
+    }
+    if low.contains("play queue")
+        || low == "play"
+        || low == "play button"
+        || low == "play / pause"
+        || low.contains("playlist")
+    {
+        return None;
+    }
+    let rest = trimmed[5..].trim();
+    if rest.len() < 2 {
+        return None;
+    }
+    let rest_low = rest.to_ascii_lowercase();
+    if let Some(idx) = rest_low.rfind(" by ") {
+        let title = rest[..idx].trim().to_string();
+        let artist = rest[idx + 4..].trim().to_string();
+        if !title.is_empty() {
+            return Some((title, artist));
+        }
+    }
+    Some((rest.to_string(), String::new()))
+}
+
+#[cfg(windows)]
+fn launch_spotify_native_search_uri(query: &str) -> bool {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let clean_uri = format!("spotify:search:{}", query.trim());
+    if validate_spotify_uri(&clean_uri).is_err() {
+        return false;
+    }
+    let verb = HSTRING::from("open");
+    let target = HSTRING::from(clean_uri);
+    let rc = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (rc.0 as isize) > 32
+}
+
+#[cfg(windows)]
+fn find_spotify_search_input_inproc(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    root: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+) -> Option<windows::Win32::UI::Accessibility::IUIAutomationElement> {
+    use windows::core::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        TreeScope_Descendants, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+        UIA_EditControlTypeId,
+    };
+
+    for ctype in [UIA_EditControlTypeId.0 as i32, UIA_ComboBoxControlTypeId.0 as i32] {
+        let Ok(cond) = (unsafe { uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(ctype)) }) else {
+            continue;
+        };
+        let Ok(arr) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else {
+            continue;
+        };
+        let len = unsafe { arr.Length().unwrap_or(0) };
+        for i in 0..len {
+            let Ok(el) = (unsafe { arr.GetElement(i) }) else {
+                continue;
+            };
+            let name = unsafe { el.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+            let low = name.to_ascii_lowercase();
+            // Never match Chromium's internal address bar or the left-sidebar library filter!
+            if low.contains("address and search bar") || low.contains("your library") || low.contains("filter in") {
+                continue;
+            }
+            if low.contains("what do you want to play")
+                || low.contains("artists, songs")
+                || low == "search"
+                || low.starts_with("search ")
+            {
+                return Some(el);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn collect_spotify_result_buttons_inproc(
+    uia: &windows::Win32::UI::Accessibility::IUIAutomation,
+    root: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    win_left: i32,
+    win_top: i32,
+    win_width: i32,
+    win_height: i32,
+) -> Vec<(SpotifyTrackCandidate, windows::Win32::UI::Accessibility::IUIAutomationElement, windows::Win32::Foundation::RECT)> {
+    use std::collections::HashSet;
+    use windows::core::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    };
+
+    let Ok(cond) = (unsafe {
+        uia.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_ButtonControlTypeId.0 as i32),
+        )
+    }) else {
+        return Vec::new();
+    };
+    let Ok(arr) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else {
+        return Vec::new();
+    };
+    let len = unsafe { arr.Length().unwrap_or(0) };
+    // Exclude Left "Your Library" sidebar (~left 22% of wide Spotify windows) and bottom Now-Playing bar (~bottom 95px)
+    // so library items ("6sentani", "Argy", "AriReda") can never pollute search candidates.
+    let sidebar_cutoff_x = if win_width >= 720 {
+        win_left + (win_width * 22 / 100)
+    } else {
+        win_left
+    };
+    let player_bar_cutoff_y = if win_height >= 360 {
+        win_top + win_height - 95
+    } else {
+        win_top + win_height
+    };
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for i in 0..len {
+        let Ok(btn) = (unsafe { arr.GetElement(i) }) else {
+            continue;
+        };
+        let nm = unsafe { btn.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+        let Some((title, artist)) = parse_spotify_play_button_label(&nm) else {
+            continue;
+        };
+        let rect = unsafe { btn.CurrentBoundingRectangle().unwrap_or_default() };
+        let bw = rect.right - rect.left;
+        let bh = rect.bottom - rect.top;
+        if bw <= 0 || bh <= 0 {
+            continue;
+        }
+        if rect.left < sidebar_cutoff_x || rect.top >= player_bar_cutoff_y {
+            continue;
+        }
+        let key = format!("{}::{}", title.to_ascii_lowercase(), artist.to_ascii_lowercase());
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push((
+            SpotifyTrackCandidate {
+                version_tag: detect_version_tag(&title).to_string(),
+                title,
+                artist,
+                album: String::new(),
+                duration_label: String::new(),
+                control_name: nm.trim().to_string(),
+                source: "spotify_desktop_uia".to_string(),
+                score: 0,
+            },
+            btn,
+            rect,
+        ));
+        if out.len() >= 36 {
+            break;
+        }
+    }
+    out
+}
+
+/// Operate the installed Spotify desktop app directly in-process via Windows COM `IUIAutomation`,
+/// `AttachThreadInput` focus acquisition, and native `SendInput` (ZERO PowerShell spawn, ZERO browser fallback!):
+/// 1. Poll up to 4.5s for Spotify's native window and focus it reliably with `force_foreground_window`.
+/// 2. Wake Chromium/CEF accessibility (`WM_GETOBJECT`) and locate Spotify's native search input (Ctrl+L/Ctrl+K).
+/// 3. Type `query` natively (or open native `spotify:search:<query>` URI if search input is hidden).
+/// 4. Poll UIA search result buttons (excluding left Library sidebar & bottom player bar by geometry).
+/// 5. Rank candidates and invoke the unambiguous winner IN THE SAME COM PASS (with grounded click fallback).
 pub fn operate_spotify_desktop_search(
     query: &str,
     auto_trigger_play: bool,
@@ -872,306 +1272,405 @@ pub fn operate_spotify_desktop_search(
             window_identity: None,
             search_input_found: false,
             typed_query: false,
-            method: "spotify_uia_search".to_string(),
+            method: "spotify_inproc_uia".to_string(),
             candidates: Vec::new(),
             played_label: None,
             needs_ocr_fallback: false,
             detail: "empty_query".to_string(),
+            stage_reached: "requested".to_string(),
+            failed_stage: Some("empty_query".to_string()),
         };
     }
 
     #[cfg(windows)]
     {
-        let q_b64 = base64::engine::general_purpose::STANDARD.encode(clean_q.as_bytes());
-        let ps = format!(
-            r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$query = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{q_b64}'))
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class SpDesktop {{
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
-  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
-}}
-"@
-$sp = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
-if ($null -eq $sp) {{
-  @{{ windowFound=$false; detail='spotify_window_not_found' }} | ConvertTo-Json -Compress
-  exit 0
-}}
-$hwnd = $sp.MainWindowHandle
-if ([SpDesktop]::IsIconic($hwnd)) {{
-  [SpDesktop]::ShowWindow($hwnd, 9) | Out-Null
-  Start-Sleep -Milliseconds 350
-}}
-[SpDesktop]::SetForegroundWindow($hwnd) | Out-Null
-Start-Sleep -Milliseconds 200
-if ([SpDesktop]::GetForegroundWindow() -ne $hwnd) {{
-  @{{ windowFound=$true; windowIdentity="hwnd:$($hwnd.ToInt64()):$($sp.MainWindowTitle)"; searchInputFound=$false; detail='spotify_focus_denied' }} | ConvertTo-Json -Compress
-  exit 0
-}}
-# Wake Chromium/CEF accessibility tree (without WM_GETOBJECT Spotify exposes ~25 nodes / 0 buttons)
-$a11yRes = [IntPtr]::Zero
-[SpDesktop]::SendMessageTimeout($hwnd, 0x003D, [IntPtr]::Zero, [IntPtr](-4), 2, 1000, [ref]$a11yRes) | Out-Null
-Start-Sleep -Milliseconds 300
-$winId = "hwnd:$($hwnd.ToInt64()):$($sp.MainWindowTitle)"
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-if ($null -eq $root) {{
-  @{{ windowFound=$true; windowIdentity=$winId; searchInputFound=$false; needsOcrFallback=$true; detail='uia_root_unavailable' }} | ConvertTo-Json -Compress
-  exit 0
-}}
-function Find-SearchBox($rootEl) {{
-  $editCond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Edit
-  )
-  $edits = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
-  foreach ($e in $edits) {{
-    $n = [string]$e.Current.Name
-    # Never match Chromium's internal "Address and search bar" (xpui.app.spotify.com/index.html) or library filter!
-    if ($n -match 'Address and search bar|Your Library') {{ continue }}
-    if ($n -match 'What do you want to play|Artists, songs|^Search$') {{ return $e }}
-  }}
-  $cbCond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::ComboBox
-  )
-  $cbs = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cbCond)
-  foreach ($c in $cbs) {{
-    $n = [string]$c.Current.Name
-    if ($n -match 'Address and search bar|Your Library') {{ continue }}
-    if ($n -match 'What do you want to play|Artists, songs|^Search$') {{ return $c }}
-  }}
-  return $null
-}}
-$box = Find-SearchBox $root
-if ($null -eq $box) {{
-  # Open/focus Spotify's native Search input via Ctrl+L, then fallback to Ctrl+K
-  [System.Windows.Forms.SendKeys]::SendWait('^l')
-  Start-Sleep -Milliseconds 350
-  $box = Find-SearchBox $root
-}}
-if ($null -eq $box) {{
-  [System.Windows.Forms.SendKeys]::SendWait('^k')
-  Start-Sleep -Milliseconds 350
-  $box = Find-SearchBox $root
-}}
-if ($null -eq $box) {{
-  @{{ windowFound=$true; windowIdentity=$winId; searchInputFound=$false; typedQuery=$false; needsOcrFallback=$true; candidates=@(); detail='search_input_not_found_in_uia' }} | ConvertTo-Json -Compress
-  exit 0
-}}
-try {{
-  $box.SetFocus()
-}} catch {{}}
-$r = $box.Current.BoundingRectangle
-if ($r.Width -gt 4 -and $r.Height -gt 4) {{
-  $cx = [int]($r.Left + $r.Width / 2)
-  $cy = [int]($r.Top + $r.Height / 2)
-  [SpDesktop]::SetCursorPos($cx, $cy) | Out-Null
-  [SpDesktop]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-  [SpDesktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-  Start-Sleep -Milliseconds 90
-}}
-# Clear existing query & type via physical keyboard first (ValuePattern.SetValue silently no-ops on React inputs)
-[System.Windows.Forms.SendKeys]::SendWait('^a')
-Start-Sleep -Milliseconds 60
-[System.Windows.Forms.SendKeys]::SendWait('{{BACKSPACE}}')
-Start-Sleep -Milliseconds 80
-$escaped = $query -replace '([+^%~(){{\[\]}}])', '{{$1}}'
-[System.Windows.Forms.SendKeys]::SendWait($escaped)
-$vp = $null
-$typedOk = $true
-$hasVp = $box.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)
-if ($hasVp) {{
-  Start-Sleep -Milliseconds 120
-  $curVal = ([string]$vp.Current.Value).Trim()
-  if (-not $curVal -or $curVal.ToLowerInvariant() -ne $query.Trim().ToLowerInvariant()) {{
-    try {{
-      $vp.SetValue($query)
-      Start-Sleep -Milliseconds 120
-      $curVal2 = ([string]$vp.Current.Value).Trim()
-      if ($curVal2.ToLowerInvariant() -ne $query.Trim().ToLowerInvariant()) {{
-        $typedOk = $false
-      }}
-    }} catch {{
-      $typedOk = $false
-    }}
-  }}
-}}
-[System.Windows.Forms.SendKeys]::SendWait('{{ENTER}}')
-Start-Sleep -Milliseconds 1500
-# Refresh Chromium/CEF UIA tree after navigation
-[SpDesktop]::SendMessageTimeout($hwnd, 0x003D, [IntPtr]::Zero, [IntPtr](-4), 2, 1000, [ref]$a11yRes) | Out-Null
-Start-Sleep -Milliseconds 250
+        use windows::core::Interface;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_MULTITHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationValuePattern,
+            UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_InvokePatternId,
+            UIA_ValuePatternId,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-$btnCond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-  [System.Windows.Automation.ControlType]::Button
-)
-$btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-$rowCands = @()
-$cardCands = @()
-$seen = @{{}}
-foreach ($b in $btns) {{
-  $nm = ([string]$b.Current.Name).Trim()
-  if (-not $nm) {{ continue }}
-  if ($nm -match '^Play\s+(.+)$' -and $nm -notmatch 'Play Queue|Play\s+button') {{
-    $label = ($Matches[1]).Trim()
-    if ($label.Length -lt 2) {{ continue }}
-    $titlePart = $label
-    $artistPart = ''
-    if ($label -match '^(.+?)\s+by\s+(.+)$') {{
-      $titlePart = $Matches[1].Trim()
-      $artistPart = $Matches[2].Trim()
-    }}
-    $key = "$titlePart::$artistPart".ToLowerInvariant()
-    if (-not $seen.ContainsKey($key)) {{
-      $seen[$key] = $true
-      $br = $b.Current.BoundingRectangle
-      $item = @{{ title=$titlePart; artist=$artistPart; controlName=$nm; source='spotify_desktop_uia' }}
-      if ($br.Height -ge 55) {{
-        $rowCands += $item
-      }} else {{
-        $cardCands += $item
-      }}
-    }}
-  }}
-}}
-$cands = @()
-foreach ($it in $rowCands) {{
-  $cands += $it
-  if ($cands.Count -ge 24) {{ break }}
-}}
-if ($cands.Count -lt 8) {{
-  foreach ($it in $cardCands) {{
-    $cands += $it
-    if ($cands.Count -ge 24) {{ break }}
-  }}
-}}
-@{{ windowFound=$true; windowIdentity=$winId; searchInputFound=$true; typedQuery=$typedOk; needsOcrFallback=($cands.Count -eq 0); candidates=$cands; detail="found_$($cands.Count)_uia_candidates" }} | ConvertTo-Json -Compress -Depth 4
-"#
-        );
-
-        let raw = match run_hidden_powershell(&ps) {
-            Ok(s) => s,
-            Err(e) => {
+        // 1. Poll up to 4.5s for Spotify window readiness (handles cold launch cleanly).
+        let poll_start = Instant::now();
+        let mut spotify_win = None;
+        while poll_start.elapsed().as_millis() < 4500 {
+            if crate::window_manager::is_active_input_lease_cancelled() {
                 return SpotifyUiSearchOutcome {
                     window_found: false,
                     window_identity: None,
                     search_input_found: false,
                     typed_query: false,
-                    method: "spotify_uia_search".to_string(),
+                    method: "spotify_inproc_uia".to_string(),
+                    candidates: Vec::new(),
+                    played_label: None,
+                    needs_ocr_fallback: false,
+                    detail: "cancelled".to_string(),
+                    stage_reached: "cancelled".to_string(),
+                    failed_stage: Some("cancelled".to_string()),
+                };
+            }
+            let wins = crate::window_manager::list_windows_detailed();
+            if let Some(w) = wins
+                .into_iter()
+                .find(|w| w.exe_name.eq_ignore_ascii_case("spotify"))
+            {
+                spotify_win = Some(w);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+
+        let Some(win) = spotify_win else {
+            return SpotifyUiSearchOutcome {
+                window_found: false,
+                window_identity: None,
+                search_input_found: false,
+                typed_query: false,
+                method: "spotify_inproc_uia".to_string(),
+                candidates: Vec::new(),
+                played_label: None,
+                needs_ocr_fallback: false,
+                detail: "spotify_window_not_found".to_string(),
+                stage_reached: "window_lookup".to_string(),
+                failed_stage: Some("window_not_found".to_string()),
+            };
+        };
+
+        let hwnd = HWND(win.hwnd as *mut _);
+        let win_id = format!("hwnd:{}:{}", win.hwnd, win.title);
+
+        // 2. Acquire foreground focus natively via AttachThreadInput (retry once if needed).
+        let mut focused = crate::window_manager::force_foreground_window(hwnd);
+        if !focused {
+            std::thread::sleep(std::time::Duration::from_millis(140));
+            focused = crate::window_manager::force_foreground_window(hwnd);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if !focused && unsafe { GetForegroundWindow() != hwnd } {
+            return SpotifyUiSearchOutcome {
+                window_found: true,
+                window_identity: Some(win_id),
+                search_input_found: false,
+                typed_query: false,
+                method: "spotify_inproc_uia".to_string(),
+                candidates: Vec::new(),
+                played_label: None,
+                needs_ocr_fallback: false,
+                detail: "spotify_focus_denied".to_string(),
+                stage_reached: "window_focus".to_string(),
+                failed_stage: Some("spotify_focus_denied".to_string()),
+            };
+        }
+
+        // Wake Chromium/CEF UIA provider.
+        crate::window_manager::wake_cef_accessibility(hwnd);
+        std::thread::sleep(std::time::Duration::from_millis(180));
+
+        let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let should_uninit = com_hr.is_ok();
+
+        let outcome = (|| -> SpotifyUiSearchOutcome {
+            let Ok(uia) = (unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }) else {
+                return SpotifyUiSearchOutcome {
+                    window_found: true,
+                    window_identity: Some(win_id.clone()),
+                    search_input_found: false,
+                    typed_query: false,
+                    method: "spotify_inproc_uia".to_string(),
                     candidates: Vec::new(),
                     played_label: None,
                     needs_ocr_fallback: true,
-                    detail: e,
+                    detail: "uia_init_failed".to_string(),
+                    stage_reached: "uia_init".to_string(),
+                    failed_stage: Some("uia_init_failed".to_string()),
+                };
+            };
+            let Ok(root) = (unsafe { uia.ElementFromHandle(hwnd) }) else {
+                return SpotifyUiSearchOutcome {
+                    window_found: true,
+                    window_identity: Some(win_id.clone()),
+                    search_input_found: false,
+                    typed_query: false,
+                    method: "spotify_inproc_uia".to_string(),
+                    candidates: Vec::new(),
+                    played_label: None,
+                    needs_ocr_fallback: true,
+                    detail: "uia_root_unavailable".to_string(),
+                    stage_reached: "uia_root".to_string(),
+                    failed_stage: Some("uia_root_unavailable".to_string()),
+                };
+            };
+
+            // 3. Locate native Spotify search input (try existing -> Ctrl+L -> Ctrl+K -> native spotify:search: URI).
+            let mut search_box = find_spotify_search_input_inproc(&uia, &root);
+            for shortcut in [["ctrl", "l"], ["ctrl", "k"]] {
+                if search_box.is_some() {
+                    break;
+                }
+                let keys: Vec<String> = shortcut.iter().map(|s| s.to_string()).collect();
+                let _ = crate::window_manager::send_hotkey_keys(&keys);
+                std::thread::sleep(std::time::Duration::from_millis(260));
+                if let Ok(focused_el) = unsafe { uia.GetFocusedElement() } {
+                    let ctype = unsafe { focused_el.CurrentControlType().map(|c| c.0).unwrap_or(0) };
+                    let nm = unsafe { focused_el.CurrentName().map(|b| b.to_string()).unwrap_or_default() };
+                    let low = nm.to_ascii_lowercase();
+                    if (ctype == UIA_EditControlTypeId.0 || ctype == UIA_ComboBoxControlTypeId.0)
+                        && !low.contains("address and search bar")
+                        && !low.contains("your library")
+                    {
+                        search_box = Some(focused_el);
+                        break;
+                    }
+                }
+                search_box = find_spotify_search_input_inproc(&uia, &root);
+            }
+
+            let mut method = "spotify_inproc_uia".to_string();
+            let mut search_input_found = false;
+            let mut typed_query = false;
+
+            if let Some(box_el) = search_box {
+                search_input_found = true;
+                let _ = unsafe { box_el.SetFocus() };
+                if let Ok(rect) = unsafe { box_el.CurrentBoundingRectangle() } {
+                    if rect.right - rect.left > 4 && rect.bottom - rect.top > 4 {
+                        let _ = crate::window_manager::send_guarded_left_click(
+                            (rect.left + rect.right) / 2,
+                            (rect.top + rect.bottom) / 2,
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(70));
+                    }
+                }
+                let _ = crate::window_manager::send_hotkey_keys(&["ctrl".to_string(), "a".to_string()]);
+                std::thread::sleep(std::time::Duration::from_millis(45));
+                let _ = crate::window_manager::send_hotkey_keys(&["backspace".to_string()]);
+                std::thread::sleep(std::time::Duration::from_millis(55));
+                let type_res = send_unicode_text(clean_q, None);
+                typed_query = type_res.ok;
+                // Verify input value when ValuePattern is available; retry via ValuePattern if needed.
+                if let Ok(pat_unk) = unsafe { box_el.GetCurrentPattern(UIA_ValuePatternId) } {
+                    if let Ok(vp) = pat_unk.cast::<IUIAutomationValuePattern>() {
+                        std::thread::sleep(std::time::Duration::from_millis(90));
+                        let cur_val = unsafe { vp.CurrentValue().map(|b| b.to_string()).unwrap_or_default() };
+                        if cur_val.trim().to_ascii_lowercase() != clean_q.to_ascii_lowercase() {
+                            let hval = windows::core::BSTR::from(clean_q);
+                            let _ = unsafe { vp.SetValue(&hval) };
+                            std::thread::sleep(std::time::Duration::from_millis(90));
+                            let cur_val2 = unsafe { vp.CurrentValue().map(|b| b.to_string()).unwrap_or_default() };
+                            typed_query = cur_val2.trim().to_ascii_lowercase() == clean_q.to_ascii_lowercase();
+                        }
+                    }
+                }
+                let _ = crate::window_manager::send_hotkey_keys(&["enter".to_string()]);
+            } else {
+                // Native Spotify desktop URI fallback (ZERO browser fallback!): opens Search view natively.
+                if launch_spotify_native_search_uri(clean_q) {
+                    method = "spotify_native_uri_uia".to_string();
+                    typed_query = true;
+                    std::thread::sleep(std::time::Duration::from_millis(850));
+                    let _ = crate::window_manager::force_foreground_window(hwnd);
+                    crate::window_manager::wake_cef_accessibility(hwnd);
+                } else {
+                    return SpotifyUiSearchOutcome {
+                        window_found: true,
+                        window_identity: Some(win_id.clone()),
+                        search_input_found: false,
+                        typed_query: false,
+                        method,
+                        candidates: Vec::new(),
+                        played_label: None,
+                        needs_ocr_fallback: true,
+                        detail: "search_input_not_found_in_uia".to_string(),
+                        stage_reached: "search_input".to_string(),
+                        failed_stage: Some("search_input_not_found".to_string()),
+                    };
+                }
+            }
+
+            // 4. Poll Spotify UIA results up to 3.5s (stopping early as soon as matching candidates appear!).
+            let eff_track = selected_title.or(track_hint);
+            let search_t0 = Instant::now();
+            let mut raw_entries: Vec<(SpotifyTrackCandidate, windows::Win32::UI::Accessibility::IUIAutomationElement, windows::Win32::Foundation::RECT)> = Vec::new();
+            let mut woke_midway = false;
+            std::thread::sleep(std::time::Duration::from_millis(550));
+            while search_t0.elapsed().as_millis() < 3500 {
+                if crate::window_manager::is_active_input_lease_cancelled() {
+                    return SpotifyUiSearchOutcome {
+                        window_found: true,
+                        window_identity: Some(win_id.clone()),
+                        search_input_found,
+                        typed_query,
+                        method,
+                        candidates: Vec::new(),
+                        played_label: None,
+                        needs_ocr_fallback: false,
+                        detail: "cancelled".to_string(),
+                        stage_reached: "cancelled".to_string(),
+                        failed_stage: Some("cancelled".to_string()),
+                    };
+                }
+                if !woke_midway && search_t0.elapsed().as_millis() >= 1100 {
+                    crate::window_manager::wake_cef_accessibility(hwnd);
+                    woke_midway = true;
+                }
+                // Refresh window bounds in case Spotify resized or moved.
+                let fresh_win = crate::window_manager::list_windows_detailed()
+                    .into_iter()
+                    .find(|w| w.hwnd == win.hwnd);
+                let (wl, wt, ww, wh) = fresh_win
+                    .map(|w| (w.x, w.y, w.width, w.height))
+                    .unwrap_or((win.x, win.y, win.width, win.height));
+
+                raw_entries = collect_spotify_result_buttons_inproc(&uia, &root, wl, wt, ww, wh);
+                let cand_only: Vec<SpotifyTrackCandidate> = raw_entries.iter().map(|e| e.0.clone()).collect();
+                if !cand_only.is_empty() {
+                    let (_, _, decision) = select_spotify_candidate(clean_q, artist_hint, eff_track, &cand_only);
+                    if decision != "none" || search_t0.elapsed().as_millis() >= 2000 {
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+
+            let all_candidates: Vec<SpotifyTrackCandidate> = raw_entries.iter().map(|e| e.0.clone()).collect();
+            if all_candidates.is_empty() {
+                return SpotifyUiSearchOutcome {
+                    window_found: true,
+                    window_identity: Some(win_id.clone()),
+                    search_input_found,
+                    typed_query,
+                    method,
+                    candidates: Vec::new(),
+                    played_label: None,
+                    needs_ocr_fallback: true,
+                    detail: "no_uia_search_results".to_string(),
+                    stage_reached: "search_results".to_string(),
+                    failed_stage: Some("no_uia_search_results".to_string()),
                 };
             }
-        };
-        let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-        let window_found = v.get("windowFound").and_then(|x| x.as_bool()).unwrap_or(false);
-        let window_identity = v.get("windowIdentity").and_then(|x| x.as_str()).map(|s| s.to_string());
-        let search_input_found = v.get("searchInputFound").and_then(|x| x.as_bool()).unwrap_or(false);
-        let typed_query = v.get("typedQuery").and_then(|x| x.as_bool()).unwrap_or(false);
-        let needs_ocr_fallback = v.get("needsOcrFallback").and_then(|x| x.as_bool()).unwrap_or(false);
-        let mut candidates: Vec<SpotifyTrackCandidate> = Vec::new();
-        if let Some(arr) = v.get("candidates").and_then(|x| x.as_array()) {
-            for item in arr {
-                let title = item.get("title").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-                let artist = item.get("artist").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-                let control_name = item.get("controlName").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-                if !title.is_empty() {
-                    candidates.push(SpotifyTrackCandidate {
-                        version_tag: detect_version_tag(&title).to_string(),
-                        title,
-                        artist,
-                        album: String::new(),
-                        duration_label: String::new(),
-                        control_name,
-                        source: "spotify_desktop_uia".to_string(),
-                        score: 0,
-                    });
-                }
-            }
-        }
-        let mut played_label: Option<String> = None;
-        if auto_trigger_play && !search_only && !candidates.is_empty() {
-            let eff_track = selected_title.or(track_hint);
+
             let (chosen_idx, ranked, decision) =
-                select_spotify_candidate(clean_q, artist_hint, eff_track, &candidates);
-            // Resolve control_name against the ORIGINAL candidates slice (chosen_idx indexes candidates, NOT ranked!)
-            let target_ctrl = if decision == "unambiguous" {
-                chosen_idx
-                    .and_then(|idx| candidates.get(idx))
-                    .map(|c| c.control_name.clone())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            candidates = ranked;
-            if decision == "unambiguous" {
-                if !target_ctrl.is_empty() {
-                    let ctrl_b64 = base64::engine::general_purpose::STANDARD.encode(target_ctrl.as_bytes());
-                        let invoke_ps = format!(
-                            r#"
-$ErrorActionPreference = 'SilentlyContinue'
-$targetName = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{ctrl_b64}'))
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$sp = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
-if ($null -eq $sp) {{ Write-Output 'NO_WINDOW'; exit 0 }}
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($sp.MainWindowHandle)
-$btnCond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-  [System.Windows.Automation.ControlType]::Button
-)
-$btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-$bestBtn = $null
-foreach ($b in $btns) {{
-  if (([string]$b.Current.Name).Trim() -eq $targetName) {{
-    if ($b.Current.BoundingRectangle.Height -ge 55) {{ $bestBtn = $b; break }}
-    if ($null -eq $bestBtn) {{ $bestBtn = $b }}
-  }}
-}}
-if ($null -ne $bestBtn) {{
-  $pat = $null
-  if ($bestBtn.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {{
-    $pat.Invoke()
-    Write-Output "INVOKED:$targetName"
-    exit 0
-  }}
-}}
-Write-Output 'BTN_NOT_FOUND'
-"#
-                        );
-                        if let Ok(out) = run_hidden_powershell(&invoke_ps) {
-                            if out.starts_with("INVOKED:") {
-                                played_label = Some(target_ctrl);
+                select_spotify_candidate(clean_q, artist_hint, eff_track, &all_candidates);
+
+            if search_only || !auto_trigger_play {
+                let out_cands = if ranked.is_empty() {
+                    all_candidates.into_iter().take(6).collect()
+                } else {
+                    ranked
+                };
+                return SpotifyUiSearchOutcome {
+                    window_found: true,
+                    window_identity: Some(win_id.clone()),
+                    search_input_found,
+                    typed_query,
+                    method,
+                    candidates: out_cands,
+                    played_label: None,
+                    needs_ocr_fallback: false,
+                    detail: format!("search_candidates_{decision}"),
+                    stage_reached: "candidates_ready".to_string(),
+                    failed_stage: None,
+                };
+            }
+
+            if decision == "ambiguous" {
+                return SpotifyUiSearchOutcome {
+                    window_found: true,
+                    window_identity: Some(win_id.clone()),
+                    search_input_found,
+                    typed_query,
+                    method,
+                    candidates: ranked,
+                    played_label: None,
+                    needs_ocr_fallback: false,
+                    detail: "ambiguous_candidates".to_string(),
+                    stage_reached: "awaiting_selection".to_string(),
+                    failed_stage: None,
+                };
+            }
+
+            if decision == "none" {
+                return SpotifyUiSearchOutcome {
+                    window_found: true,
+                    window_identity: Some(win_id.clone()),
+                    search_input_found,
+                    typed_query,
+                    method,
+                    candidates: Vec::new(),
+                    played_label: None,
+                    needs_ocr_fallback: true,
+                    detail: format!("no_matching_track_among_{}_buttons", all_candidates.len()),
+                    stage_reached: "candidate_matching".to_string(),
+                    failed_stage: Some("no_matching_candidate".to_string()),
+                };
+            }
+
+            // 5. Invoke the unambiguous winner IN THE SAME COM PASS (InvokePattern -> grounded center click fallback).
+            let mut played_label: Option<String> = None;
+            let mut invoke_err: Option<String> = None;
+            if let Some(idx) = chosen_idx {
+                if let Some((cand, el, rect)) = raw_entries.get(idx) {
+                    let mut invoked = false;
+                    if let Ok(pat_unk) = unsafe { el.GetCurrentPattern(UIA_InvokePatternId) } {
+                        if let Ok(inv) = pat_unk.cast::<IUIAutomationInvokePattern>() {
+                            if unsafe { inv.Invoke().is_ok() } {
+                                invoked = true;
                             }
                         }
+                    }
+                    if !invoked && rect.right > rect.left && rect.bottom > rect.top {
+                        let cx = (rect.left + rect.right) / 2;
+                        let cy = (rect.top + rect.bottom) / 2;
+                        let _ = crate::window_manager::force_foreground_window(hwnd);
+                        if crate::window_manager::send_guarded_left_click(cx, cy).is_ok() {
+                            invoked = true;
+                        }
+                    }
+                    if invoked {
+                        played_label = Some(cand.control_name.clone());
+                    } else {
+                        invoke_err = Some("play_button_invoke_failed".to_string());
+                    }
                 }
             }
+
+            SpotifyUiSearchOutcome {
+                window_found: true,
+                window_identity: Some(win_id.clone()),
+                search_input_found,
+                typed_query,
+                method,
+                candidates: ranked,
+                played_label: played_label.clone(),
+                needs_ocr_fallback: played_label.is_none(),
+                detail: played_label
+                    .as_ref()
+                    .map(|l| format!("invoked:{l}"))
+                    .unwrap_or_else(|| invoke_err.clone().unwrap_or_else(|| "play_invoke_failed".to_string())),
+                stage_reached: if played_label.is_some() {
+                    "play_invoked".to_string()
+                } else {
+                    "play_invoke".to_string()
+                },
+                failed_stage: if played_label.is_some() {
+                    None
+                } else {
+                    Some(invoke_err.unwrap_or_else(|| "play_invoke_failed".to_string()))
+                },
+            }
+        })();
+
+        if should_uninit {
+            unsafe { CoUninitialize() };
         }
-        SpotifyUiSearchOutcome {
-            window_found,
-            window_identity,
-            search_input_found,
-            typed_query,
-            method: "spotify_uia_search".to_string(),
-            candidates,
-            played_label,
-            needs_ocr_fallback,
-            detail: v.get("detail").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-        }
+        outcome
     }
 
     #[cfg(not(windows))]
@@ -1182,72 +1681,88 @@ Write-Output 'BTN_NOT_FOUND'
             window_identity: None,
             search_input_found: false,
             typed_query: false,
-            method: "spotify_uia_search".to_string(),
+            method: "spotify_inproc_uia".to_string(),
             candidates: Vec::new(),
             played_label: None,
             needs_ocr_fallback: false,
             detail: "unsupported_os".to_string(),
+            stage_reached: "unsupported".to_string(),
+            failed_stage: Some("unsupported_os".to_string()),
         }
     }
 }
 
-/// Activate Spotify window and optionally invoke a visible Play button via Windows UI Automation.
-/// Zero hardcoded screen coordinates; works across monitors and DPI scaling.
-/// Only invokes a Play button with a track-specific label (never the bare bottom-bar transport button).
+/// Activate Spotify window and optionally invoke a visible track/context Play button in-process via UIA.
+/// Zero PowerShell startup overhead; excludes Left Library sidebar and bottom transport bar by geometry.
 pub fn trigger_spotify_uia_play(auto_trigger_play: bool) -> (bool, String) {
-    // Give Spotify desktop app a beat to receive the URI and render the track/artist/search view
-    std::thread::sleep(std::time::Duration::from_millis(700));
+    std::thread::sleep(std::time::Duration::from_millis(650));
     let _ = focus_application_window("spotify");
-
-    if auto_trigger_play {
-        let ps = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class SpWin {{
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-}}
-"@
-$sp = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if ($null -eq $sp) { Write-Output 'NO_WINDOW'; exit 0 }
-# Unminimize Spotify first so Chromium/CEF exposes its full UI Automation tree.
-if ([SpWin]::IsIconic($sp.MainWindowHandle)) {
-  [SpWin]::ShowWindow($sp.MainWindowHandle, 9) | Out-Null
-  Start-Sleep -Milliseconds 350
-}
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($sp.MainWindowHandle)
-if ($null -eq $root) { Write-Output 'NO_UIA'; exit 0 }
-$btnCond = New-Object System.Windows.Automation.PropertyCondition(
-  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-  [System.Windows.Automation.ControlType]::Button
-)
-$buttons = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
-foreach ($b in $buttons) {
-  $name = [string]$b.Current.Name
-  # Only click track/context-specific Play buttons, never the bare transport bar toggle for a previous track.
-  if ($name -match '^Play\s+.+' -and $name -notmatch 'Playlist|Play Queue') {
-    $pat = $null
-    if ($b.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
-      $pat.Invoke()
-      Write-Output "INVOKED:$name"
-      exit 0
+    if !auto_trigger_play {
+        return (false, "opened_spotify_uri".to_string());
     }
-  }
-}
-Write-Output 'NO_PLAY_BTN'
-"#;
-        if let Ok(out) = run_hidden_powershell(ps) {
-            if out.starts_with("INVOKED:") {
-                return (true, out);
+
+    #[cfg(windows)]
+    {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_MULTITHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, UIA_InvokePatternId,
+        };
+
+        let wins = crate::window_manager::list_windows_detailed();
+        let Some(win) = wins.into_iter().find(|w| w.exe_name.eq_ignore_ascii_case("spotify")) else {
+            return (false, "no_spotify_window".to_string());
+        };
+        let hwnd = HWND(win.hwnd as *mut _);
+        let _ = crate::window_manager::force_foreground_window(hwnd);
+        crate::window_manager::wake_cef_accessibility(hwnd);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let should_uninit = com_hr.is_ok();
+        let res = (|| -> (bool, String) {
+            let Ok(uia) = (unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }) else {
+                return (false, "uia_init_failed".to_string());
+            };
+            let Ok(root) = (unsafe { uia.ElementFromHandle(hwnd) }) else {
+                return (false, "uia_root_unavailable".to_string());
+            };
+            let entries = collect_spotify_result_buttons_inproc(&uia, &root, win.x, win.y, win.width, win.height);
+            for (cand, el, rect) in entries {
+                if let Ok(pat_unk) = unsafe { el.GetCurrentPattern(UIA_InvokePatternId) } {
+                    if let Ok(inv) = pat_unk.cast::<IUIAutomationInvokePattern>() {
+                        if unsafe { inv.Invoke().is_ok() } {
+                            return (true, format!("INVOKED:{}", cand.control_name));
+                        }
+                    }
+                }
+                if rect.right > rect.left && rect.bottom > rect.top {
+                    if crate::window_manager::send_guarded_left_click(
+                        (rect.left + rect.right) / 2,
+                        (rect.top + rect.bottom) / 2,
+                    )
+                    .is_ok()
+                    {
+                        return (true, format!("CLICKED:{}", cand.control_name));
+                    }
+                }
             }
+            (false, "no_play_btn".to_string())
+        })();
+        if should_uninit {
+            unsafe { CoUninitialize() };
         }
+        return res;
     }
 
-    (false, "opened_spotify_uri".to_string())
+    #[cfg(not(windows))]
+    {
+        (false, "unsupported_os".to_string())
+    }
 }
 
 #[cfg(test)]
@@ -1374,5 +1889,74 @@ mod tests {
         assert_eq!(dec_noise, "none");
         assert_eq!(idx_noise, None);
         assert!(ranked_noise.is_empty());
+    }
+
+    #[test]
+    fn spotify_selection_self_heals_compound_query_and_never_autoplays_sole_karaoke() {
+        assert_eq!(detect_version_tag("Red (2021 Remastered)"), "remastered");
+        assert_eq!(detect_version_tag("Red (Sped Up)"), "sped_up");
+        assert_eq!(detect_version_tag("Red (Radio Edit)"), "radio_edit");
+        assert_eq!(detect_version_tag("Red (Cover Version)"), "derivative");
+
+        // Unsplit compound query "Red by Taylor Swift" with missing track_hint still ranks standard Red cleanly
+        let cands = vec![
+            SpotifyTrackCandidate {
+                title: "Red (Taylor's Version)".to_string(),
+                artist: "Taylor Swift".to_string(),
+                control_name: "Play Red (Taylor's Version) by Taylor Swift".to_string(),
+                ..Default::default()
+            },
+            SpotifyTrackCandidate {
+                title: "Red".to_string(),
+                artist: "Taylor Swift".to_string(),
+                control_name: "Play Red by Taylor Swift".to_string(),
+                ..Default::default()
+            },
+        ];
+        let (idx, ranked, decision) =
+            select_spotify_candidate("Red by Taylor Swift", None, None, &cands);
+        assert_eq!(decision, "unambiguous");
+        assert_eq!(idx, Some(1));
+        assert_eq!(ranked[0].title, "Red");
+
+        // Sole karaoke/live result must request clarification ("ambiguous"), never auto-play
+        let sole_karaoke = vec![SpotifyTrackCandidate {
+            title: "Red (Karaoke Version)".to_string(),
+            artist: "Taylor Swift".to_string(),
+            control_name: "Play Red (Karaoke Version) by Taylor Swift".to_string(),
+            ..Default::default()
+        }];
+        let (k_idx, k_ranked, k_dec) =
+            select_spotify_candidate("Red by Taylor Swift", Some("Taylor Swift"), Some("Red"), &sole_karaoke);
+        assert_eq!(k_dec, "ambiguous");
+        assert_eq!(k_idx, None);
+        assert_eq!(k_ranked.len(), 1);
+
+        // GSMTC selection matching honors user-chosen version title
+        assert!(matches_spotify_media_with_selection(
+            "Red by Taylor Swift",
+            "Red (Taylor's Version)",
+            "Taylor Swift",
+            Some("Red (Taylor's Version)"),
+        ));
+        assert!(!matches_spotify_media_with_selection(
+            "Red by Taylor Swift",
+            "Cruel Summer",
+            "Taylor Swift",
+            Some("Red (Taylor's Version)"),
+        ));
+    }
+
+    #[test]
+    fn browser_hotkey_allowlist_blocks_destructive_shortcuts() {
+        assert!(is_allowlisted_browser_hotkey(&["alt".into(), "left".into()]));
+        assert!(is_allowlisted_browser_hotkey(&["ctrl".into(), "t".into()]));
+        assert!(is_allowlisted_browser_hotkey(&["ctrl".into(), "shift".into(), "tab".into()]));
+        assert!(!is_allowlisted_browser_hotkey(&["alt".into(), "f4".into()]));
+        assert!(!is_allowlisted_browser_hotkey(&["win".into(), "r".into()]));
+
+        let blocked = run_browser_hotkey("Google Chrome", &["alt".into(), "f4".into()]);
+        assert!(!blocked.ok);
+        assert_eq!(blocked.status, "blocked_hotkey");
     }
 }

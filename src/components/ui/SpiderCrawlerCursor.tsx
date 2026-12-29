@@ -1,12 +1,10 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 
 export const SPIDER_CURSOR_STORAGE_KEY = "aoi.spiderCursor.v1";
 const SPIDER_CURSOR_EVENT = "aoi:spider-cursor-change";
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export function getSpiderCursorEnabled(): boolean {
   try {

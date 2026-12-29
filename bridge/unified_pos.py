@@ -119,6 +119,7 @@ class UnifiedPersonalOS:
         personal_os: Any,
         second_brain: Any | None = None,
         ops_engine: Any | None = None,
+        reminder_service: Any | None = None,
         tz: Any = DEFAULT_TZ,
     ) -> None:
         self.repo = pocketdock_repository
@@ -137,23 +138,31 @@ class UnifiedPersonalOS:
             connect_fn=self._connect if has_db else None,
             lock=self._local_lock if has_db else None,
         )
-        self.scheduler = (
-            PersistentScheduler(connect_fn=self._connect, lock=self._local_lock, tz=tz)
-            if has_db
-            else None
-        )
-        from reminder_service import ReminderService
-
-        self.reminders = (
-            ReminderService(
-                connect_fn=self._connect,
-                lock=self._local_lock,
-                scheduler=self.scheduler,
-                default_tz=str(tz),
+        if reminder_service is not None:
+            self.reminders = reminder_service
+            self.scheduler = getattr(reminder_service, "scheduler", None) or (
+                PersistentScheduler(connect_fn=self._connect, lock=self._local_lock, tz=tz)
+                if has_db
+                else None
             )
-            if has_db
-            else None
-        )
+        else:
+            self.scheduler = (
+                PersistentScheduler(connect_fn=self._connect, lock=self._local_lock, tz=tz)
+                if has_db
+                else None
+            )
+            from reminder_service import ReminderService
+
+            self.reminders = (
+                ReminderService(
+                    connect_fn=self._connect,
+                    lock=self._local_lock,
+                    scheduler=self.scheduler,
+                    default_tz=str(tz),
+                )
+                if has_db
+                else None
+            )
         self.orchestrator = ActionPlanOrchestrator(self)
         self.conditions = ConditionalAutomationEngine(self) if has_db else None
         self.evaluator = ControlledEvaluationEngine(
@@ -2605,9 +2614,38 @@ class UnifiedPersonalOS:
         # ── NOTES (SecondBrainStore) ──────────────────────────────────────────
         if ent == "note" and self.brain is not None:
             if act == "create":
+                idemp_key = str(payload.get("idempotency_key") or "").strip()
+                if idemp_key:
+                    cached_n = self._idempotency_get(idemp_key)
+                    if cached_n is not None:
+                        return {**cached_n, "deduplicated": True}
                 title = str(payload.get("title") or "Quick Note").strip()
                 content = str(payload.get("content") or title).strip()
                 tags = payload.get("tags") if isinstance(payload.get("tags"), list) else [surface]
+                # Duplicate note prevention: reuse existing note when normalized content already matches
+                norm_body = _norm_key(content)
+                norm_title = _norm_key(title)
+                try:
+                    existing_notes = self.brain.list_notes(query=title[:60], limit=12) or []
+                except Exception:
+                    existing_notes = []
+                for ex in existing_notes:
+                    if not isinstance(ex, dict):
+                        continue
+                    ex_content = _norm_key(str(ex.get("content") or ex.get("excerpt") or ""))
+                    ex_title = _norm_key(str(ex.get("title") or ""))
+                    if (norm_body and ex_content == norm_body) or (
+                        norm_title and ex_title == norm_title and norm_body and ex_content and _similarity(content, str(ex.get("content") or "")) >= 0.92
+                    ):
+                        dup_out = {
+                            "ok": True,
+                            "note": ex,
+                            "deduplicated": True,
+                            "summary": f"Already saved that note: \"{ex.get('title') or title}\".",
+                        }
+                        if idemp_key:
+                            self._idempotency_record(idemp_key, "note_create", dup_out)
+                        return dup_out
                 note_key = str(payload.get("note_key") or f"pos-note-{uuid.uuid4().hex[:10]}")
                 saved = self.brain.upsert_note(
                     note_key=note_key,
@@ -2619,7 +2657,10 @@ class UnifiedPersonalOS:
                     extra_tags=[str(t) for t in tags],
                 )
                 self._record_audit(entity="note", action="create", entity_id=str(saved.get("id") or ""), surface=surface, summary=f"Saved note '{title}'")
-                return {"ok": True, "note": saved, "summary": f"Catatan \"{title}\" tersimpan di Second Brain."}
+                note_out = {"ok": True, "note": saved, "deduplicated": False, "summary": f"Saved note: \"{title}\"."}
+                if idemp_key:
+                    self._idempotency_record(idemp_key, "note_create", note_out)
+                return note_out
             if act == "get" and entity_id:
                 note = self.brain.get_note(int(entity_id))
                 return {"ok": True, "note": note} if note else {"ok": False, "error": f"Note #{entity_id} not found."}
@@ -3034,7 +3075,48 @@ class UnifiedPersonalOS:
             res = self.manage_focus_session(action="start", topic=topic or "Deep Focus", duration_minutes=mins, surface=client_surface)
             return {"handled": True, "intent": "START_FOCUS", **res}
 
-        # 6. Universal Capture Inbox / SecondBrain Notes & Ideas (never force ideas into tasks!)
+        # 6. Universal Capture Inbox / SecondBrain Notes & Ideas (English + Indonesian, deduplicated)
+        m_en_note_find = re.match(
+            r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:find|search|look\s+up|show(?:\s+me)?)\s+(?:my\s+|the\s+)?notes?\s+(?:about|on|for)\s+(.+?)[.!?]*$",
+            text,
+            re.I,
+        )
+        if m_en_note_find and self.brain is not None:
+            q_note = m_en_note_find.group(1).strip(" \"'.,!?")
+            hits = self.brain.list_notes(query=q_note, limit=5)
+            if hits:
+                top_titles = ", ".join(str(h.get("title") or "Untitled") for h in hits[:3])
+                return {
+                    "ok": True,
+                    "handled": True,
+                    "mutated": False,
+                    "intent": "FIND_NOTE",
+                    "notes": hits,
+                    "summary": f"Found {len(hits)} note{'s' if len(hits) != 1 else ''} about {q_note}: {top_titles}.",
+                }
+            return {
+                "ok": True,
+                "handled": True,
+                "mutated": False,
+                "intent": "FIND_NOTE",
+                "notes": [],
+                "summary": f"I couldn't find any saved notes about {q_note}.",
+            }
+        m_en_note_create = re.match(
+            r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:(?:make|take|save|create|add|jot\s+down)\s+(?:a\s+)?note(?:\s+(?:that|about))?\s*[:,-]?\s*|remember\s+that\s+)(.+?)[.!?]*$",
+            text,
+            re.I,
+        )
+        if m_en_note_create and self.brain is not None:
+            body = m_en_note_create.group(1).strip(" \"'")
+            title = body[:80]
+            res = await self.execute_crud(
+                entity="note",
+                action="create",
+                data={"title": title, "content": body, "tags": ["note", client_surface]},
+                surface=client_surface,
+            )
+            return {"handled": True, "intent": "CAPTURE_NOTE", **res}
         if re.search(r"\b(inget\s+juga\s+kalau|catet(?:in)?\s+ide|catat\s+ide|simpan\s+di\s+inbox|capture\s+this|simpan\s+catatan)\b", low):
             if self.brain is not None and re.search(r"\b(catet(?:in)?\s+ide|catat\s+ide|simpan\s+catatan)\b", low):
                 ext_idea = extract_structured_intent(text, now=now, tz=self.tz, source_message_id=source_message_id)

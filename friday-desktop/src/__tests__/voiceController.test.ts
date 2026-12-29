@@ -603,7 +603,7 @@ describe("FridayVoiceController active-turn blink guard", () => {
       emit: (patch: Record<string, unknown>) => void;
     };
 
-    // 1) clearPastJobs cancels and wipes live/sticky tasks
+    // 1) clearPastJobs clears completed tasks & pending options WITHOUT cancelling unrelated live tasks (Section 3)
     const cancelSpy = vi.spyOn(internal.conversationClient, "cancelActiveTask").mockResolvedValue();
     const clearSpy = vi.spyOn(internal.conversationClient, "clearCompletedTasks");
     internal.emit({
@@ -627,10 +627,8 @@ describe("FridayVoiceController active-turn blink guard", () => {
       pendingOptions: ["AriReda"],
     });
     ctrl.clearPastJobs();
-    expect(cancelSpy).toHaveBeenCalledWith(false);
-    expect(clearSpy).toHaveBeenCalledWith(true);
-    expect(ctrl.getSnapshot().activeTask).toBeNull();
-    expect(ctrl.getSnapshot().activeTasks).toEqual([]);
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(clearSpy).toHaveBeenCalledWith(false);
     expect(ctrl.getSnapshot().pendingOptions).toEqual([]);
 
     // 2) "And search for Taylor Swift." with Chrome active calls localOpenUrl without hitting coordinator LLM
@@ -820,12 +818,440 @@ describe("FridayVoiceController active-turn blink guard", () => {
       }),
     );
     // 3) Conversational reply keeps daemon + UI in continuous follow-up listening (NOT idle!)
-    expect(cmdSpy).toHaveBeenCalledWith("/control/speaking", {
-      speaking: false,
-      keep_listening: true,
-    });
+    expect(cmdSpy).toHaveBeenCalledWith(
+      "/control/speaking",
+      expect.objectContaining({
+        speaking: false,
+        keep_listening: true,
+      }),
+    );
     expect(ctrl.getSnapshot().state).toBe("listening");
     expect(ctrl.getSnapshot().voiceSessionActive).toBe(true);
     ctrl.dispose();
+  });
+
+  it("never hijacks casual/reflective/opinion conversation into Spotify or POS tasks, and switches smoothly back to commands", async () => {
+    const { DesktopConversationClient, isClearlyCasualConversation } = await import(
+      "../lib/conversationClient"
+    );
+    const { evaluateVoiceDecision } = await import("../lib/voiceDecisionGate");
+    const { normalizeForSpeech } = await import("../lib/speechNormalizer");
+
+    // 1) Casual / emotional / opinion utterances recognized cleanly
+    expect(isClearlyCasualConversation("Hey Friday, how's it going?")).toBe(true);
+    expect(isClearlyCasualConversation("I'm so tired today.")).toBe(true);
+    expect(isClearlyCasualConversation("What do you think about this?")).toBe(true);
+    expect(isClearlyCasualConversation("You know what happened earlier?")).toBe(true);
+    expect(isClearlyCasualConversation("Let's talk about something.")).toBe(true);
+    expect(isClearlyCasualConversation("Open Spotify.")).toBe(false);
+    expect(isClearlyCasualConversation("Play Taylor Swift.")).toBe(false);
+
+    // 2) Casual chat immediately after opening Spotify (music context active) is NOT hijacked
+    const client = new DesktopConversationClient("desk-1", "conv-nat", {
+      onTaskUpdated: () => {},
+      onDialogue: () => {},
+    });
+    (client as unknown as { slotState: { active_domain: string; awaiting_continuation: boolean } }).slotState = {
+      active_domain: "music",
+      awaiting_continuation: false,
+    };
+    expect(client.shouldHandle("I'm so tired today.")).toBe(false);
+    expect(client.shouldHandle("What do you think about this?")).toBe(false);
+    expect(client.shouldHandle("You know what happened earlier?")).toBe(false);
+    // Music follow-up & explicit desktop commands right after still route immediately
+    expect(client.shouldHandle("Play Taylor Swift.")).toBe(true);
+    expect(client.shouldHandle("Open Word.")).toBe(true);
+
+    // 3) Decision gate routes reflective/opinion chat mentioning task/schedule words to conversational LLM even in command mode
+    const decTired = evaluateVoiceDecision({
+      text: "I'm so tired of my schedule and tasks today.",
+      voiceMode: "command",
+    });
+    expect(decTired.route).toBe("llm_planner");
+    const decOpinion = evaluateVoiceDecision({
+      text: "What do you think about Chrome vs Firefox?",
+      voiceMode: "command",
+    });
+    expect(decOpinion.route).toBe("llm_planner");
+    // Explicit desktop command right after still hits fast local route
+    const decCmd = evaluateVoiceDecision({
+      text: "Open Spotify.",
+      voiceMode: "command",
+    });
+    expect(decCmd.route).toBe("native_local");
+
+    // 4) Spoken TTS normalizer cleans .exe filenames, shortcuts, and leaked status prefixes
+    expect(normalizeForSpeech("Status: verified. spotify.exe is open, press Ctrl+L.")).toBe(
+      "Spotify is open, press Control L.",
+    );
+    expect(normalizeForSpeech("Step 1 of 2: Opening winword.exe on wifi.")).toBe(
+      "Opening Microsoft Word on Wi-Fi.",
+    );
+  });
+
+  it("handles instant full-duplex barge-in, separates speech pause from task cancel, blocks stale TTS, and chains follow-ups", async () => {
+    const { classifySpeechInterruption, stripInterruptionPreamble } = await import(
+      "../lib/miniskydiveAdapter"
+    );
+    const { DesktopConversationClient } = await import("../lib/conversationClient");
+
+    // 1) Separate speech pause vs redirect vs explicit task cancel
+    expect(classifySpeechInterruption("Wait, wait, wait.")).toBe("speech_pause");
+    expect(classifySpeechInterruption("Hold on.")).toBe("speech_pause");
+    expect(classifySpeechInterruption("Stop talking.")).toBe("speech_pause");
+    expect(classifySpeechInterruption("Stop for a second.")).toBe("speech_pause");
+    expect(classifySpeechInterruption("Wait, wait, wait. Open Chrome instead.")).toBe("redirect");
+    expect(stripInterruptionPreamble("Wait, wait, wait. Open Chrome instead.")).toBe(
+      "Open Chrome instead.",
+    );
+    expect(classifySpeechInterruption("Stop what you're doing.")).toBe("task_cancel");
+    expect(classifySpeechInterruption("Never mind, cancel that.")).toBe("task_cancel");
+
+    // 2) Chained command during Spotify completion routes straight to Chrome search!
+    const coordClient = new DesktopConversationClient("desk-1", "conv-chain", {
+      onTaskUpdated: () => {},
+      onDialogue: () => {},
+    });
+    expect(
+      coordClient.shouldHandle("Okay, now open Chrome and search for React documentation."),
+    ).toBe(true);
+
+    // 3) Instant barge_in silences WebAudio synchronously, transitions to LISTENING, preserves tasks, and blocks stale TTS!
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      aoiBaseUrl: "https://aoi.example.test",
+      voiceMiniskydiveEnabled: true,
+      wakeWordEnabled: true,
+      voiceAutoSpeak: true,
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+    });
+    const internal = ctrl as unknown as {
+      daemonActive: boolean;
+      daemonReachable: boolean;
+      generation: number;
+      ttsPlaying: boolean;
+      ttsGenerating: boolean;
+      activeTtsResponseId: string | null;
+      ttsStreamNodes: Array<{ onended: unknown; stop: () => void; disconnect: () => void }>;
+      handleDaemonEvent: (evt: Record<string, unknown>) => void;
+      enqueueSpeak: (s: string, gen: number, rid?: string) => void;
+      emit: (patch: Record<string, unknown>) => void;
+      conversationClient: {
+        cancelActiveTask: (modsOnly?: boolean) => Promise<void>;
+        notifyInterrupt: (ms: number, cancelTask?: boolean) => void;
+      };
+    };
+    internal.daemonActive = true;
+    internal.daemonReachable = true;
+
+    const nodeStop = vi.fn();
+    const nodeDisconnect = vi.fn();
+    internal.ttsPlaying = true;
+    internal.activeTtsResponseId = "resp-spotify-narration";
+    internal.ttsStreamNodes = [{ onended: null, stop: nodeStop, disconnect: nodeDisconnect }];
+    internal.emit({
+      state: "speaking",
+      activeTask: {
+        task_id: "task-spotify-done",
+        status: "running",
+        goal: "Open Spotify",
+        plan_version: 1,
+        steps: [],
+      },
+      activeTasks: [
+        {
+          task_id: "task-spotify-done",
+          status: "running",
+          goal: "Open Spotify",
+          plan_version: 1,
+          steps: [],
+        },
+      ],
+    });
+    expect(ctrl.getSnapshot().voicePhase).toBe("ASSISTANT_SPEAKING");
+
+    const cancelTtsSpy = vi.spyOn(desktopBridge, "aoiVoiceTtsCancel").mockResolvedValue(undefined as never);
+    const cmdSpy = vi.spyOn(desktopBridge, "voiceDaemonCommand").mockResolvedValue({ ok: true });
+    const cancelTaskSpy = vi.spyOn(internal.conversationClient, "cancelActiveTask").mockResolvedValue();
+    const notifyIntSpy = vi.spyOn(internal.conversationClient, "notifyInterrupt").mockImplementation(() => {});
+
+    // Trigger barge_in while Friday is speaking!
+    internal.handleDaemonEvent({
+      type: "barge_in",
+      via: "speech_vad",
+      utterance_id: "utt-barge-1",
+      response_id: "resp-spotify-narration",
+      speech_onset_to_vad_ms: 64.0,
+      vad_to_cancel_ms: 0.4,
+      speech_onset_to_listening_ms: 68.5,
+    });
+
+    // Audio stopped synchronously, UI immediately in LISTENING, active task preserved, correlated metrics captured!
+    expect(nodeStop).toHaveBeenCalledTimes(1);
+    expect(nodeDisconnect).toHaveBeenCalledTimes(1);
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().voicePhase).toBe("LISTENING");
+    expect(ctrl.getSnapshot().activeTasks).toHaveLength(1);
+    expect(cancelTaskSpy).not.toHaveBeenCalled();
+    expect(notifyIntSpy).toHaveBeenCalledWith(expect.any(Number), false);
+    expect(ctrl.getSnapshot().lastBargeInMetrics).toMatchObject({
+      utteranceId: "utt-barge-1",
+      responseId: "resp-spotify-narration",
+      via: "speech_vad",
+      speechOnsetToVadMs: 64.0,
+    });
+    expect(ctrl.getSnapshot().lastBargeInMetrics!.ttsCancelToSilenceMs!).toBeLessThan(20);
+    // Daemon-originated barge_in must NOT bounce /control/speaking back to daemon
+    expect(cmdSpy).not.toHaveBeenCalledWith("/control/speaking", expect.anything());
+
+    // Delayed / out-of-order TTS enqueue for the cancelled responseId MUST be ignored!
+    const prevCancelCalls = cancelTtsSpy.mock.calls.length;
+    internal.enqueueSpeak("Stale leftover audio", internal.generation, "resp-spotify-narration");
+    expect(internal.ttsPlaying).toBe(false);
+    expect(cancelTtsSpy.mock.calls.length).toBe(prevCancelCalls);
+
+    // 4) "Wait, wait, wait." stops speech ONLY, stays silently in LISTENING, and NEVER cancels running tasks!
+    internal.handleDaemonEvent({
+      type: "final_transcription",
+      text: "Wait, wait, wait.",
+      interruption_kind: "speech_pause",
+      is_cancellation: false,
+    });
+    expect(cancelTaskSpy).not.toHaveBeenCalled();
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().voicePhase).toBe("LISTENING");
+    expect(ctrl.getSnapshot().activeTasks).toHaveLength(1);
+    ctrl.dispose();
+  });
+
+  it("handles Stop/Clear idempotency, preserves live tasks on Clear, prevents stuck Preparing/Hearing, and survives reload/daemon restart", async () => {
+    const { mapVoiceSnapshotToNotchState } = await import("../lib/miniskydiveAdapter");
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+      wakeWordEnabled: true,
+      voiceStreamingEnabled: true,
+      aoiBaseUrl: "http://127.0.0.1:8765",
+    });
+    const internal = ctrl as unknown as {
+      daemonActive: boolean;
+      daemonReachable: boolean;
+      generation: number;
+      ttsPlaying: boolean;
+      ttsGenerating: boolean;
+      activeReqId: string | null;
+      handleDaemonEvent: (evt: Record<string, unknown>) => void;
+      emit: (patch: Record<string, unknown>) => void;
+      conversationClient: {
+        handleStreamEvent: (ev: { event: string; seq: number; data: Record<string, unknown> }) => void;
+        getAllTasks: () => { active: unknown[]; recent: unknown[] };
+      };
+    };
+    internal.daemonActive = true;
+    internal.daemonReachable = true;
+
+    const cmdSpy = vi.spyOn(desktopBridge, "voiceDaemonCommand").mockResolvedValue({ ok: true, state: "wake_listening" });
+    vi.spyOn(desktopBridge, "voiceDaemonHealth").mockResolvedValue({
+      reachable: true,
+      daemonVersion: "2.4.0",
+      daemonBootId: "boot-1",
+      state: "wake_listening",
+      runtimeInitialized: true,
+      micConnected: true,
+      audioFramesArriving: true,
+      wakeModelInitialized: true,
+      wakeInferenceActive: true,
+      wakeDetectionOperational: true,
+      recoveryState: "HEALTHY",
+      targetSubsystem: null,
+      failureDiagnosis: "",
+      recoveryAttempts: 0,
+      nextRetryInMs: null,
+      audioCondition: "operational",
+      captureThreadState: "running",
+      inferenceThreadState: "running",
+      deviceState: "ready",
+      frameSeq: 100,
+      processedSeq: 100,
+      inferenceSeq: 50,
+      lastFrameAgeMs: 12,
+      lastProcessedAgeMs: 12,
+      lastInferenceAgeMs: 15,
+      bufferOccupancy: 0,
+      droppedFrames: 0,
+      bufferOverruns: 0,
+      processingLatencyMs: 0.4,
+      preferredDeviceMissing: false,
+      policyReason: "active",
+      micOpen: true,
+      micMuted: false,
+      privacyPaused: false,
+      privacyPauseReason: "",
+      kwsReady: true,
+      asrReady: true,
+      ttsPrimary: "deepgram",
+      wakeEnabled: true,
+      micEnabled: true,
+      deviceName: "mic (Realtek(R) Audio)",
+      sampleRate: 16000,
+      captureChannels: 1,
+      activeChannels: [0],
+      rmsDb: -42,
+      peakDb: -35,
+      clippingCount: 0,
+      fullDuplexMode: "full_duplex",
+      lastFailureReason: null,
+    });
+    vi.spyOn(desktopBridge, "aoiPost").mockResolvedValue({ ok: true });
+
+    // Scenario A/C/E: Stop during AOI processing & TTS returns cleanly through interrupted/STOPPING -> idle (< 500ms) and is idempotent
+    internal.ttsPlaying = true;
+    internal.ttsGenerating = true;
+    internal.activeReqId = "req-aoi-1";
+    internal.emit({ state: "speaking", activeSessionId: "sess-1", voiceSessionActive: true });
+    const t0 = performance.now();
+    expect(ctrl.emergencyCancel("ui_stop")).toBe(true);
+    const stopElapsed = performance.now() - t0;
+    expect(stopElapsed).toBeLessThan(100);
+    expect(ctrl.getSnapshot().state).toBe("interrupted");
+    expect(ctrl.getSnapshot().voicePhase).toBe("STOPPING");
+    expect(ctrl.getSnapshot().activeSessionId).toBeNull();
+    expect(internal.ttsPlaying).toBe(false);
+    expect(internal.ttsGenerating).toBe(false);
+    // Repeated Stop click immediately after -> safe idempotent no-op!
+    expect(ctrl.emergencyCancel("ui_stop")).toBe(false);
+    // Settles cleanly to idle within 450ms (< 1s Stop cleanup target)
+    await new Promise((r) => setTimeout(r, 420));
+    expect(ctrl.getSnapshot().state).toBe("idle");
+
+    // Scenario N: Delayed partial_transcription & provider_connected from stopped sess-1 MUST NOT stick UI in "Hearing…"
+    internal.handleDaemonEvent({ type: "provider_connected", session_id: "sess-1", provider: "deepgram_nova3" });
+    internal.handleDaemonEvent({ type: "partial_transcription", session_id: "sess-1", text: "stale phantom speech" });
+    expect(ctrl.getSnapshot().state).toBe("idle");
+    expect(ctrl.getSnapshot().partialTranscript).toBe("");
+
+    // Scenario I/N: Empty final_transcription during Hearing ("speech_detected") returns cleanly to listening (not stuck!)
+    internal.emit({ state: "speech_detected", activeSessionId: "sess-2", partialTranscript: "uh" });
+    internal.handleDaemonEvent({ type: "final_transcription", session_id: "sess-2", text: "" });
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().partialTranscript).toBe("");
+
+    // Scenario D/F/Q/V: Clear after error clears finished tasks & error WITHOUT cancelling live task or disabling wake!
+    internal.conversationClient.handleStreamEvent({
+      event: "conversation.snapshot",
+      seq: 5,
+      data: {
+        conversation_id: "conv-keep",
+        revision: 3,
+        latest_seq: 5,
+        server_boot_id: "srv-1",
+        active_task: {
+          task_id: "t-live",
+          conversation_id: "conv-keep",
+          goal: "Long running desktop check",
+          required_outcome: "done",
+          domain: "pc_diagnostics",
+          plan_version: 1,
+          status: "running",
+          no_modify_constraint: true,
+          steps: [],
+          findings_summary: "",
+          recommended_next_step: "",
+          updated_at_ms: Date.now(),
+        },
+        recent_tasks: [
+          {
+            task_id: "t-done",
+            conversation_id: "conv-keep",
+            goal: "Finished task",
+            required_outcome: "done",
+            domain: "simple_action",
+            plan_version: 1,
+            status: "verified",
+            no_modify_constraint: false,
+            steps: [],
+            findings_summary: "Done",
+            recommended_next_step: "",
+            updated_at_ms: Date.now(),
+          },
+          {
+            task_id: "t-live",
+            conversation_id: "conv-keep",
+            goal: "Long running desktop check",
+            required_outcome: "done",
+            domain: "pc_diagnostics",
+            plan_version: 1,
+            status: "running",
+            no_modify_constraint: true,
+            steps: [],
+            findings_summary: "",
+            recommended_next_step: "",
+            updated_at_ms: Date.now(),
+          },
+        ],
+      },
+    });
+    internal.emit({ state: "error", errorText: "Temporary STT glitch", wakeActive: true, wakeOperational: true, framesArriving: true });
+    ctrl.clearPastJobs();
+    ctrl.clearPastJobs(); // Repeated Clear click is idempotent
+    expect(ctrl.getSnapshot().errorText).toBeNull();
+    expect(ctrl.getSnapshot().activeTasks.map((t) => t.task_id)).toEqual(["t-live"]);
+    expect(ctrl.getSnapshot().recentTasks.map((t) => t.task_id)).toEqual(["t-live"]);
+    expect(ctrl.getSnapshot().wakeOperational).toBe(true);
+
+    // Scenario M: Backend server restart (new server_boot_id, revision resets to 1) MUST be accepted cleanly!
+    internal.conversationClient.handleStreamEvent({
+      event: "conversation.snapshot",
+      seq: 1,
+      data: {
+        conversation_id: "conv-keep",
+        revision: 1,
+        latest_seq: 1,
+        server_boot_id: "srv-2-restarted",
+        active_task: null,
+        recent_tasks: [],
+      },
+    });
+    expect(ctrl.getSnapshot().activeTask).toBeNull();
+
+    // Scenario G / Section 9: Never display "Listening" or "Hearing…" when mic is recovering or unavailable!
+    expect(
+      mapVoiceSnapshotToNotchState({
+        state: "speech_detected",
+        partialTranscript: "open spotify",
+        errorText: null,
+        recoveryState: "REINITIALIZE_CAPTURE",
+        recoveryTargetSubsystem: "capture",
+        framesArriving: false,
+      }),
+    ).toBe("recovering_microphone");
+    expect(
+      mapVoiceSnapshotToNotchState({
+        state: "listening",
+        partialTranscript: "",
+        errorText: null,
+        recoveryState: "RECOVERY_FAILED",
+        recoveryTargetSubsystem: "capture",
+        framesArriving: false,
+      }),
+    ).toBe("mic_unavailable");
+
+    // Scenario U: Unexpected voice daemon restart (new daemon_boot_id + standby state) clears stuck pre-crash listening!
+    internal.emit({ state: "initializing_mic", activeSessionId: "sess-old" });
+    internal.handleDaemonEvent({
+      type: "connected",
+      daemon_boot_id: "boot-2-restarted",
+      state: "wake_listening",
+      audio_frames_arriving: true,
+      wake_detection_operational: true,
+      recovery_state: "HEALTHY",
+    });
+    expect(ctrl.getSnapshot().state).toBe("idle");
+    expect(ctrl.getSnapshot().wakeOperational).toBe(true);
+
+    // Scenario T: Notch UI reload (dispose) MUST NOT send /control/emergency-stop to persistent voice daemon!
+    cmdSpy.mockClear();
+    ctrl.dispose();
+    expect(cmdSpy).not.toHaveBeenCalledWith("/control/emergency-stop", expect.anything());
   });
 });

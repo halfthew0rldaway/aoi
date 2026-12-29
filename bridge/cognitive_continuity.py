@@ -42,7 +42,7 @@ _COMMAND_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
         "resume_open_loop",
         "context_rehydration",
         re.compile(
-            r"\b(lanjut\s+(yang\s+)?(kemarin|tadi|sebelumnya)|continue\s+(from\s+)?(yesterday|last\s+time|where\s+we\s+left)|sampai\s+mana\s+(tadi|kemarin)|balik\s+ke\s+topik)\b",
+            r"\b(lanjut(?:in|kan)?\s+(?:yang\s+)?(kemarin|tadi|sebelumnya)|(?:continue|pick\s+up|resume)\s+(?:(?:from|with)\s+)?(?:what\s+we\s+were\s+(?:doing|working\s+on|discussing)\s+)?(yesterday|last\s+time|earlier|where\s+we\s+left(?:\s+off)?)|sampai\s+mana\s+(tadi|kemarin)|balik\s+ke\s+topik)\b",
             re.IGNORECASE,
         ),
     ),

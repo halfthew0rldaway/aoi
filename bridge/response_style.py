@@ -20,17 +20,22 @@ _PICK_LOCK = threading.Lock()
 _LAST_PICK_INDEX: dict[str, int] = {}
 
 
-def _pick(key: str, options: tuple[str, ...]) -> str:
+def _pick(key: str, options: tuple[str, ...], *, conversation_id: str | None = None) -> str:
     """Cycle naturally through response variants without immediate back-to-back repeats.
 
     Starts at index 0 on the first call for deterministic baseline behavior.
     """
     if len(options) <= 1:
         return options[0]
+    scoped_key = f"{conversation_id}:{key}" if conversation_id else key
     with _PICK_LOCK:
-        prev = _LAST_PICK_INDEX.get(key)
+        prev = _LAST_PICK_INDEX.get(scoped_key)
         idx = 0 if prev is None else (prev + 1) % len(options)
-        _LAST_PICK_INDEX[key] = idx
+        _LAST_PICK_INDEX[scoped_key] = idx
+        if len(_LAST_PICK_INDEX) > 512:
+            oldest = next(iter(_LAST_PICK_INDEX))
+            if oldest != scoped_key:
+                _LAST_PICK_INDEX.pop(oldest, None)
     return options[idx]
 
 ResponseStyle = Literal[
@@ -49,6 +54,18 @@ _TECH_DETAIL_REQUEST_RE = re.compile(
 
 # Jargon replacements for spoken everyday output (technical detail remains preserved in UI streams)
 _JARGON_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"task\s+execution\s+completed\s+successfully\.?\s*(?:the\s+requested\s+application\s+was\s+initialized\.?)?", re.I),
+        "Done.",
+    ),
+    (
+        re.compile(r"playback\s+verification\s+returned\s+a\s+successful\s+state\.?", re.I),
+        "Yep, it's playing.",
+    ),
+    (
+        re.compile(r"an\s+execution\s+error\s+occurred\s+during\s+the\s+application\s+interaction\s+phase\.?", re.I),
+        "I couldn't get that to work.",
+    ),
     (
         re.compile(r"application\s+target\s+resolution\s+completed\.?\s*the\s+execution\s+adapter\s+returned\s+a\s+successful\s+response\.?", re.I),
         "Done.",
@@ -75,7 +92,7 @@ _JARGON_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(r"step_timeout_after_[\d.]+s", re.I),
-        "it took too long to respond",
+        "it stopped responding in time",
     ),
     (
         re.compile(r"unsupported_(?:local_)?capability:[a-z0-9_.:-]+", re.I),
@@ -151,10 +168,10 @@ class ResponseStylePolicy:
                 "app_opened",
                 (
                     f"{app_name} is open.",
-                    f"Got {app_name} up for you.",
-                    f"{app_name} is live. What's next?",
-                    f"Launched {app_name}.",
+                    f"{app_name}'s open.",
+                    f"Got {app_name} up.",
                     f"There's {app_name}.",
+                    f"Opened {app_name}.",
                 ),
             )
         return FormattedResponse(
@@ -173,15 +190,164 @@ class ResponseStylePolicy:
         user_text: str = "",
     ) -> FormattedResponse:
         style = cls.detect_style(user_text, is_failure=True)
+        low_err = (raw_error or "").lower()
         if style in {"troubleshooting", "diagnostics"} and raw_error:
-            msg = f"I couldn't open {app_name} ({raw_error}). Want me to try again?"
+            msg = f"I couldn't open {app_name} ({raw_error})."
+        elif "timeout" in low_err or "not responding" in low_err or "hung" in low_err:
+            msg = f"I couldn't get that to work. {app_name} stopped responding."
         else:
-            msg = f"I couldn't open {app_name}. Want me to try again?"
+            msg = _pick(
+                "app_failed",
+                (
+                    f"I couldn't get {app_name} to open.",
+                    f"Couldn't open {app_name} right now.",
+                    f"Well, that didn't go as planned — {app_name} wouldn't open.",
+                ),
+            )
         return FormattedResponse(
             style=style,
             spoken_text=msg,
             display_text=msg,
             technical_detail=raw_error or f"{app_name} launch failed",
+        )
+
+    @classmethod
+    def format_document_result(
+        cls,
+        *,
+        action: str,
+        doc_name: str = "the document",
+        ok: bool = True,
+        opened_only: bool = False,
+        unsaved: bool = False,
+        raw_error: str = "",
+        user_text: str = "",
+    ) -> FormattedResponse:
+        style = cls.detect_style(user_text, is_failure=not ok)
+        generic_doc = doc_name in {"the document", "Friday Document.docx", ""}
+        if ok and not unsaved:
+            if action == "save":
+                msg = (
+                    _pick("doc_saved_generic", ("Saved.", "All saved.", "Got the document saved."))
+                    if generic_doc
+                    else _pick("doc_saved_named", (f"Saved {doc_name}.", f"{doc_name} is saved."))
+                )
+            elif action == "write":
+                msg = (
+                    _pick("doc_written_generic", ("Done, wrote that into Word.", "Got that written down in Word."))
+                    if generic_doc
+                    else f"Done, wrote that into {doc_name}."
+                )
+            else:
+                msg = f"Word's open with {doc_name}." if not generic_doc else "Word's open."
+            return FormattedResponse(style="everyday", spoken_text=msg, display_text=msg)
+
+        if opened_only or unsaved:
+            msg = "Word's open, but I haven't saved the document yet."
+            return FormattedResponse(
+                style="ongoing",
+                spoken_text=msg,
+                display_text=msg,
+                technical_detail=raw_error or "Word opened; save step did not complete",
+            )
+
+        low_err = (raw_error or "").lower()
+        if "dialog" in low_err or "busy" in low_err:
+            msg = "Word has a popup dialog open right now — close it and try again."
+        elif "not installed" in low_err or "progid" in low_err:
+            msg = "Word isn't available for automation on this PC right now."
+        elif style in {"troubleshooting", "diagnostics"} and raw_error:
+            msg = f"I couldn't finish that in Word ({raw_error})."
+        else:
+            msg = _pick(
+                "doc_failed",
+                (
+                    "I couldn't get that to finish in Word.",
+                    "Well, that didn't go as planned — Word didn't take the change.",
+                ),
+            )
+        return FormattedResponse(
+            style=style,
+            spoken_text=msg,
+            display_text=msg,
+            technical_detail=raw_error or "Word automation failed",
+        )
+
+    @classmethod
+    def format_browser_result(
+        cls,
+        *,
+        query: str,
+        ok: bool,
+        opened_but_search_failed: bool = False,
+        top_title: str = "",
+        raw_error: str = "",
+        user_text: str = "",
+    ) -> FormattedResponse:
+        style = cls.detect_style(user_text, is_failure=not ok)
+        if opened_but_search_failed:
+            msg = "Chrome opened, but the search didn't go through."
+            return FormattedResponse(
+                style="ongoing",
+                spoken_text=msg,
+                display_text=msg,
+                technical_detail=raw_error or f"Chrome opened; search for {query} failed",
+            )
+        if ok:
+            if top_title:
+                msg = _pick(
+                    "browser_search_top",
+                    (
+                        f"Pulled up {query} in Chrome — top result is {top_title}.",
+                        f"Found it — {query} is up in Chrome, starting with {top_title}.",
+                        f"Searched for {query} in Chrome. Top result is {top_title}.",
+                    ),
+                )
+            else:
+                msg = _pick(
+                    "browser_search_ok",
+                    (
+                        f"Pulled up {query} in Chrome.",
+                        f"Found it — {query} is up in Chrome.",
+                        f"Searched for {query} in Chrome.",
+                    ),
+                )
+            return FormattedResponse(style="everyday", spoken_text=msg, display_text=msg)
+
+        if "timeout" in (raw_error or "").lower() or "not responding" in (raw_error or "").lower():
+            msg = "I couldn't get that to work. Chrome stopped responding."
+        elif style in {"troubleshooting", "diagnostics"} and raw_error:
+            msg = f"I couldn't run that search in Chrome ({raw_error})."
+        else:
+            msg = f"I couldn't get the Chrome search for {query} to go through."
+        return FormattedResponse(
+            style=style,
+            spoken_text=msg,
+            display_text=msg,
+            technical_detail=raw_error or f"Chrome search failed for {query}",
+        )
+
+    @classmethod
+    def format_partial_completion(
+        cls,
+        *,
+        worked: str,
+        missed: str,
+        raw_error: str = "",
+    ) -> FormattedResponse:
+        w = cls.sanitize_for_speech(worked).rstrip(".")
+        m = cls.sanitize_for_speech(missed).rstrip(".")
+        if w and m:
+            msg = f"{w}, but {m[0].lower() + m[1:] if len(m) > 1 and not m[:2].isupper() else m}."
+        elif w:
+            msg = f"{w}, though the rest didn't finish."
+        else:
+            msg = "Part of that went through, but the rest didn't finish."
+        return FormattedResponse(
+            style="ongoing",
+            spoken_text=msg,
+            display_text=msg,
+            technical_detail=raw_error or f"Partial: worked={worked} | missed={missed}",
         )
 
     @classmethod
@@ -196,6 +362,7 @@ class ResponseStylePolicy:
         direct_match_title: str = "",
         raw_error: str = "",
         user_text: str = "",
+        conversation_id: str = "",
     ) -> FormattedResponse:
         style = cls.detect_style(user_text, is_failure=not ok)
         label = direct_match_title or entity or "that"
@@ -223,6 +390,7 @@ class ResponseStylePolicy:
                     f"Now playing {label} in {target_app}.",
                     f"Queued up {label} on {target_app} — enjoy.",
                 ),
+                conversation_id=conversation_id,
             )
             return FormattedResponse(
                 style="everyday",

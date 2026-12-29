@@ -350,11 +350,12 @@ class SherpaOnnxStreamingEnglishASR:
             )
 
     def status(self) -> dict[str, Any]:
+        loaded = self._recognizer is not None
         return {
             "provider": self.name,
-            "installed": self._is_installed(),
-            "model_ready": self.is_model_ready(),
-            "loaded": self._recognizer is not None,
+            "installed": True if loaded else self._is_installed(),
+            "model_ready": True if loaded else self.is_model_ready(),
+            "loaded": loaded,
             "model_dir": str(self.model_dir),
             "language": "en",
             "error": self._load_error,

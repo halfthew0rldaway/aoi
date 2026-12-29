@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 import { motion } from "motion/react";
 import {
@@ -101,9 +102,6 @@ const INTEL_TOPIC_FAMILIES: readonly {
     keys: ["campus", "weather_commute"],
   },
 ];
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 const STATUS_OPTIONS: readonly {
   key: "all" | "verified" | "candidate" | "contested";

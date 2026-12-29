@@ -30,7 +30,14 @@ _DETAIL_REQUEST_RE = re.compile(
     re.I,
 )
 _CASUAL_CHECKIN_RE = re.compile(
-    r"^(?:hey\s+friday[,\s!?]*)?(?:how(?:'s|\s+is)\s+it\s+going|how\s+are\s+you(?:\s+doing)?|what(?:'s|\s+is)\s+up|you\s+good|how\s+you\s+doing|sup|morning\s+friday|good\s+(?:morning|afternoon|evening)(?:\s+friday)?)[?!.\s]*$",
+    r"^(?:hey\s+friday[,\s!?]*)?(?:how(?:'s|\s+is)\s+it\s+going|how\s+are\s+you(?:\s+doing)?|what(?:'s|\s+is)\s+up|you\s+good|how\s+you\s+doing|sup|(?:good\s+)?(?:morning|afternoon|evening)(?:\s+friday)?)[?!.\s]*$",
+    re.I,
+)
+_REFLECTIVE_OR_OPINION_RE = re.compile(
+    r"\b(?:what\s+do\s+you\s+think|do\s+you\s+think|how\s+do\s+you\s+feel\s+about|your\s+(?:take|opinion|thoughts?)\s+on|"
+    r"i'?m\s+(?:so\s+|really\s+|pretty\s+)?(?:tired|exhausted|stressed|burned\s+out|bored|overwhelmed|excited|happy|frustrated)|"
+    r"had\s+a\s+(?:long|rough|tough|crazy|weird|good|great)\s+day|"
+    r"you\s+know\s+what\s+happened|guess\s+what|let'?s\s+(?:talk|chat)(?:\s+about)?)\b",
     re.I,
 )
 _SIMPLE_COMMAND_RE = re.compile(
@@ -50,16 +57,16 @@ _WARNING_RE = re.compile(
 _NON_BREAKING_ABBREV_RE = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Jr|Sr|vs|etc|e\.g|i\.e|St)\.$|\bv\d+\.$)", re.I)
 _GEO_ABBREV_RE = re.compile(r"\b(?:U\.K|U\.S|W\.I\.B)\.$", re.I)
 
-# Max spoken character budgets per category (natural spoken English: ~14 chars/sec)
+# Spoken budgets per category: concise for commands/acks, generous for thoughtful casual conversation
+# so human discussions, reflections, and opinions are never chopped arbitrarily mid-thought.
 _CATEGORY_SPEECH_BUDGETS: dict[SpeechIntentCategory, tuple[int, int]] = {
-    # (max_chars, max_sentences) — generous enough that natural answers never chop mid-thought
     "short_ack": (100, 2),
-    "simple_command": (200, 3),
-    "casual_conversation": (260, 3),
-    "contextual_followup": (280, 4),
+    "simple_command": (180, 2),
+    "casual_conversation": (900, 8),
+    "contextual_followup": (360, 4),
     "technical_question": (420, 4),
     "important_warning": (680, 5),
-    "detailed_explanation": (1500, 12),
+    "detailed_explanation": (1800, 14),
 }
 
 
@@ -94,13 +101,15 @@ def classify_speech_category(
         return "detailed_explanation"
     if ik in {"clarification_question", "contextual_followup"}:
         return "contextual_followup"
-    if is_casual_checkin(user_text):
+    if is_casual_checkin(user_text) or (
+        _REFLECTIVE_OR_OPINION_RE.search(user_text or "") and not _SIMPLE_COMMAND_RE.match((user_text or "").strip())
+    ):
         return "casual_conversation"
     if _SIMPLE_COMMAND_RE.match((user_text or "").strip()):
         return "simple_command"
     if _TECH_QUESTION_RE.search(user_text or "") or _TECH_QUESTION_RE.search(response_text or ""):
         return "technical_question"
-    return "casual_conversation" if len(response_text or "") <= 140 else "technical_question"
+    return "casual_conversation"
 
 
 def split_into_sentences(text: str) -> list[str]:

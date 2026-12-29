@@ -11,7 +11,7 @@ export interface MascotSpeechBubbleProps {
   attachedPose?: boolean;
   onAction: (kind: MascotActionKind, message: MascotMessageItem) => void;
   onSnooze?: (minutes: number, message: MascotMessageItem) => void;
-  onDismiss: (message: MascotMessageItem) => void;
+  onDismiss: (message: MascotMessageItem, isAuto?: boolean) => void;
   onTypingChange?: (isTyping: boolean) => void;
 }
 
@@ -44,15 +44,29 @@ export function MascotSpeechBubble({
     onTypingChangeRef.current?.(val);
   }, []);
 
+  const [osReducedMotion, setOsReducedMotion] = React.useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false,
+  );
+  React.useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (e: MediaQueryListEvent) => setOsReducedMotion(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  const effectiveReducedMotion = Boolean(settings.reducedMotion || osReducedMotion);
+
   const steps = React.useMemo(
     () =>
       buildTypingSteps(
         message.text,
         message.instant ? "instant" : settings.mascotTypingMode || "animated",
         settings.mascotTypingSpeed || "normal",
-        Boolean(settings.reducedMotion),
+        effectiveReducedMotion,
       ),
-    [message.text, message.instant, settings.mascotTypingMode, settings.mascotTypingSpeed, settings.reducedMotion],
+    [message.text, message.instant, settings.mascotTypingMode, settings.mascotTypingSpeed, effectiveReducedMotion],
   );
 
   // Typing reveal timer (monotonic generation guard prevents stale callbacks & mid-swap idle flash!)
@@ -113,7 +127,7 @@ export function MascotSpeechBubble({
   React.useEffect(() => {
     if (!isDone || expanded) return;
     const t = window.setTimeout(() => {
-      onDismiss(message);
+      onDismiss(message, true);
     }, Math.max(2500, message.durationMs));
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -144,7 +158,7 @@ export function MascotSpeechBubble({
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
-          onDismiss(message);
+          onDismiss(message, false);
         }
       }}
     >
@@ -159,7 +173,7 @@ export function MascotSpeechBubble({
               pose={bubblePose}
               expression={message.expression}
               paused={settings.mascotPaused}
-              reducedMotion={settings.reducedMotion}
+              reducedMotion={effectiveReducedMotion}
               intensity={settings.notchAnimationIntensity || "balanced"}
             />
           </div>
@@ -225,7 +239,7 @@ export function MascotSpeechBubble({
         <button
           type="button"
           className="fd-mascot-icon-btn"
-          onClick={() => onDismiss(message)}
+          onClick={() => onDismiss(message, false)}
           aria-label="Dismiss message"
         >
           <X size={12} />

@@ -62,6 +62,11 @@ export function normalizeForSpeech(raw: string): string {
   if (!raw) return "";
   let txt = raw;
 
+  // Strip leaked internal status prefixes so spoken TTS sounds like natural speech
+  txt = txt.replace(
+    /^\s*(?:status\s*:\s*(?:verified|completed|running|executing|ok|failed)\s*[.:\-—–]*\s*|step\s+\d+\s+of\s+\d+\s*[:.\-—–]\s*|plan\s+v\d+\s*[:.\-—–]\s*|task\s+execution\s+completed\s+successfully\.?\s*)/i,
+    "",
+  );
   // Replace fenced code blocks with a concise spoken notice
   txt = txt.replace(/```[\s\S]*?```/g, " code snippet shown on screen. ");
   // Unwrap inline code backticks without translating technical identifiers
@@ -79,6 +84,24 @@ export function normalizeForSpeech(raw: string): string {
   txt = txt.replace(/\|/g, ", ");
   // Strip remaining markdown emphasis/quote symbols
   txt = txt.replace(/[*_~>#]+/g, " ");
+  // Naturalize Windows app filenames, shortcuts, and common spoken tech terms
+  txt = txt
+    .replace(/\bspotify\.exe\b/gi, "Spotify")
+    .replace(/\bchrome\.exe\b/gi, "Chrome")
+    .replace(/\bmsedge\.exe\b/gi, "Microsoft Edge")
+    .replace(/\bfirefox\.exe\b/gi, "Firefox")
+    .replace(/\bwinword\.exe\b/gi, "Microsoft Word")
+    .replace(/\bcode\.exe\b/gi, "VS Code")
+    .replace(/\bexplorer\.exe\b/gi, "File Explorer")
+    .replace(/\bpowershell\.exe\b/gi, "PowerShell")
+    .replace(/\bdiscord\.exe\b/gi, "Discord")
+    .replace(/\b([a-z0-9_-]+)\.exe\b/gi, "$1")
+    .replace(/\bCtrl\s*\+\s*([A-Za-z0-9]+)\b/gi, "Control $1")
+    .replace(/\bAlt\s*\+\s*([A-Za-z0-9]+)\b/gi, "Alt $1")
+    .replace(/\bShift\s*\+\s*([A-Za-z0-9]+)\b/gi, "Shift $1")
+    .replace(/\bwifi\b/gi, "Wi-Fi")
+    .replace(/\bvscode\b/gi, "VS Code")
+    .replace(/\bkubectl\b/gi, "kube control");
   // Expand common spoken symbols cleanly
   txt = txt.replace(/\bWIB\b/g, "W.I.B.");
   txt = txt.replace(/\bWITA\b/g, "W.I.T.A.");

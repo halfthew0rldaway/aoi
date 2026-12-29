@@ -183,6 +183,7 @@ export interface CoordinatorUtteranceResult {
   turn_id: string;
   revision: number;
   keep_listening?: boolean;
+  delegate_to_chat?: boolean;
   interpreted: {
     raw_transcript: string;
     interpreted_intent: string;
@@ -207,13 +208,16 @@ export interface CoordinatorUtteranceResult {
   latest_seq: number;
 }
 
-const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
+export const TERMINAL_TASK_STATES: ReadonlySet<CoordinatorTaskStatus> = new Set<CoordinatorTaskStatus>([
   "verified",
   "failed",
   "cancelled",
   "superseded",
   "partially_completed",
+  "blocked",
 ]);
+
+export const TERMINAL_TASK_STATUSES: ReadonlySet<string> = TERMINAL_TASK_STATES;
 
 /**
  * Normalize repeated/punctuated ASR prefixes like "Spotify. Open Spotify." or
@@ -222,9 +226,10 @@ const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
 export function normalizeRepeatedCommand(raw: string): string {
   let clean = (raw || "").trim().replace(/\s+/g, " ");
   clean = clean.replace(
-    /^(?:(?:and|then|also|so|now|okay|ok|hey|alright|well|um|uh)[,.\s—–-]+\s*)+(?=(?:open|launch|start|switch|focus|play|pause|stop|find|search|google|close|mute|unmute|please|in\s+chrome|on\s+chrome)\b)/i,
+    /^(?:(?:wait(?:\s*[,.\s]+\s*wait)*|hold\s+on|hang\s+on|actually|no\s*[,.\s]+wait|stop\s+talking|and|then|also|so|now|okay|ok|hey|alright|well|um|uh)[,.\s—–-]+\s*)+(?=(?:open|launch|start|switch|focus|play|pause|resume|skip|stop|find|search|google|close|mute|unmute|write|type|save|please|in\s+chrome|on\s+chrome)\b)/i,
     "",
   );
+  clean = clean.replace(/\s+instead\s*([.!?]*)$/i, "$1").trim();
   const m = clean.match(
     /^([a-zA-Z0-9 ]{2,24}?)\s*[.,:;!—–-]+\s+(?:(?:could|can|would)\s+you\s+|please\s+)?(open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,32})[.!?]*$/i,
   );
@@ -251,10 +256,33 @@ const SIMPLE_OPEN_CMD_RE =
   /^\s*(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?(?!.*\b(?:and|then|mute|unmute|volume|play|search|find|check|pause|resume|skip|write|type|save|move|project|in)\b)([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$/i;
 
 const COORDINATOR_NEW_REQUEST_RE =
-  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:open|launch|start)\s+spotify\s+and\s+(?:play|put\s+on)\s+.+|^\s*(?:find|search(?:\s+for)?)\s+.+\b(?:in|on)\s+spotify\b|^\s*(?:what(?:'s|\s+is)\s+(?:currently\s+)?playing|now\s+playing)\b|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:the\s+|this\s+)?(?:document|file|summary)\b|^\s*(?:please\s+|now\s+)?(?:open|click)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd)\s+(?:result|link)\b|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous(?:\s+(?:song|track|one))?)\s*[.!?]*$)/i;
+  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|what\s+we\s+were\s+(?:doing|working\s+on)(?:\s+(?:yesterday|earlier))?|the\s+(?:previous|last)\s+(?:task|investigation|check|workflow))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:open|launch|start)\s+spotify\s+and\s+(?:play|put\s+on)\s+.+|^\s*(?:find|search(?:\s+for)?)\s+.+\b(?:in|on)\s+spotify\b|^\s*(?:what(?:'s|\s+is)\s+(?:currently\s+)?playing|now\s+playing)\b|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write(?:\s+down)?|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write(?:\s+down)?|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:(?:the\s+|this\s+)?(?:document|file|summary)|it\s+as\s+.+)\b|^\s*(?:please\s+|now\s+|actually[,.\s]+)?(?:open|click)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd)\s+(?:result|link)\b|^\s*(?:please\s+|now\s+|actually[,.\s]+)?(?:go\s+back(?:\s+(?:a\s+page|to\s+the\s+(?:search\s+)?results?))?|previous\s+page|open\s+(?:a\s+)?new\s+tab|new\s+tab|close\s+(?:this\s+|the\s+)?tab|next\s+tab|previous\s+tab|refresh(?:\s+(?:the\s+|this\s+)?page)?)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?(?:minimize|maximize|restore|shrink|enlarge)\s+(?:it|that|this(?:\s+(?:window|app))?|(?:google\s+)?chrome|spotify|(?:microsoft\s+)?word|edge|firefox|discord|notepad|terminal|vs\s*code)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?close\s+(?:it|that|this(?:\s+(?:window|app))?)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?make\s+(?:it|that|this(?:\s+window)?)\s+(?:smaller|bigger|larger)\s*[.!?]*$|^\s*(?:please\s+|now\s+)?move\s+.+\s+(?:to|onto)\s+(?:my\s+|the\s+)?(?:primary|main|second(?:ary)?|other|left|right|portrait|landscape)\s+(?:display|monitor|screen)\s*[.!?]*$|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous(?:\s+(?:song|track|one))?)\s*[.!?]*$|^\s*(?:(?:please|can\s+you|could\s+you)\s+)?(?:(?:make|take|save|create|add|jot\s+down)\s+(?:a\s+)?note(?:\s+(?:that|about))?|remember\s+(?:that\s+.+|this(?:\s+for\s+later)?)|(?:find|search|look\s+up|show(?:\s+me)?)\s+(?:my\s+|the\s+)?notes?\s+(?:about|on|for)\s+.+|remind\s+me\s+.+|what\s+(?:was|is)\s+(?:that|the)\s+(?:app|application)\s+we\s+(?:discussed|talked\s+about)|do\s+it\s+again|never\s*mind|continue|try\s+another)\b)/i;
 
 const ACTIVE_TASK_FOLLOWUP_RE =
-  /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result|their\s+latest|lower\s+the\s+volume|turn\s+(?:up|down)\s+the\s+volume)\b/i;
+  /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|other\s+one|this\s+one|previous\s+result|their\s+latest|lower\s+the\s+volume|turn\s+(?:up|down)\s+the\s+volume|try\s+another|continue)\b/i;
+
+const SIMPLE_TIME_GREETING_RE =
+  /^(?:hey\s+friday[,.\s!?]*)?(?:good\s+(?:morning|afternoon|evening|night)|morning|afternoon|evening)[.!?\s]*$/i;
+
+const CLEARLY_CASUAL_CONVERSATION_RE =
+  /^(?:hey\s+friday[,.\s!?]*)?(?:(?:hi|hello|hey|yo|sup|how(?:'s|\s+is)\s+it\s+going|how\s+are\s+you(?:\s+doing)?|what(?:'s|\s+is)\s+up|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you|cheers)[.!?\s]*$|.*(?:\b(?:what\s+do\s+you\s+think|do\s+you\s+think|how\s+do\s+you\s+feel\s+about|your\s+(?:take|opinion|thoughts?)\s+on|i'?m\s+(?:so\s+|really\s+|pretty\s+)?(?:tired|exhausted|stressed|burned\s+out|bored|overwhelmed|excited|happy|frustrated)|had\s+a\s+(?:long|rough|tough|crazy|weird|good|great)\s+day|you\s+know\s+what\s+happened|guess\s+what|let'?s\s+(?:talk|chat)(?:\s+about)?|just\s+wanted\s+to\s+(?:talk|chat|vent)|tell\s+me\s+what\s+you\s+think)\b))/i;
+
+const MUSIC_SLOT_FOLLOWUP_RE =
+  /(?:\b(?:play|put\s+on|listen|song|track|album|playlist|artist|spotify|music|find\s+one|pick\s+one|first|second|third|1st|2nd|3rd|minutes?|longer\s+than|shorter\s+than|pause|resume|skip|next|previous|studio|live|version|original|acoustic|upbeat|energetic|chill|calm|calmer|relaxing|mellow|slower|faster|heavier|lo-?fi|try\s+another|another\s+one|different\s+one)\b|^(?:yes|yeah|yep|sure|that\s+one|this\s+one|the\s+other\s+one|the\s+first|the\s+second|anything|surprise\s+me)[.!?\s]*$)/i;
+
+export function isClearlyCasualConversation(text: string): boolean {
+  const clean = (text || "").trim();
+  if (!clean) return false;
+  if (SIMPLE_OPEN_CMD_RE.test(clean)) return false;
+  if (
+    /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start|close|play|pause|resume|skip|stop|mute|unmute|set\s+volume|search(?:\s+for)?|google|write|type|save|check\s+(?:my|what'?s))\b/i.test(
+      clean,
+    )
+  ) {
+    return false;
+  }
+  return CLEARLY_CASUAL_CONVERSATION_RE.test(clean);
+}
 
 const LOCAL_WAKE_ACKS = [
   "Hmm? Yeah? Need a hand?",
@@ -307,6 +335,7 @@ export class DesktopConversationClient {
   private readonly seenResponseIds = new Set<string>();
   private lastRevision = 0;
   private lastSeq = 0;
+  private lastServerBootId = "";
   private lastPartialSentAt = 0;
   private deviceIdentity: {
     deviceId: string;
@@ -379,7 +408,32 @@ export class DesktopConversationClient {
   }
 
   public setConversationId(id: string): void {
-    if (id.trim()) this.conversationId = id.trim();
+    const clean = id.trim();
+    if (!clean) return;
+    if (clean !== this.conversationId) {
+      this.conversationId = clean;
+      this.lastRevision = 0;
+      this.lastSeq = 0;
+    }
+  }
+
+  /**
+   * Hydrate authoritative conversation/task state on Notch reload so background tasks
+   * and application context survive UI remounts without waiting for the next SSE event.
+   */
+  public async hydrateActiveConversation(): Promise<void> {
+    try {
+      const snap = await desktopBridge.aoiGet<Record<string, unknown>>("/api/conversation/active");
+      if (snap && snap.ok) {
+        this.handleStreamEvent({
+          event: "conversation.snapshot",
+          seq: Number(snap.latest_seq ?? 0),
+          data: snap,
+        });
+      }
+    } catch {
+      // Offline / not configured — non-fatal
+    }
   }
 
   public getConversationId(): string {
@@ -410,6 +464,10 @@ export class DesktopConversationClient {
   private upsertTask(task: CoordinatorTaskPlan | null | undefined): void {
     if (!task || !task.task_id) return;
     if (TERMINAL_TASK_STATES.has(task.status) && this.clearedTaskIds.has(task.task_id)) {
+      return;
+    }
+    if (this.cancelledTasks.has(task.task_id) && !TERMINAL_TASK_STATES.has(task.status)) {
+      // Never let a stale in-flight progress event resurrect an explicitly cancelled task!
       return;
     }
     this.tasksById.set(task.task_id, task);
@@ -493,7 +551,21 @@ export class DesktopConversationClient {
   }
 
   public isAwaitingContinuation(): boolean {
-    return Boolean(this.slotState?.awaiting_continuation || this.pendingOptions.length > 0);
+    if (this.pendingOptions.length > 0) return true;
+    if (!this.slotState?.awaiting_continuation) return false;
+    const updated = Number(this.slotState.updated_at_ms || 0);
+    // Bound continuation window to 15s so completed one-shot tasks never trap wake-word listening indefinitely
+    if (updated > 0 && Date.now() - updated > 15_000) {
+      return false;
+    }
+    return true;
+  }
+
+  public clearContinuation(): void {
+    if (this.slotState) {
+      this.slotState = { ...this.slotState, awaiting_continuation: false };
+    }
+    this.pendingOptions = [];
   }
 
   /**
@@ -555,31 +627,49 @@ export class DesktopConversationClient {
   public shouldHandle(text: string): boolean {
     const clean = normalizeRepeatedCommand(text || "");
     if (!clean) return false;
+    // Fast time-of-day greetings ("Hey Friday, good morning.") get instant (<5ms) varied coordinator greetings!
+    if (SIMPLE_TIME_GREETING_RE.test(clean)) return true;
+    // Never hijack natural casual/reflective/opinion conversation into the task coordinator!
+    if (isClearlyCasualConversation(clean)) return false;
     if (SIMPLE_OPEN_CMD_RE.test(clean)) return true;
-    if (this.slotState?.awaiting_continuation || this.slotState?.active_domain === "music") {
+    if (this.slotState?.awaiting_continuation) {
       return true;
     }
-    // Contextual Word follow-up ("Write A B C D E F G", "Save it") when Microsoft Word is active!
+    // After opening Spotify, only keep music-relevant follow-ups in the coordinator so casual chat flows naturally to AOI.
+    if (this.slotState?.active_domain === "music" || (this.appContext && !this.appContext.expired && (this.appContext.last_launched_app || "").toLowerCase().includes("spotify"))) {
+      if (this.pendingOptions.length > 0 && clean.length <= 60) return true;
+      if (MUSIC_SLOT_FOLLOWUP_RE.test(clean)) return true;
+    }
+    // Contextual Word follow-up ("Write down that...", "Save it as project notes") when Microsoft Word is active!
     const activeApp = (this.appContext?.last_launched_app || this.appContext?.task_bound_app || "").toLowerCase();
     if (!this.appContext?.expired && activeApp.includes("word")) {
-      if (/^(?:please\s+|now\s+)?(?:write|type|insert|put|add|save)\b/i.test(clean)) {
+      if (/^(?:please\s+|now\s+)?(?:write(?:\s+down)?|type|insert|put|add|save)\b/i.test(clean)) {
         return true;
       }
     }
-    // Explicit browser search follow-up ("In Chrome, please search for ...") even if appContext expired
-    if (/^(?:in|on)\s+(?:google\s+)?(?:chrome|edge|firefox)\b[,.\s]*(?:please\s+)?(?:search(?:\s+for)?|look\s+up|google)\b/i.test(clean)) {
+    // Explicit browser open + search ("Open Chrome and search for React documentation") or "In Chrome, search for ..."
+    if (
+      /^(?:in|on)\s+(?:google\s+)?(?:chrome|edge|firefox)\b[,.\s]*(?:please\s+)?(?:search(?:\s+for)?|look\s+up|google)\b/i.test(clean) ||
+      /^(?:please\s+|now\s+)?(?:open|launch|start)\s+(?:google\s+)?(?:chrome|edge|firefox)\s+and\s+(?:search(?:\s+for)?|look\s+up|google)\s+.+/i.test(clean)
+    ) {
       return true;
     }
-    // Contextual Chrome/Browser follow-up ("Search for React documentation", "And search for Taylor Swift", "Open the first result")
+    // Contextual Chrome/Browser follow-up ("Search for React documentation", "Open the second result", "Actually, go back")
     if (!this.appContext?.expired && (activeApp.includes("chrome") || activeApp.includes("edge") || activeApp.includes("firefox"))) {
-      if (/^(?:(?:and|then|also|so|now|please)[,.\s]+)*(?:search(?:\s+for)?|look\s+up|google|open\s+(?:the\s+)?(?:first|second|third)|summarize)\b/i.test(clean)) {
+      if (/^(?:(?:and|then|also|so|now|actually|please)[,.\s]+)*(?:search(?:\s+for)?|look\s+up|google|open\s+(?:the\s+)?(?:first|second|third|that)|go\s+back|summarize|try\s+another)\b/i.test(clean)) {
         return true;
       }
     }
     if (this.hasLiveTask() || this.hasPendingApproval()) {
       if (ACTIVE_TASK_FOLLOWUP_RE.test(clean)) return true;
-      // Short conversational questions while a task is active stay coordinated
-      if (clean.endsWith("?") && clean.length < 140) return true;
+      // Only treat task-related status/progress questions as coordinated while a task is live
+      if (
+        clean.endsWith("?") &&
+        clean.length < 140 &&
+        /\b(?:it|that|this|status|done|ready|playing|running|found|progress|cause|issue|task|working|finish|finished)\b/i.test(clean)
+      ) {
+        return true;
+      }
     }
     return COORDINATOR_NEW_REQUEST_RE.test(clean);
   }
@@ -626,6 +716,10 @@ export class DesktopConversationClient {
         },
       );
       if (!res || !res.ok) return null;
+      if (res.delegate_to_chat) {
+        // Coordinator recognized rich casual/opinion/reflective conversation — hand straight to AOI chat!
+        return null;
+      }
       if (res.revision >= this.lastRevision) {
         this.lastRevision = res.revision;
         if (Array.isArray(res.recent_tasks)) {
@@ -698,8 +792,9 @@ export class DesktopConversationClient {
         { step_id: stepId, approved },
       );
       if (res?.task) {
+        this.upsertTask(res.task);
         this.activeTask = res.task;
-        this.callbacks.onTaskUpdated(this.activeTask);
+        this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
       }
       if (res?.dialogue) {
         this.emitDialogueOnce(res.dialogue, this.activeTask);
@@ -719,29 +814,18 @@ export class DesktopConversationClient {
   public async cancelTaskById(taskId: string, modificationsOnly = false): Promise<void> {
     if (!taskId) return;
     if (!modificationsOnly) {
+      // Immediately signal any in-flight native Rust input/Spotify automation loop to stop.
+      void desktopBridge.desktopCancelInputLease().catch(() => {});
       this.cancelledTasks.add(taskId);
       if (this.cancelledTasks.size > 80) {
         const oldest = this.cancelledTasks.values().next().value;
         if (oldest) this.cancelledTasks.delete(oldest);
       }
-    }
-    try {
-      const res = await desktopBridge.aoiPost<{ ok?: boolean; task?: CoordinatorTaskPlan }>(
-        `/api/conversation/${encodeURIComponent(this.conversationId)}/task/${encodeURIComponent(taskId)}/cancel`,
-        { reason: modificationsOnly ? "no_modify_constraint" : "user_cancelled", cancel_modifications_only: modificationsOnly },
-      );
-      if (res?.task) {
-        this.upsertTask(res.task);
-        if (this.activeTask?.task_id === taskId) {
-          this.activeTask = res.task;
-        }
-        this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
-      }
-    } catch {
+      // Optimistically mark task cancelled immediately so Stop never blocks 45s on network RTT!
       const cur = this.tasksById.get(taskId);
-      if (!modificationsOnly && cur) {
+      if (cur && !TERMINAL_TASK_STATES.has(cur.status)) {
         const now = Date.now();
-        const updated: CoordinatorTaskPlan = {
+        const optimistic: CoordinatorTaskPlan = {
           ...cur,
           status: "cancelled",
           completed_at_ms: now,
@@ -752,16 +836,44 @@ export class DesktopConversationClient {
               : { ...s, status: "cancelled", completed_at_ms: now },
           ),
         };
-        this.upsertTask(updated);
-        if (this.activeTask?.task_id === taskId) this.activeTask = updated;
+        this.tasksById.set(taskId, optimistic);
+        if (this.activeTask?.task_id === taskId) this.activeTask = optimistic;
         this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
       }
+    }
+    try {
+      const res = await desktopBridge.aoiPost<{ ok?: boolean; task?: CoordinatorTaskPlan }>(
+        `/api/conversation/${encodeURIComponent(this.conversationId)}/task/${encodeURIComponent(taskId)}/cancel`,
+        { reason: modificationsOnly ? "no_modify_constraint" : "user_cancelled", cancel_modifications_only: modificationsOnly },
+      );
+      if (res?.task) {
+        this.tasksById.set(taskId, res.task);
+        if (this.activeTask?.task_id === taskId) {
+          this.activeTask = res.task;
+        }
+        this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
+      }
+    } catch {
+      // Optimistic cancellation already updated local state cleanly
     }
   }
 
   public async cancelActiveTask(modificationsOnly = false): Promise<void> {
     if (!this.activeTask) return;
     await this.cancelTaskById(this.activeTask.task_id, modificationsOnly);
+  }
+
+  public async cancelAllLiveTasks(modificationsOnly = false): Promise<void> {
+    const liveIds = new Set<string>();
+    if (this.activeTask && !TERMINAL_TASK_STATES.has(this.activeTask.status)) {
+      liveIds.add(this.activeTask.task_id);
+    }
+    for (const t of this.tasksById.values()) {
+      if (!TERMINAL_TASK_STATES.has(t.status)) {
+        liveIds.add(t.task_id);
+      }
+    }
+    await Promise.all(Array.from(liveIds).map((id) => this.cancelTaskById(id, modificationsOnly)));
   }
 
   public notifyInterrupt(bargeInMs?: number, cancelTask = false): void {
@@ -813,6 +925,20 @@ export class DesktopConversationClient {
     if (event === "conversation.snapshot") {
       const rev = Number(data.revision ?? 0);
       const latestSeq = Number(data.latest_seq ?? 0);
+      const bootId = typeof data.server_boot_id === "string" ? data.server_boot_id : "";
+      // Reset monotonic guards when backend restarts (new server_boot_id or lower revision on snapshot)
+      const serverRestarted =
+        (Boolean(bootId) && Boolean(this.lastServerBootId) && bootId !== this.lastServerBootId) ||
+        (rev > 0 && rev < this.lastRevision) ||
+        (latestSeq > 0 && latestSeq < this.lastSeq);
+      if (bootId) this.lastServerBootId = bootId;
+      if (serverRestarted) {
+        this.lastRevision = 0;
+        this.lastSeq = 0;
+        this.tasksById.clear();
+        this.taskOrder = [];
+        this.activeTask = null;
+      }
       if (latestSeq > this.lastSeq) this.lastSeq = latestSeq;
       if (rev >= this.lastRevision) {
         this.lastRevision = rev;
@@ -844,7 +970,7 @@ export class DesktopConversationClient {
           // Clear stale activeTask when server snapshot explicitly says none is active
           this.activeTask = task;
           this.callbacks.onTaskUpdated(this.activeTask, this.getAllTasks());
-        } else if (this.activeTask && !TERMINAL_TASK_STATES.has(this.activeTask.status)) {
+        } else if (serverRestarted || (this.activeTask && !TERMINAL_TASK_STATES.has(this.activeTask.status))) {
           this.activeTask = null;
           this.callbacks.onTaskUpdated(null, this.getAllTasks());
         }
@@ -1277,6 +1403,7 @@ export class DesktopConversationClient {
             playback_dispatch_result: res.playbackDispatchResult || null,
             gsmtc_verification_result: res.gsmtcVerificationResult || null,
             needs_ocr_fallback: Boolean(res.needsOcrFallback),
+            failed_stage: res.failedStage || null,
             visual_frame_id: visualFrameId,
             browser_adapter_invocations: 0,
             status: res.status,
@@ -1421,11 +1548,19 @@ export class DesktopConversationClient {
           const target = typeof step.args?.target === "string" ? step.args.target : undefined;
           const targetMonitor = typeof step.args?.target_monitor === "string" && step.args.target_monitor ? step.args.target_monitor : undefined;
           const snap = typeof step.args?.snap === "string" && step.args.snap ? step.args.snap : undefined;
+          const x = typeof step.args?.x === "number" ? step.args.x : undefined;
+          const y = typeof step.args?.y === "number" ? step.args.y : undefined;
+          const width = typeof step.args?.width === "number" ? step.args.width : undefined;
+          const height = typeof step.args?.height === "number" ? step.args.height : undefined;
           const res = await desktopBridge.desktopManageWindow({
             query: target,
             action,
             targetMonitor,
             snap,
+            x,
+            y,
+            width,
+            height,
           });
           return {
             ok: res.ok,
@@ -1443,6 +1578,85 @@ export class DesktopConversationClient {
               minimized: res.minimized,
               verified: res.verified,
               duration_ms: res.durationMs,
+            },
+          };
+        }
+        case "local.open_folder": {
+          const folder = String(step.args?.folder || step.args?.path || step.args?.target || "Documents");
+          const r = await desktopBridge.localOpenFolder(folder);
+          return {
+            ok: r.ok !== false,
+            summary: r.ok !== false ? r.message || `Opened ${folder}.` : r.message || `Couldn't open ${folder}.`,
+            error: r.ok === false ? r.message : undefined,
+            evidence: {
+              adapter: "win32_explorer_folder",
+              folder,
+              status: r.status,
+              verified: r.ok !== false,
+              duration_ms: r.totalMs,
+            },
+          };
+        }
+        case "local.browser.go_back": {
+          const prevUrl = typeof step.args?.previous_url === "string" ? step.args.previous_url.trim() : "";
+          const prevTitle = typeof step.args?.previous_title === "string" ? step.args.previous_title.trim() : "previous page";
+          const targetBrowser = String(step.args?.target_app || "Google Chrome");
+          // Prefer navigating cleanly to the known previous URL when tracked in browser history,
+          // falling back to allowlisted native Alt+Left hotkey on the actual target browser.
+          if (prevUrl && /^https?:\/\//i.test(prevUrl)) {
+            const r = await desktopBridge.localOpenUrl(prevUrl);
+            return {
+              ok: r.ok !== false,
+              summary: r.ok !== false ? `Back on ${prevTitle}.` : r.message || "Couldn't return to the previous page.",
+              error: r.ok === false ? r.message : undefined,
+              evidence: {
+                adapter: "browser_history_back",
+                target_app: targetBrowser,
+                previous_url: prevUrl,
+                previous_title: prevTitle,
+                verified: r.ok !== false,
+              },
+            };
+          }
+          const hk = await desktopBridge.localBrowserHotkey(targetBrowser, ["alt", "left"]);
+          return {
+            ok: hk.ok,
+            summary: hk.ok ? `Went back in ${targetBrowser}.` : hk.message || `Couldn't go back in ${targetBrowser}.`,
+            error: hk.ok ? undefined : hk.status || hk.message,
+            evidence: {
+              adapter: "win32_browser_hotkey",
+              target_app: targetBrowser,
+              verified: hk.verified,
+              status: hk.status,
+              duration_ms: hk.totalMs,
+            },
+          };
+        }
+        case "local.browser.tab_control": {
+          const tabAct = String(step.args?.tab_action || "new_tab");
+          const targetBrowser = String(step.args?.target_app || "Google Chrome");
+          const keyMap: Record<string, string[]> = {
+            new_tab: ["ctrl", "t"],
+            close_tab: ["ctrl", "w"],
+            next_tab: ["ctrl", "tab"],
+            prev_tab: ["ctrl", "shift", "tab"],
+            refresh: ["ctrl", "r"],
+          };
+          const keys = keyMap[tabAct] || ["ctrl", "t"];
+          const hk = await desktopBridge.localBrowserHotkey(targetBrowser, keys);
+          return {
+            ok: hk.ok,
+            summary: hk.ok
+              ? `Done (${tabAct.replace("_", " ")} in ${targetBrowser}).`
+              : hk.message || `Couldn't change tab in ${targetBrowser}.`,
+            error: hk.ok ? undefined : hk.status || hk.message,
+            evidence: {
+              adapter: "win32_browser_tab_hotkey",
+              target_app: targetBrowser,
+              tab_action: tabAct,
+              verified: hk.verified,
+              status: hk.status,
+              duration_ms: hk.totalMs,
             },
           };
         }
@@ -1724,6 +1938,38 @@ export class DesktopConversationClient {
     const taskId = `local-${Date.now().toString(36)}`;
     const normalized = normalizeRepeatedCommand(rawTranscript);
     const openMatch = normalized.match(SIMPLE_OPEN_CMD_RE);
+    const isPcDiagQuery =
+      /\b(?:cpu|ram|memory|disk|slow|sluggish|lag|laggy|process|startup|network|internet|dns|wifi|packet\s+loss|system|pc|computer)\b/i.test(
+        normalized,
+      );
+    // Fault isolation: NEVER run unrelated CPU/process diagnostics for music/word/browser requests when AOI is offline!
+    if (!openMatch && !isPcDiagQuery) {
+      return {
+        ok: false,
+        conversation_id: this.conversationId,
+        turn_id: `local-offline-${Date.now()}`,
+        revision: this.lastRevision,
+        interpreted: {
+          raw_transcript: rawTranscript,
+          interpreted_intent: "offline_unavailable",
+          turn_kind: "error",
+          confidence: 0.9,
+          resolved_references: {},
+        },
+        dialogue: {
+          response_id: `resp-offline-${Date.now()}`,
+          category: "error",
+          priority: "interactive",
+          display_text: "I can't reach AOI right now, so I couldn't run that request. Try again in a moment.",
+          spoken_text: "I can't reach AOI right now, so I couldn't run that. Try again in a moment.",
+          speakable: true,
+        },
+        task: null,
+        dispatch_to_client: [],
+        pending_question: null,
+        latest_seq: this.lastSeq,
+      };
+    }
     const steps: CoordinatorPlanStep[] = openMatch
       ? [
           {
@@ -1782,8 +2028,9 @@ export class DesktopConversationClient {
       created_at_ms: Date.now(),
       updated_at_ms: Date.now(),
     };
+    this.upsertTask(task);
     this.activeTask = task;
-    this.callbacks.onTaskUpdated(task);
+    this.callbacks.onTaskUpdated(task, this.getAllTasks());
 
     const results = await Promise.all(steps.map((s) => this.executeNativeStep(s)));
     // Do not overwrite a cancelled/superseded task with a late offline completion

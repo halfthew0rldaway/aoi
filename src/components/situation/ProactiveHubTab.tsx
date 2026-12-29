@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 import {
   Bell,
@@ -38,9 +39,6 @@ export interface ProactiveHubTabProps {
   onAuthRequired: () => void;
   onOpenCalendar?: () => void;
 }
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export function ProactiveHubTab({ onAuthRequired, onOpenCalendar }: ProactiveHubTabProps) {
   const [notice, setNotice] = React.useState<string | null>(null);

@@ -95,7 +95,6 @@ import { playFridaySfx, soundManager } from "../lib/sfx";
 import {
   createInitialVoiceSnapshot,
   FridayVoiceController,
-  voiceStateToExpression,
   type VoiceSnapshot,
 } from "../lib/voiceController";
 import { DoubleEscDetector } from "../lib/voiceDecisionGate";
@@ -280,14 +279,22 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       }
     };
     window.addEventListener("friday-tasks-updated", refreshTodos);
+    let alive = true;
     let unlistenClip = () => {};
-    void desktopBridge.getClipboardHistory().then((l) => setShelfBadgeCount(l.length)).catch(() => {});
+    void desktopBridge.getClipboardHistory().then((l) => {
+      if (alive) setShelfBadgeCount(l.length);
+    }).catch(() => {});
     void desktopBridge.listen<unknown[]>("clipboard-updated", (l) => {
-      if (Array.isArray(l)) setShelfBadgeCount(l.length);
+      if (alive && Array.isArray(l)) setShelfBadgeCount(l.length);
     }).then((fn) => {
+      if (!alive) {
+        fn();
+        return;
+      }
       unlistenClip = fn;
     });
     return () => {
+      alive = false;
       window.removeEventListener("friday-tasks-updated", refreshTodos);
       unlistenClip();
     };
@@ -373,6 +380,24 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const welcomeFiredRef = React.useRef(false);
   const prevVoiceStateRef = React.useRef<string>("idle");
   const prevIdleRef = React.useRef<boolean>(false);
+  const liveAppIdRef = React.useRef<string>("");
+  const effectiveModeRef = React.useRef<AdaptiveMode>("idle");
+  const mascotMenuOpenRef = React.useRef<boolean>(false);
+  mascotMenuOpenRef.current = mascotMenuOpen;
+  const recentTasksRef = React.useRef<VoiceSnapshot["recentTasks"]>([]);
+  const [osReducedMotion, setOsReducedMotion] = React.useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false,
+  );
+  React.useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (e: MediaQueryListEvent) => setOsReducedMotion(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  const effectiveReducedMotion = Boolean(settings.reducedMotion || osReducedMotion);
   const prevVpsOnlineRef = React.useRef<boolean | null>(null);
   const activeFocusMetaRef = React.useRef<{ active: boolean; label: string }>({ active: false, label: "" });
   const captureFlushBusyRef = React.useRef(false);
@@ -550,9 +575,24 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         eventId === "activity.water_goal";
       const isWelcome = eventId.startsWith("welcome.");
       const isSystem = eventId.startsWith("system.") || eventId === "friday.error" || eventId === "friday.offline";
+      const isUrgentOrAttention = isSystem || eventId === "friday.attention" || eventId === "friday.interrupted";
       if (!opts?.force) {
         if (isMilestone && s.mascotMilestonesEnabled === false) return;
         if (!isMilestone && !isWelcome && !isSystem && eventId !== "activity.break_gentle" && eventId !== "activity.break_strong" && s.mascotReactionsEnabled === false) {
+          return;
+        }
+        // Respect Focus Mode & Game Mode: suppress non-urgent proactive reactions
+        const mode = effectiveModeRef.current;
+        const gameBlocked =
+          (mode === "gaming" || overlayPolicyRef.current.gameModeActive) &&
+          !isSystem &&
+          eventId !== "app.game_launch";
+        const focusBlocked =
+          mode === "focus" &&
+          !isUrgentOrAttention &&
+          eventId !== "activity.focus_start" &&
+          eventId !== "activity.focus_complete";
+        if (gameBlocked || focusBlocked) {
           return;
         }
         if (
@@ -569,17 +609,37 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       // Drive priority-aware rig FSM (never overrides active speaking/listening/notification!)
       const animState: MascotAnimState = isWelcome
         ? "greeting"
-        : isMilestone
-          ? "happy"
-          : eventId === "activity.break_gentle" || eventId === "activity.break_strong" || isSystem
-            ? "notification"
-            : eventId === "friday.processing"
-              ? "thinking"
-              : eventId === "app.focus_launch" || eventId === "app.game_launch" || eventId === "mascot.peek"
-                ? "greeting"
-                : eventId === "mascot.goodbye"
-                  ? "dismissed"
-                  : "curious";
+        : eventId === "presence.returning_context" || eventId === "activity.return_from_idle"
+          ? "returning"
+          : eventId === "presence.away"
+            ? "away"
+            : isMilestone
+              ? "happy"
+              : eventId === "friday.done"
+                ? "success"
+                : eventId === "friday.attention"
+                  ? "needs_input"
+                  : eventId === "friday.confused"
+                    ? "confused"
+                    : eventId === "friday.recovery"
+                      ? "recovering"
+                      : eventId === "friday.interrupted"
+                        ? "interrupted"
+                        : eventId === "friday.working"
+                          ? "working"
+                          : eventId === "friday.waiting"
+                            ? "waiting"
+                            : eventId === "friday.listening"
+                              ? "listening"
+                              : eventId === "activity.break_gentle" || eventId === "activity.break_strong" || isSystem
+                                ? "notification"
+                                : eventId === "friday.processing"
+                                  ? "thinking"
+                                  : eventId === "app.focus_launch" || eventId === "app.game_launch" || eventId === "mascot.peek"
+                                    ? "greeting"
+                                    : eventId === "mascot.goodbye"
+                                      ? "dismissed"
+                                      : "curious";
       requestMascotAnim(animState, {
         pose: item.pose,
         expression: item.expression,
@@ -600,6 +660,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       if (s.mascotBubbleEnabled === false && !opts?.force) {
         return;
       }
+      // Prevent overlapping bubbles while Quick Panel is open or active voice stage owns the Notch
+      if (!opts?.force && !isUrgentOrAttention && (mascotMenuOpenRef.current || voiceBusyRef.current)) {
+        return;
+      }
       const { active } = mascotEngineRef.current.enqueue(item);
       setMascotMsg(active);
       setMascotQueueCount(mascotEngineRef.current.getQueueLength());
@@ -614,26 +678,46 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     [requestMascotAnim],
   );
 
-  const dismissMascotMsg = React.useCallback(() => {
-    greetingMachineRef.current.transition({
-      type: "greeting_dismissed",
-      nowMs: Date.now(),
-      localDateKey: getLocalDateKey(),
-    });
-    const next = mascotEngineRef.current.dismissActive();
-    setMascotMsg(next);
-    setMascotQueueCount(mascotEngineRef.current.getQueueLength());
-    if (!next) {
-      requestMascotAnim("dismissed", { durationMs: 360, force: true });
-    } else {
-      requestMascotAnim("notification", {
-        pose: next.pose,
-        expression: next.expression,
-        durationMs: Math.min(next.durationMs + 400, 4800),
-        force: true,
-      });
-    }
-  }, [requestMascotAnim]);
+  const dismissMascotMsg = React.useCallback(
+    (msg?: MascotMessageItem, isAuto = false) => {
+      if (!isAuto) {
+        greetingMachineRef.current.transition({
+          type: "greeting_dismissed",
+          nowMs: Date.now(),
+          localDateKey: getLocalDateKey(),
+        });
+        if (msg && (msg.eventId === "activity.break_gentle" || msg.eventId === "activity.break_strong")) {
+          breakCtrlRef.current.dismiss(
+            liveAppIdRef.current || overlayPolicyRef.current.foregroundExe || "app",
+            msg.eventId === "activity.break_strong" ? "strong" : "gentle",
+          );
+        }
+      }
+      const next = mascotEngineRef.current.dismissActive();
+      setMascotMsg(next);
+      setMascotQueueCount(mascotEngineRef.current.getQueueLength());
+      if (!next) {
+        if (!isAuto) {
+          requestMascotAnim("dismissed", { durationMs: 360, force: true });
+        } else {
+          const snap = mascotAnimFsmRef.current.getSnapshot();
+          if (snap.state === "greeting" || snap.state === "notification" || snap.state === "curious" || snap.state === "returning") {
+            const idleSnap = mascotAnimFsmRef.current.reset(Date.now());
+            setMascotPose(idleSnap.pose);
+            setExpression(idleSnap.expression);
+          }
+        }
+      } else {
+        requestMascotAnim("notification", {
+          pose: next.pose,
+          expression: next.expression,
+          durationMs: Math.min(next.durationMs + 400, 4800),
+          force: true,
+        });
+      }
+    },
+    [requestMascotAnim],
+  );
 
   React.useEffect(() => {
     return () => {
@@ -726,9 +810,11 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         emitMascotReaction(detail.eventId, { appName: detail.appName, detail: detail.detail });
       }
     };
+    let alive = true;
     let unlistenPreview = () => {};
     void desktopBridge
       .listen<{ pose: MascotPose; text?: string | null }>("mascot-preview", (payload) => {
+        if (!alive) return;
         const pose = payload?.pose || "welcome";
         emitMascotReaction(
           pose === "celebration"
@@ -762,40 +848,79 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         );
       })
       .then((fn) => {
+        if (!alive) {
+          fn();
+          return;
+        }
         unlistenPreview = fn;
       });
     window.addEventListener("friday-mascot-event", onMascotEv);
     return () => {
+      alive = false;
       window.removeEventListener("friday-mascot-event", onMascotEv);
       unlistenPreview();
     };
   }, [emitMascotReaction, requestMascotAnim]);
 
-  // React to real voice assistant state transitions via priority-aware MascotAnimFsm
+  // React to real voice assistant & recovery state transitions via single priority-aware MascotAnimFsm
   React.useEffect(() => {
+    recentTasksRef.current = voiceSnap.recentTasks;
     const prev = prevVoiceStateRef.current;
     const cur = voiceSnap.state;
-    prevVoiceStateRef.current = cur;
-    if (prev === cur) return;
+    const rec = voiceSnap.recoveryState;
+    const isRecovering =
+      rec === "REINITIALIZE_CAPTURE" ||
+      rec === "RESTART_DETECTOR" ||
+      rec === "VERIFY_FRAME_FLOW" ||
+      rec === "STALLED_DETECTED";
+    const key = `${cur}|${isRecovering ? rec : ""}`;
+    if (prev === key) return;
+    prevVoiceStateRef.current = key;
+
     if (cur === "listening" || cur === "speech_detected" || cur === "wake_detected") {
-      requestMascotAnim("listening");
-    } else if (cur === "thinking" || cur === "understanding" || cur === "clarifying" || cur === "awaiting_confirmation") {
-      requestMascotAnim("thinking");
+      // Clear non-urgent proactive bubbles when active listening takes over so nothing collides
+      const activeBubble = mascotEngineRef.current.getActive();
+      if (activeBubble && activeBubble.priority !== "urgent") {
+        mascotEngineRef.current.clear();
+        setMascotMsg(null);
+        setMascotQueueCount(0);
+      }
+      setMascotMenuOpen(false);
+      requestMascotAnim("listening", { force: true });
+    } else if (cur === "clarifying" || cur === "awaiting_confirmation") {
+      requestMascotAnim("needs_input", { force: true });
+    } else if (cur === "thinking" || cur === "understanding" || cur === "connecting_provider") {
+      requestMascotAnim("thinking", { force: true });
     } else if (cur === "executing") {
-      requestMascotAnim("focused", { pose: "working", expression: "thinking", durationMs: 0 });
+      requestMascotAnim("working", { force: true });
     } else if (cur === "speaking") {
-      requestMascotAnim("speaking");
+      requestMascotAnim("speaking", { force: true });
     } else if (cur === "interrupted" || cur === "cancelled") {
-      const idleSnap = mascotAnimFsmRef.current.reset(Date.now());
-      setMascotPose(idleSnap.pose);
-      setExpression("surprised");
+      requestMascotAnim("interrupted", { durationMs: 1100, force: true });
     } else if (cur === "completed") {
-      requestMascotAnim("happy", { durationMs: 1800, force: true });
+      requestMascotAnim("success", { durationMs: 1800, force: true });
     } else if (cur === "error" && voiceSnap.errorText) {
+      requestMascotAnim("confused", { pose: "error", expression: "annoyed", durationMs: 2400, force: true });
       emitMascotReaction("friday.error", { detail: voiceSnap.errorText.slice(0, 72) });
+    } else if (isRecovering) {
+      requestMascotAnim("recovering", { force: true });
     } else if (cur === "idle") {
+      // Prune expired bubbles that sat shadowed while voice stage was active
+      if (mascotEngineRef.current.pruneExpired(Date.now())) {
+        setMascotMsg(mascotEngineRef.current.getActive());
+        setMascotQueueCount(mascotEngineRef.current.getQueueLength());
+      }
       const snap = mascotAnimFsmRef.current.getSnapshot();
-      if (snap.state === "listening" || snap.state === "speaking" || snap.state === "thinking" || snap.state === "focused") {
+      if (
+        snap.state === "listening" ||
+        snap.state === "speaking" ||
+        snap.state === "thinking" ||
+        snap.state === "working" ||
+        snap.state === "waiting" ||
+        snap.state === "needs_input" ||
+        snap.state === "recovering" ||
+        snap.state === "focused"
+      ) {
         const idleSnap = mascotAnimFsmRef.current.reset(Date.now());
         setMascotPose(idleSnap.pose);
         setExpression(idleSnap.expression);
@@ -803,7 +928,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         requestMascotAnim("idle");
       }
     }
-  }, [voiceSnap.state, voiceSnap.errorText, emitMascotReaction, requestMascotAnim]);
+  }, [voiceSnap.state, voiceSnap.recoveryState, voiceSnap.errorText, voiceSnap.recentTasks, emitMascotReaction, requestMascotAnim]);
 
   // Subscribe to typed native Windows lifecycle events from workspace_monitor.rs.
   // ONLY genuinely new post-baseline `process_started` events may greet; focus switches,
@@ -857,6 +982,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         }
       })
       .then((fn) => {
+        if (!alive) {
+          fn();
+          return;
+        }
         unlisten = fn;
       });
     return () => {
@@ -895,7 +1024,6 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       setVoiceSnap(snap);
       const isBusy = snap.state !== "idle" || snap.activeTasks.length > 0;
       if (isBusy && stateChanged) {
-        setExpression(voiceStateToExpression(snap.state));
         const pol = overlayPolicyRef.current;
         const cfg = latestSettingsRef.current;
         const blockedByGamePolicy =
@@ -934,7 +1062,12 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       onUpdateSettings({ ...settings, voiceGlobalMute: false });
       return;
     }
-    if (voiceSnap.state === "listening" || voiceSnap.state === "speech_detected") {
+    if (
+      voiceSnap.state === "listening" ||
+      voiceSnap.state === "speech_detected" ||
+      voiceSnap.state === "initializing_mic" ||
+      voiceSnap.state === "connecting_provider"
+    ) {
       ctrl.stopListening();
     } else if (voiceSnap.state === "speaking" || voiceSnap.state === "thinking" || voiceSnap.state === "executing") {
       // Instant barge-in: stop speaking & start listening for new command!
@@ -956,8 +1089,6 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
 
   const activeNotifRef = React.useRef<FridayNotificationEvent | null>(activeNotif);
   activeNotifRef.current = activeNotif;
-  const settingsRef = React.useRef(settings);
-  settingsRef.current = settings;
 
   const pumpNextNotification = React.useCallback(() => {
     const next = notifQueueRef.current.next();
@@ -991,7 +1122,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   // Stable callback via refs so effects (including Tauri listen hooks) do NOT tear down on every toast
   const enqueueNotification = React.useCallback(
     (ev: FridayNotificationEvent) => {
-      const curSettings = settingsRef.current;
+      const curSettings = latestSettingsRef.current;
       if (!curSettings.showNotifications) return;
       if (curSettings.desktopNotchEnabled === false && ev.reminderId) return;
       if (overlayPolicyRef.current.gameModeActive && !shouldShowNotificationInGameMode(ev, curSettings)) {
@@ -1122,6 +1253,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     () => resolveEffectiveMode(overlayPolicy, settings, mediaPlaying),
     [overlayPolicy, settings, mediaPlaying],
   );
+  effectiveModeRef.current = effectiveMode;
   const modeTheme = MODE_THEMES[effectiveMode];
   const modeAccent = resolveAccentHex(effectiveMode, settings.notchAccentPreset);
   const earColor = "var(--bg-notch)";
@@ -1147,10 +1279,12 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         settings.smartSuggestionsEnabled !== false &&
           !activeSuggestionVisible &&
           effectiveMode !== "gaming" &&
+          effectiveMode !== "focus" &&
+          !mascotMenuOpen &&
           proactiveSug &&
           suggestionThrottleRef.current.shouldShow(proactiveSug.id),
       ),
-    [settings.smartSuggestionsEnabled, activeSuggestionVisible, effectiveMode, proactiveSug, suggestionTick],
+    [settings.smartSuggestionsEnabled, activeSuggestionVisible, effectiveMode, mascotMenuOpen, proactiveSug, suggestionTick],
   );
   const showModeStrip = Boolean(settings.adaptiveModeEnabled !== false || effectiveMode === "gaming");
   const matchedGameProfile = React.useMemo(
@@ -1187,12 +1321,17 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       cleanAppName,
   );
 
-  // Poll lightweight live session label/timer + evaluate intelligent break reminders & return-from-idle
+  // Poll lightweight live session label/timer + evaluate intelligent break reminders & away/return presence
   React.useEffect(() => {
     if (!canonicalOverlay) {
       return;
     }
-    if (!settings.activityShowInCollapsed && !expanded && settings.mascotBreakRemindersEnabled === false) {
+    if (
+      !settings.activityShowInCollapsed &&
+      !expanded &&
+      settings.mascotBreakRemindersEnabled === false &&
+      mascotVisibility === "hidden"
+    ) {
       return;
     }
     let alive = true;
@@ -1203,11 +1342,21 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           if (!alive) return;
           setLiveAppName(st.currentDisplayName || "");
           setLiveAppSec(st.currentSessionSec || 0);
+          liveAppIdRef.current = st.currentAppId || overlayPolicyRef.current.foregroundExe || "";
+
+          // Gentle away transition (no noisy bubble, just sleepy rig state when idle)
+          if (!prevIdleRef.current && st.isIdle) {
+            requestMascotAnim("away");
+          }
 
           // Return from idle break reaction (real idle->active transition, strictly verified state only)
           if (prevIdleRef.current && !st.isIdle) {
+            const resumable = (recentTasksRef.current || []).find(
+              (t) => t.status === "awaiting_approval" || t.status === "partially_completed" || t.status === "running",
+            );
             const verifiedDetail = buildVerifiedPresenceDetail({
               spotifyPlayingVerified: spotifyPlayingVerifiedRef.current,
+              resumableTaskLabel: resumable?.goal ? resumable.goal.slice(0, 48) : undefined,
             });
             if (verifiedDetail) {
               emitMascotReaction("presence.returning_context", { detail: verifiedDetail });
@@ -1252,7 +1401,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       alive = false;
       window.clearInterval(id);
     };
-  }, [canonicalOverlay, settings.activityShowInCollapsed, settings.mascotBreakRemindersEnabled, expanded, emitMascotReaction]);
+  }, [canonicalOverlay, settings.activityShowInCollapsed, settings.mascotBreakRemindersEnabled, mascotVisibility, expanded, emitMascotReaction, requestMascotAnim]);
 
   // Low-frequency proactive contextual assistance (every 2 min when expanded or idle, never during gaming)
   React.useEffect(() => {
@@ -1897,7 +2046,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       setLiveActivity(`Focus ${mm}:${ss} · ${activeFocusMeta.title.slice(0, 12)}`);
     };
     const pollFocus = () => {
-      if (!settingsRef.current.aoiBaseUrl) return;
+      if (!latestSettingsRef.current.aoiBaseUrl) return;
       void desktopBridge
         .aoiGet<{
           ok?: boolean;
@@ -2004,7 +2153,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
             if (!latestSettingsRef.current.notchLocked) {
               enqueueNotification(ev);
             }
-            soundManager.playEvent("media.track_change", settings);
+            soundManager.playEvent("media.track_change", latestSettingsRef.current);
           }, 420);
         }
       } catch {
@@ -2116,7 +2265,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       };
       notificationHistory.record(ev);
       enqueueNotification(ev);
-      soundManager.playEvent("todo.add", settingsRef.current);
+      soundManager.playEvent("todo.add", latestSettingsRef.current);
     };
 
     let unlistenSse = () => {};
@@ -2243,7 +2392,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           };
           notificationHistory.record(ev);
           enqueueNotification(ev);
-          soundManager.playEvent("todo.add", settings);
+          soundManager.playEvent("todo.add", latestSettingsRef.current);
         }
       } catch {
         // Non-fatal when offline
@@ -2265,9 +2414,11 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       setFileDragActive(false);
       return;
     }
+    let alive = true;
     let unlisten = () => {};
     void desktopBridge
       .listenNativeDragDrop((ev) => {
+        if (!alive) return;
         if (ev.type === "enter" || ev.type === "over") {
           setFileDragActive(true);
           setActiveTab("shelf");
@@ -2312,17 +2463,25 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         }
       })
       .then((fn) => {
+        if (!alive) {
+          fn();
+          return;
+        }
         unlisten = fn;
       });
-    return () => unlisten();
+    return () => {
+      alive = false;
+      unlisten();
+    };
   }, [settings.shelfNativeDndEnabled, settings.soundEnabled, settings.soundVolume]);
 
   // Listen for native 60Hz Win32 cursor hit-test events so click-through -> hover is instant & zero-blink!
   React.useEffect(() => {
+    let alive = true;
     let unlisten = () => {};
     void desktopBridge
       .listen<boolean>("island-cursor-zone", (inside) => {
-        if (!overlayPolicyRef.current.allowHoverExpand) {
+        if (!alive || !overlayPolicyRef.current.allowHoverExpand) {
           return;
         }
         if (inside) {
@@ -2332,9 +2491,16 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         }
       })
       .then((fn) => {
+        if (!alive) {
+          fn();
+          return;
+        }
         unlisten = fn;
       });
-    return () => unlisten();
+    return () => {
+      alive = false;
+      unlisten();
+    };
   }, []);
 
   const updateHitbox = React.useCallback((w: number, h: number, isPinned: boolean) => {
@@ -2570,13 +2736,21 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     setExpression("neutral");
     setIslandState((s) => transitionIslandState(s, { type: "CANCEL_DETACH" }));
     if (dist < 6 && e.button === 0) {
-      setMascotMenuOpen((o) => !o);
+      setMascotMenuOpen((o) => {
+        const nextOpen = !o;
+        if (nextOpen && mascotMsgRef.current && mascotMsgRef.current.priority !== "urgent") {
+          mascotEngineRef.current.clear();
+          setMascotMsg(null);
+          setMascotQueueCount(0);
+        }
+        return nextOpen;
+      });
     }
   };
 
   const handleMascotAction = React.useCallback(
     (kind: MascotActionKind, msg: MascotMessageItem) => {
-      dismissMascotMsg();
+      dismissMascotMsg(msg, false);
       if (kind === "open_chat") {
         setIslandState((s) => transitionIslandState(s, { type: "OPEN_CHAT" }));
       } else if (kind === "open_activity") {
@@ -2599,16 +2773,19 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         selectTab("focus");
       }
       if (msg.eventId === "activity.break_gentle" || msg.eventId === "activity.break_strong") {
-        breakCtrlRef.current.dismiss(overlayPolicyRef.current.foregroundExe || "app", msg.eventId === "activity.break_strong" ? "strong" : "gentle");
+        breakCtrlRef.current.dismiss(
+          liveAppIdRef.current || overlayPolicyRef.current.foregroundExe || "app",
+          msg.eventId === "activity.break_strong" ? "strong" : "gentle",
+        );
       }
     },
     [dismissMascotMsg, selectTab],
   );
 
   const handleMascotSnooze = React.useCallback(
-    (minutes: number) => {
+    (minutes: number, msg?: MascotMessageItem) => {
       breakCtrlRef.current.snooze(minutes);
-      dismissMascotMsg();
+      dismissMascotMsg(msg, false);
       showToast(`Break reminders snoozed ${minutes}m`, false);
     },
     [dismissMascotMsg, showToast],
@@ -2632,7 +2809,13 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           nowMs: Date.now(),
           localDateKey: getLocalDateKey(),
         });
-        emitMascotReaction("mascot.peek", {}, { text: "Hey! Ready whenever you are." }, { force: true, allowInQuiet: true });
+        const s = latestSettingsRef.current;
+        const variedHi = mascotEngineRef.current.pickVariant(
+          "mascot.peek",
+          s.mascotPersonality === "calm" || s.mascotPersonality === "playful" ? s.mascotPersonality : "friendly",
+          true,
+        );
+        emitMascotReaction("mascot.peek", {}, { text: variedHi }, { force: true, allowInQuiet: true });
         requestMascotAnim("greeting", { durationMs: 2800, force: true });
       } else if (action === "settings") {
         void desktopBridge.openSettingsWindow("mascot");
@@ -3460,7 +3643,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                         pullStretch={pullStretch}
                         paused={settings.mascotPaused || settings.mascotIdleAnimations === false}
                         hidden={false}
-                        reducedMotion={settings.reducedMotion}
+                        reducedMotion={effectiveReducedMotion}
                         intensity={settings.notchAnimationIntensity || "balanced"}
                       />
                     )}

@@ -24,8 +24,20 @@ _AMBIGUOUS_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SPEECH_PAUSE_RE = re.compile(
+    r"^\s*(?:(?:hey\s+friday|okay|ok|uh|um)[,.\s]+)*"
+    r"(?:wait(?:\s*[,.\s]+\s*wait)*|hold\s+on(?:\s+a\s+(?:sec|second|minute))?|hang\s+on(?:\s+a\s+(?:sec|second|minute))?|"
+    r"one\s+(?:sec|second|moment)|give\s+me\s+a\s+(?:sec|second)|"
+    r"stop\s+(?:talking|speaking|for\s+a\s+(?:sec|second|moment))|be\s+quiet|quiet\s+for\s+a\s+(?:sec|second)|shh+|"
+    r"actually|let\s+me\s+explain|no\s*[,.\s]+that'?s\s+not\s+what\s+i\s+meant)\s*[.!?…]*$",
+    re.IGNORECASE,
+)
+
 _CANCEL_RE = re.compile(
-    r"^\s*(?:(?:actually|wait|hey\s+friday)[,.\s]+)*(?:stop|cancel(?:\s+that)?|wait|don'?t\s+do\s+that|never\s*mind|forget\s+it|abort)\s*[.!?]*$",
+    r"^\s*(?:(?:actually|wait|hey\s+friday|okay|ok)[,.\s]+)*"
+    r"(?:stop\s+(?:what\s+you'?re\s+doing|the\s+task|that|it|everything|now)|"
+    r"cancel(?:\s+(?:that|it|the\s+task|everything))?|"
+    r"don'?t\s+do\s+that|never\s*mind(?:\s*[,.\s]*cancel(?:\s+that)?)?|forget\s+it|abort|drop\s+(?:that|the\s+task))\s*[.!?]*$",
     re.IGNORECASE,
 )
 
@@ -104,8 +116,20 @@ class CorrectionResult:
     replacement: SpeculativeCommand | None
 
 
+def classify_interruption_intent(utterance: str) -> str:
+    """Strictly separate speech pause/hold ('wait', 'hold on', 'stop talking') from explicit task cancellation."""
+    clean = (utterance or "").strip()
+    if not clean:
+        return "none"
+    if _SPEECH_PAUSE_RE.match(clean):
+        return "speech_pause"
+    if _CANCEL_RE.match(clean):
+        return "task_cancel"
+    return "none"
+
+
 def detect_cancellation(utterance: str) -> bool:
-    return bool(_CANCEL_RE.match((utterance or "").strip()))
+    return classify_interruption_intent(utterance) == "task_cancel"
 
 
 def detect_session_goodbye(utterance: str) -> bool:

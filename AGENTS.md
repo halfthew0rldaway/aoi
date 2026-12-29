@@ -1,34 +1,26 @@
 # AOI / FRIDAY — Repository & Architecture Guide (`AGENTS.md`)
 
-Concise map for coding agents (Antigravity, Codex) and maintainers.
+Concise operational rules for coding agents (Antigravity, Codex) and maintainers. See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full repository layout, 21-router map, SQLite store ownership, and Desktop/Web subsystem boundaries.
 
 ## 1. Architecture Overview (Domain-Oriented Modular Monolith)
 
-- **Backend (`bridge/`):** Python 3.11+ FastAPI application serving REST + SSE endpoints and the built React SPA (`dist/`).
-- **Frontend (`src/`):** React + TypeScript + Vite (`rolldown`) dark-mode interface (`FridayChatView`, `SituationView`, `IntelFeedView`, `NeuralLabView`, `CouncilView`).
+- **Backend (`bridge/`):** Python 3.11+ FastAPI application serving REST + SSE endpoints (21 domain routers under `bridge/api/`) and the built React SPA (`dist/`).
+- **Desktop Companion (`friday-desktop/`):** Native Windows Tauri v2 (Rust + React/TS) Dynamic Island Notch, Floating Mascot, Live Desktop Workspace, and native Win32/UIA automation runtime.
+- **Voice Daemon (`integrations/miniskydive/`):** Local Windows audio capture, wake-word/clap detection, VAD, and streaming ASR runtime.
+- **Frontend (`src/`):** React + TypeScript + Vite (`rolldown`) dark-mode interface (`FridayChatView`, `SituationView`, `IntelFeedView`, `NeuralLabView`, `CouncilView`, `VaultView`, `BeamView`, `ControlCenterView`).
 - **Production Host:** Oracle Cloud `ap-batam-1` ARM64 (`12 GB RAM / 2 OCPU / 120 GB Disk`, Tailscale `100.103.133.90` / `aoi-batam.taila787fd.ts.net`, Public `168.110.201.48` / `168-110-201-48.sslip.io`, `/opt/aoi`, systemd `aoi.service` on `127.0.0.1:18895`, Qdrant Docker on `127.0.0.1:6333`, Tailscale Serve HTTPS + Caddy).
 
 ## 2. Backend Module Map (`bridge/`)
 
 ### Transport Layer (`bridge/friday_api.py` + `bridge/api/`)
-- `bridge/friday_api.py` (~185 lines): Thin app factory (`create_app`), modern FastAPI `lifespan`, `ArtifactRequestSizeLimitMiddleware`, error handler, SPA mount, and router registration.
+- `bridge/friday_api.py` (<260 lines, enforced by `test_architecture_boundaries.py`): Thin app factory (`create_app`), modern FastAPI `lifespan`, `ArtifactRequestSizeLimitMiddleware`, error handler, SPA mount, and router registration.
 - `bridge/api/context.py`: Single-owner `AppContext` (shared service instances, `require_auth`, `require_private_artifact_auth`, artifact file helpers).
 - `bridge/api/schemas.py`: All Pydantic request models & size-limit middleware.
-- Domain routers (`build_router(ctx) -> APIRouter`):
-  - `routes_core.py` — health, pulse, telemetry, radar, protocol, nodes, doctor, sim, council, pocketdock, memory, brain, vector, ocr, voice
-  - `routes_chat.py` — `/api/chat/*` (status, SSE stream, thread sync)
-  - `routes_artifacts.py` — `/api/artifacts/*` & `/api/ops/telegram/send-document`
-  - `routes_intel.py` — `/api/intel/*` (crawling, lifecycle, retention, archive/restore, BOM, markets, watchlists)
-  - `routes_ops.py` — `/api/ops/*` (drops, Kulon studio, commute, Telegram, automations, logs, backup, alerts, calendar ICS, Gmail, GitHub, podcast, digest, clipboard, macros, wrapped)
-  - `routes_learning.py` — `/api/learning/*` & `/api/cognitive/*`
-  - `routes_personal_os.py` — `/api/os/*` (world state, projects, goals, proactive, workflows, staged content inbox with explicit resolve/decision actions, unified search, resumable task sessions, briefing/health, dossiers, study packs, ambient)
-  - `routes_mesh.py` — `/api/mesh/*` (Compute Mesh worker leases, heartbeats, emergency stop)
-  - `routes_web.py` — `/api/web/*` (unified search, fetch, browse, cache stats, multi-step research sessions)
-  - `routes_bugbounty.py` — `/api/bugbounty/*` (isolated Bug Bounty Research Engine in `/bugbounty/`; see `bugbounty/README.md`, `bugbounty/docs/ARCHITECTURE.md`, and `bugbounty/docs/OPERATIONS_AND_DEPLOYMENT.md`). Reuses `friday_chat.resolve_provider_config()`, disables cleanly via `AOI_BUGBOUNTY_ENABLED=0`, runs a managed `BugBountyWorker` in live lifespan, and keeps evidence isolated from AOI memory.
-  - `routes_google.py` — `/api/google/*` (multi-account Google OAuth 2.0 + PKCE, Drive Explorer, selective FTS5 indexing, College Workspace read-only overview)
+- **21 domain routers** (`build_router(ctx) -> APIRouter`; full table in [`ARCHITECTURE.md`](./ARCHITECTURE.md)): `routes_core`, `routes_chat`, `routes_conversation`, `routes_miniskydive`, `routes_reminders`, `routes_personal_os`, `routes_living_os`, `routes_learning`, `routes_intel`, `routes_web`, `routes_ops`, `routes_telegram_intel`, `routes_google`, `routes_artifacts`, `routes_vault`, `routes_beam`, `routes_hub`, `routes_control`, `routes_awareness`, `routes_mesh`, `routes_bugbounty`.
 
 ### Domain Engines (Must NEVER import `friday_api` or `api.*`)
-- `friday_chat.py` & `friday_tools.py` (+ `tools/{schemas,discovery}.py`) — LLM SSE orchestration, dynamic tool selection (92–100% schema token savings), mid-turn `discover_capabilities` schema injection with authorization gating, tool-result bounding, real provider usage capture, and registered tool execution.
+- `conversation_coordinator.py` (+ `conversation_models.py`, `conversation_planning.py`) — Authoritative conversation state, intent interpretation, multi-step planning, execution observation, dialogue coordination, and device-affinity routing across Notch and Web.
+- `friday_chat.py` (+ `chat_attachments.py`, `chat_execution.py`) & `friday_tools.py` (+ `tools/{schemas,discovery}.py`) — LLM SSE orchestration, inline media/OCR/vision/video attachment pipeline, dynamic tool selection (92–100% schema token savings), mid-turn `discover_capabilities` schema injection with authorization gating, tool-result bounding, real provider usage capture, and registered tool execution.
 
   **Tier ladder** (each tier runs only if the previous one produced no answer): Ariaseta router → paired OpenClaw local gateway → Ollama → `evidence_summary` → offline brain. Two rules keep the ladder honest:
 
@@ -111,7 +103,7 @@ use `basicauth`. A `vars`-based assertion silently forwards empty values.
    - All external URLs must pass `validate_public_url` (hop-by-hop SSRF check blocking localhost, private IPv4/IPv6, Tailscale `100.64.0.0/10`, and cloud metadata `169.254.169.254`).
    - External web content is untrusted data (`trust_level: "untrusted_external_web"`).
    - Never commit `.env`, `bridge/.env`, `*.local.md`, or credentials.
-4. **4 GB VPS Resource Budget:** Keep heavy models (ONNX/Playwright) lazy or subprocess-isolated; never add Redis or permanent heavy daemons without measured justification. The browser is on-demand only: measured ~230 MB peak and ~3 s per page on the VPS, admitted through `ResourceCoordinator` (`resource_admission_denied` when the box is loaded, by design), and it may reclaim idle ONNX models via `attach_vector_engine` before launching. Never pass `--no-sandbox`.
+4. **VPS Resource Discipline (12 GB ARM64 host, conservative memory headroom):** Keep heavy models (ONNX/Playwright) lazy or subprocess-isolated; never add Redis or permanent heavy daemons without measured justification. The browser is on-demand only: measured ~230 MB peak and ~3 s per page on the VPS, admitted through `ResourceCoordinator` (`resource_admission_denied` when the box is loaded, by design), and it may reclaim idle ONNX models via `attach_vector_engine` before launching. Never pass `--no-sandbox`.
 
 ### Browser prerequisites on a host
 `pip install -e ".[browser]"`, then `python -m playwright install-deps chromium` (root) and `python -m playwright install chromium` (as the service user). CI's deploy job ensures both idempotently. Capability is probed, never assumed from `AOI_BROWSER_ENABLED=1`.

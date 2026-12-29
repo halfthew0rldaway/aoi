@@ -516,10 +516,16 @@ def detect_track_version_tag(title: str) -> str:
         return "acoustic"
     if "remix" in low:
         return "remix"
+    if any(k in low for k in ("sped up", "slowed", "nightcore")):
+        return "sped_up"
+    if "radio edit" in low:
+        return "radio_edit"
     if any(k in low for k in ("karaoke", "instrumental", "tribute", "cover")):
         return "derivative"
     if any(k in low for k in ("deluxe", "extended", "bonus")):
         return "deluxe"
+    if "remaster" in low:
+        return "remastered"
     if "from the vault" in low:
         return "vault"
     return "standard"
@@ -628,6 +634,15 @@ def rank_and_select_track_candidate(
     scored.sort(key=lambda pair: pair[0], reverse=True)
     ranked = [item for _, item in scored[:5]]
     if len(scored) == 1:
+        sole_tag = str(ranked[0].get("version_tag") or "standard")
+        # Never auto-play a karaoke/cover/live/remix edition without asking when user requested the standard track
+        if not wants_variant and sole_tag in {"derivative", "live", "remix", "sped_up"}:
+            return {
+                "decision": "ambiguous",
+                "selected": None,
+                "candidates": ranked,
+                "reason": f"only_non_standard_{sole_tag}",
+            }
         return {"decision": "selected", "selected": ranked[0], "candidates": ranked, "reason": "unique_match"}
 
     top_score = scored[0][0]
@@ -679,14 +694,22 @@ def classify_music_playback_state(
     return "searching"
 
 
-def spotify_media_matches_query(query: str, title: str, artist: str) -> bool:
+def spotify_media_matches_query(
+    query: str,
+    title: str,
+    artist: str,
+    *,
+    selected_title: str = "",
+) -> bool:
     """Return True only when whole-word meaningful query tokens AND version tags match GSMTC title/artist.
 
     Prevents false positives like 'red' matching 'tired'/'credit' or 'Red' matching
-    'Red (Taylor's Version)' / 'Red (Live)' when a standard recording was requested.
+    'Red (Taylor's Version)' / 'Red (Live)' when a standard recording was requested,
+    while honoring an explicit `selected_title` chosen by the user or candidate selector.
     """
+    eff_query = (selected_title or query or "").strip()
     raw_tokens = [
-        tok for tok in re.findall(r"[a-z0-9]+", (query or "").lower())
+        tok for tok in re.findall(r"[a-z0-9]+", eff_query.lower())
         if len(tok) >= 2 and tok not in _STOPWORDS
     ]
     if not raw_tokens:
@@ -698,8 +721,8 @@ def spotify_media_matches_query(query: str, title: str, artist: str) -> bool:
     required = len(unique_tokens) if len(unique_tokens) <= 4 else max(3, int((len(unique_tokens) * 3 + 3) // 4))
     if matched < required:
         return False
-    # Enforce version-tag compatibility when track title is present
-    req_ver = detect_track_version_tag(query)
+    # Enforce version-tag compatibility against the chosen/requested version
+    req_ver = detect_track_version_tag(eff_query)
     obs_ver = detect_track_version_tag(title)
     if req_ver != obs_ver:
         return False

@@ -184,6 +184,24 @@ export type RoutedAction =
   | {
       tier: 1;
       provider: "native_local";
+      capabilityId: "local.window_control";
+      windowAction: "minimize" | "maximize" | "restore" | "shrink" | "enlarge" | "close";
+      targetApp?: string;
+      risk: "low" | "medium";
+      requiresConfirmation: false;
+    }
+  | {
+      tier: 1;
+      provider: "native_local";
+      capabilityId: "local.quick_calc";
+      expression: string;
+      result: string;
+      risk: "low";
+      requiresConfirmation: false;
+    }
+  | {
+      tier: 1;
+      provider: "native_local";
       capabilityId: "local.close_app";
       query: string;
       risk: "medium";
@@ -421,6 +439,9 @@ export function splitCompoundLocalCommand(rawInput: string): RoutedAction[] | nu
   return actions;
 }
 
+import { evaluateQuickCalcLocal } from "./quickCalc";
+export { evaluateQuickCalcLocal } from "./quickCalc";
+
 /**
  * Deterministic 4-Tier Intent Router.
  * Simple local actions execute natively in < 15ms without touching the LLM or VPS.
@@ -454,6 +475,20 @@ export function classifyIntent(rawInput: string): RoutedAction {
       capabilityId: "openclaw.computer_use",
       risk: "medium",
       requiresConfirmation: true,
+    };
+  }
+
+  // 2a-0. Tier 1 offline quick calculations & unit conversions (< 1ms, zero LLM!)
+  const quickCalc = evaluateQuickCalcLocal(text);
+  if (quickCalc) {
+    return {
+      tier: 1,
+      provider: "native_local",
+      capabilityId: "local.quick_calc",
+      expression: quickCalc.expression,
+      result: quickCalc.result,
+      risk: "low",
+      requiresConfirmation: false,
     };
   }
 
@@ -631,6 +666,62 @@ export function classifyIntent(rawInput: string): RoutedAction {
       provider: "native_local",
       capabilityId: "local.take_screenshot",
       risk: "low",
+      requiresConfirmation: false,
+    };
+  }
+
+  // 4c-0. Tier 1: Native active/named window control (minimize, maximize, restore, shrink, enlarge, close it/this window)
+  if (/^(?:make\s+(?:it|that|this(?:\s+window)?)\s+smaller|shrink\s+(?:it|that|this(?:\s+window)?))[.!?]*$/i.test(low)) {
+    return {
+      tier: 1,
+      provider: "native_local",
+      capabilityId: "local.window_control",
+      windowAction: "shrink",
+      risk: "low",
+      requiresConfirmation: false,
+    };
+  }
+  if (/^(?:make\s+(?:it|that|this(?:\s+window)?)\s+(?:bigger|larger)|enlarge\s+(?:it|that|this(?:\s+window)?))[.!?]*$/i.test(low)) {
+    return {
+      tier: 1,
+      provider: "native_local",
+      capabilityId: "local.window_control",
+      windowAction: "enlarge",
+      risk: "low",
+      requiresConfirmation: false,
+    };
+  }
+  if (/^(?:put\s+(?:it|that|this(?:\s+window)?)\s+back|undo\s+(?:window\s+)?(?:move|resize))[.!?]*$/i.test(low)) {
+    return {
+      tier: 1,
+      provider: "native_local",
+      capabilityId: "local.window_control",
+      windowAction: "restore",
+      risk: "low",
+      requiresConfirmation: false,
+    };
+  }
+  const winActMatch = text.match(/^(minimize|maximize|restore)\s+(it|that|this(?:\s+window)?|[a-z0-9 ._-]{2,28})[.!?]*$/i);
+  if (winActMatch && !/\b(tab|tabs|backup)\b/i.test(winActMatch[2])) {
+    const rawTgt = winActMatch[2].trim();
+    const isPronoun = /^(?:it|that|this(?:\s+window)?)$/i.test(rawTgt);
+    return {
+      tier: 1,
+      provider: "native_local",
+      capabilityId: "local.window_control",
+      windowAction: winActMatch[1].toLowerCase() as "minimize" | "maximize" | "restore",
+      targetApp: isPronoun ? undefined : rawTgt,
+      risk: "low",
+      requiresConfirmation: false,
+    };
+  }
+  if (/^(?:close|quit|exit)\s+(?:it|that|this(?:\s+(?:window|app))?)[.!?]*$/i.test(low)) {
+    return {
+      tier: 1,
+      provider: "native_local",
+      capabilityId: "local.window_control",
+      windowAction: "close",
+      risk: "medium",
       requiresConfirmation: false,
     };
   }

@@ -22,6 +22,8 @@ Guarantees:
 
 from __future__ import annotations
 
+import ast
+import operator as _op
 import re
 import time
 import urllib.parse
@@ -35,6 +37,8 @@ IntentCategory = Literal[
     "media_status",
     "search",
     "browser_open_result",
+    "browser_go_back",
+    "browser_tab_control",
     "browser_summarize",
     "document_write",
     "document_write_from_summary",
@@ -43,6 +47,12 @@ IntentCategory = Literal[
     "volume_control",
     "playlist_select",
     "artist_album_lookup",
+    "quick_calculation",
+    "note_capture",
+    "note_search",
+    "reminder_create",
+    "memory_recall",
+    "repeat_last_action",
     "network_check",
     "pc_diagnostics",
     "cancel_task",
@@ -629,21 +639,47 @@ class WorkflowContext:
     browser_search_results: list[dict[str, str]] = field(default_factory=list)
     browser_active_url: str | None = None
     browser_active_title: str | None = None
+    browser_history: list[dict[str, str]] = field(default_factory=list)
+    browser_last_opened_index: int = -1
     last_page_summary: str | None = None
     last_page_source_url: str | None = None
     last_task_output: str | None = None
     updated_at_ms: int = field(default_factory=_now_ms)
 
-    def record_browser_search(self, query: str, results: list[dict[str, str]]) -> None:
+    def record_browser_search(self, query: str, results: list[dict[str, str]], *, search_url: str = "") -> None:
         self.browser_search_query = query.strip()
         self.browser_search_results = list(results[:8])
+        self.browser_last_opened_index = -1
+        if search_url.strip():
+            self.record_browser_page(search_url.strip(), f"Search: {query.strip()}")
         self.updated_at_ms = _now_ms()
 
-    def record_browser_page(self, url: str, title: str = "") -> None:
-        self.browser_active_url = url.strip()
+    def record_browser_page(self, url: str, title: str = "", *, result_index: int | None = None) -> None:
+        clean_url = url.strip()
+        if not clean_url:
+            return
+        if self.browser_active_url and self.browser_active_url != clean_url:
+            self.browser_history.append({
+                "url": self.browser_active_url,
+                "title": self.browser_active_title or self.browser_active_url,
+            })
+            if len(self.browser_history) > 16:
+                self.browser_history = self.browser_history[-16:]
+        self.browser_active_url = clean_url
         if title.strip():
             self.browser_active_title = title.strip()
+        if result_index is not None:
+            self.browser_last_opened_index = result_index
         self.updated_at_ms = _now_ms()
+
+    def pop_browser_history(self) -> dict[str, str] | None:
+        if not self.browser_history:
+            return None
+        prev = self.browser_history.pop()
+        self.browser_active_url = prev.get("url") or None
+        self.browser_active_title = prev.get("title") or None
+        self.updated_at_ms = _now_ms()
+        return prev
 
     def record_page_summary(self, summary: str, url: str = "") -> None:
         self.last_page_summary = summary.strip()
@@ -681,6 +717,7 @@ class WorkflowContext:
             "browser_result_count": len(self.browser_search_results),
             "browser_active_url": self.browser_active_url,
             "browser_active_title": self.browser_active_title,
+            "browser_history_depth": len(self.browser_history),
             "has_page_summary": bool(self.last_page_summary),
             "updated_at_ms": self.updated_at_ms,
         }
@@ -727,6 +764,16 @@ class ContextualIntentResult:
     document_text: str = ""
     document_file_name: str = ""
     result_index: int = 0
+    browser_tab_action: str = ""  # "new_tab" | "close_tab" | "next_tab" | "prev_tab" | "refresh"
+    calc_expression: str = ""
+    calc_result: str = ""
+    note_content: str = ""
+    note_query: str = ""
+    reminder_title: str = ""
+    reminder_time_hint: str = ""
+    mood_modifier: str = ""
+    retry_another: bool = False
+    ambiguous_reference: bool = False
     needs_content_clarification: bool = False
     target: TargetResolution | None = None
     resolved_references: dict[str, str] = field(default_factory=dict)
@@ -746,7 +793,11 @@ _COMPOUND_SPOTIFY_PLAY_RE = re.compile(
     re.IGNORECASE,
 )
 _COMPOUND_WORD_WRITE_RE = re.compile(
-    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:open|launch|start)\s+(?:microsoft\s+|ms\s+)?word\s+(?:and|,?\s*then)\s+(?:write|type|insert|create)\s+(.+?)\s*[.!?]*$",
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:open|launch|start)\s+(?:microsoft\s+|ms\s+)?word\s+(?:and|,?\s*then)\s+(?:write(?:\s+down)?(?:\s+that)?|type|insert|create)\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_COMPOUND_BROWSER_SEARCH_RE = re.compile(
+    r"^\s*(?:(?:please|now|actually|can\s+you|could\s+you)[,.\s]+)*(?:open|launch|start)\s+(?:(google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser)\s+(?:and|,?\s*then)\s+(?:search(?:\s+(?:the\s+web|online|google))?(?:\s+for)?|look\s+up|google|find)\s+(.+?)\s*[.!?]*$",
     re.IGNORECASE,
 )
 _SAVE_SUMMARY_DOC_RE = re.compile(
@@ -754,7 +805,7 @@ _SAVE_SUMMARY_DOC_RE = re.compile(
     re.IGNORECASE,
 )
 _DOC_WRITE_RE = re.compile(
-    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:write|type|insert)\s+(.+?)(?:\s+(?:in|into|on)\s+(?:microsoft\s+|ms\s+)?(?:word|the\s+document|it))?\s*[.!?]*$",
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:write(?:\s+down)?(?:\s+that)?|type|insert)\s+(.+?)(?:\s+(?:in|into|on)\s+(?:microsoft\s+|ms\s+)?(?:word|the\s+document|it))?\s*[.!?]*$",
     re.IGNORECASE,
 )
 _DOC_SAVE_RE = re.compile(
@@ -762,7 +813,43 @@ _DOC_SAVE_RE = re.compile(
     re.IGNORECASE,
 )
 _BROWSER_OPEN_RESULT_RE = re.compile(
-    r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*open\s+(?:the\s+)?(first|1st|second|2nd|third|3rd|fourth|4th|top)\s+(?:search\s+)?(?:result|link|one)\s*[.!?]*$",
+    r"^\s*(?:(?:please|now|actually|can\s+you|could\s+you)[,.\s]+)*open\s+(?:the\s+)?(first|1st|second|2nd|third|3rd|fourth|4th|top)\s+(?:search\s+)?(?:result|link|one)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_BROWSER_GO_BACK_RE = re.compile(
+    r"^\s*(?:(?:actually|wait|okay|ok|please|now|can\s+you|could\s+you)[,.\s]+)*(?:go\s+back(?:\s+(?:a\s+page|to\s+the\s+(?:previous\s+page|search\s+results?|results?)))?|previous\s+page|back\s+to\s+(?:the\s+)?(?:search\s+)?results?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_BROWSER_TAB_CONTROL_RE = re.compile(
+    r"^\s*(?:(?:please|now|can\s+you|could\s+you)[,.\s]+)*(?:(open\s+(?:a\s+)?new\s+tab|new\s+tab)|(close\s+(?:this\s+|the\s+|current\s+)?tab)|(next\s+tab|switch\s+to\s+(?:the\s+)?next\s+tab)|(previous\s+tab|last\s+tab|switch\s+to\s+(?:the\s+)?previous\s+tab)|(refresh(?:\s+(?:the\s+|this\s+)?page)?|reload(?:\s+(?:the\s+|this\s+)?page)?))\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_MUSIC_MOOD_REFINEMENT_RE = re.compile(
+    r"^\s*(?:(?:actually|maybe|play|put\s+on|try|give\s+me|let'?s\s+do)[,.\s]+)*(?:something\s+(?:a\s+bit\s+|a\s+little\s+)?(?:more\s+)?(upbeat|energetic|hype|chill|calm|calmer|relaxing|mellow|slower|faster|louder|softer|acoustic|happy|sad|heavier|rock|lo-?fi|instrumental))\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_TRY_ANOTHER_RE = re.compile(
+    r"^\s*(?:(?:actually|hmm|nah|no|please)[,.\s]+)*(?:try\s+another(?:\s+(?:one|song|track|result))?|another\s+(?:one|song|track)|different\s+(?:one|song|track)|play\s+(?:another|a\s+different)\s+(?:one|song|track))\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_REPEAT_LAST_ACTION_RE = re.compile(
+    r"^\s*(?:(?:please|can\s+you|could\s+you)\s+)?(?:do\s+(?:it|that)\s+again|repeat\s+(?:that|it)|one\s+more\s+time)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_NOTE_CAPTURE_RE = re.compile(
+    r"^\s*(?:(?:please|can\s+you|could\s+you)\s+)?(?:(?:make|take|save|create|add|jot\s+down)\s+(?:a\s+)?note(?:\s+(?:that|about))?\s*[:,-]?\s*(.+)|remember\s+that\s+(.+)|remember\s+(this|that)(?:\s+for\s+later)?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_NOTE_SEARCH_RE = re.compile(
+    r"^\s*(?:(?:please|can\s+you|could\s+you)\s+)?(?:(?:find|search|look\s+up|pull\s+up|open|show(?:\s+me)?)\s+(?:my\s+|the\s+)?notes?\s+(?:about|on|for)\s+(.+)|where\s+is\s+(?:my|the)\s+note\s+(?:about|on)\s+(.+)|what\s+did\s+(?:i|we)\s+(?:save|note|write(?:\s+down)?)\s+(?:about|on|for)\s+(.+))\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_REMINDER_CREATE_RE = re.compile(
+    r"^\s*(?:(?:please|can\s+you|could\s+you)\s+)?remind\s+me\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_MEMORY_RECALL_RE = re.compile(
+    r"^\s*(?:what\s+(?:was|is)\s+(?:that|the)\s+(?:app|application|program|song|track|page|website|thing|topic)\s+we\s+(?:discussed|talked\s+about|opened|used)|what\s+were\s+we\s+(?:talking\s+about|discussing|working\s+on)|which\s+(?:app|application)\s+were\s+we\s+(?:using|talking\s+about))\s*[?!.]*$",
     re.IGNORECASE,
 )
 _BROWSER_SUMMARIZE_RE = re.compile(
@@ -802,8 +889,8 @@ _VOLUME_NATURAL_RE = re.compile(
     re.IGNORECASE,
 )
 _OPEN_NOW_RE = re.compile(
-    r"^\s*(?:(?:now|ok(?:ay)?|alright|next|please|can\s+you|could\s+you)[,.\s]+)*"
-    r"(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$",
+    r"^\s*(?:(?:actually|wait|no|instead|now|ok(?:ay)?|alright|next|please|can\s+you|could\s+you)[,.\s]+)*"
+    r"(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:instead|please|now|for\s+me))*\s*[.!?]*$",
     re.IGNORECASE,
 )
 _PRONOUN_LATEST_ALBUM_RE = re.compile(
@@ -819,6 +906,187 @@ _PRONOUN_DIRECT_RE = re.compile(
     re.IGNORECASE,
 )
 _LYRICS_OR_INFO_RE = re.compile(r"\b(?:lyrics|meaning|biography|wiki|news|chords|tabs|review|release\s+date)\b", re.IGNORECASE)
+
+# ── Safe Deterministic Quick Calculations & Unit Conversions (< 1ms, zero eval) ──
+
+_SAFE_BIN_OPS = {
+    ast.Add: _op.add,
+    ast.Sub: _op.sub,
+    ast.Mult: _op.mul,
+    ast.Div: _op.truediv,
+    ast.Mod: _op.mod,
+    ast.Pow: _op.pow,
+}
+
+_UNIT_FACTORS: dict[str, tuple[str, float, str]] = {
+    # Length -> meters
+    "mm": ("length", 0.001, "mm"),
+    "millimeter": ("length", 0.001, "mm"),
+    "millimeters": ("length", 0.001, "mm"),
+    "cm": ("length", 0.01, "cm"),
+    "centimeter": ("length", 0.01, "cm"),
+    "centimeters": ("length", 0.01, "cm"),
+    "m": ("length", 1.0, "m"),
+    "meter": ("length", 1.0, "m"),
+    "meters": ("length", 1.0, "m"),
+    "km": ("length", 1000.0, "km"),
+    "kilometer": ("length", 1000.0, "km"),
+    "kilometers": ("length", 1000.0, "km"),
+    "in": ("length", 0.0254, "in"),
+    "inch": ("length", 0.0254, "in"),
+    "inches": ("length", 0.0254, "in"),
+    "ft": ("length", 0.3048, "ft"),
+    "foot": ("length", 0.3048, "ft"),
+    "feet": ("length", 0.3048, "ft"),
+    "yd": ("length", 0.9144, "yd"),
+    "yard": ("length", 0.9144, "yd"),
+    "yards": ("length", 0.9144, "yd"),
+    "mi": ("length", 1609.344, "miles"),
+    "mile": ("length", 1609.344, "miles"),
+    "miles": ("length", 1609.344, "miles"),
+    # Mass -> grams
+    "mg": ("mass", 0.001, "mg"),
+    "g": ("mass", 1.0, "g"),
+    "gram": ("mass", 1.0, "g"),
+    "grams": ("mass", 1.0, "g"),
+    "kg": ("mass", 1000.0, "kg"),
+    "kilogram": ("mass", 1000.0, "kg"),
+    "kilograms": ("mass", 1000.0, "kg"),
+    "oz": ("mass", 28.349523125, "oz"),
+    "ounce": ("mass", 28.349523125, "oz"),
+    "ounces": ("mass", 28.349523125, "oz"),
+    "lb": ("mass", 453.59237, "lbs"),
+    "lbs": ("mass", 453.59237, "lbs"),
+    "pound": ("mass", 453.59237, "lbs"),
+    "pounds": ("mass", 453.59237, "lbs"),
+    # Data -> bytes (binary-friendly everyday decimal/1024 standard: 1024)
+    "kb": ("data", 1024.0, "KB"),
+    "mb": ("data", 1024.0**2, "MB"),
+    "gb": ("data", 1024.0**3, "GB"),
+    "tb": ("data", 1024.0**4, "TB"),
+    # Time -> seconds
+    "sec": ("time", 1.0, "seconds"),
+    "second": ("time", 1.0, "seconds"),
+    "seconds": ("time", 1.0, "seconds"),
+    "min": ("time", 60.0, "minutes"),
+    "minute": ("time", 60.0, "minutes"),
+    "minutes": ("time", 60.0, "minutes"),
+    "hr": ("time", 3600.0, "hours"),
+    "hour": ("time", 3600.0, "hours"),
+    "hours": ("time", 3600.0, "hours"),
+    "day": ("time", 86400.0, "days"),
+    "days": ("time", 86400.0, "days"),
+}
+
+_TEMP_ALIASES = {
+    "c": "C",
+    "celsius": "C",
+    "°c": "C",
+    "f": "F",
+    "fahrenheit": "F",
+    "°f": "F",
+    "k": "K",
+    "kelvin": "K",
+}
+
+
+def _fmt_number(val: float) -> str:
+    if abs(val - round(val)) < 1e-9:
+        return f"{int(round(val)):,}"
+    rounded = round(val, 2)
+    if abs(rounded - round(rounded)) < 1e-9:
+        return f"{int(round(rounded)):,}"
+    return f"{rounded:,.2f}".rstrip("0").rstrip(".")
+
+
+def _safe_eval_ast(node: ast.AST, depth: int = 0) -> float:
+    if depth > 12:
+        raise ValueError("expression_too_deep")
+    if isinstance(node, ast.Expression):
+        return _safe_eval_ast(node.body, depth + 1)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return float(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        val = _safe_eval_ast(node.operand, depth + 1)
+        return val if isinstance(node.op, ast.UAdd) else -val
+    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BIN_OPS:
+        left = _safe_eval_ast(node.left, depth + 1)
+        right = _safe_eval_ast(node.right, depth + 1)
+        if isinstance(node.op, ast.Pow) and (abs(right) > 12 or abs(left) > 1e6):
+            raise ValueError("exponent_too_large")
+        if isinstance(node.op, (ast.Div, ast.Mod)) and right == 0:
+            raise ValueError("division_by_zero")
+        return float(_SAFE_BIN_OPS[type(node.op)](left, right))
+    raise ValueError("unsupported_ast")
+
+
+def evaluate_quick_calculation(text: str) -> tuple[str, str] | None:
+    """Evaluate everyday arithmetic, percentages, and standard unit conversions in < 1 ms."""
+    clean = " ".join((text or "").strip().split())
+    if not clean or len(clean) > 140:
+        return None
+
+    # 1. Percentage: "What is 15% of 240?" / "20 percent of 850"
+    m_pct = re.match(
+        r"^(?:(?:what(?:'s|\s+is)|how\s+much\s+is|calculate|compute)\s+)?(-?\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*[?!.]*$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_pct:
+        pct = float(m_pct.group(1))
+        base = float(m_pct.group(2).replace(",", ""))
+        res = (pct / 100.0) * base
+        expr = f"{_fmt_number(pct)}% of {_fmt_number(base)}"
+        return expr, f"{expr} is {_fmt_number(res)}."
+
+    # 2. Unit conversion: "Convert 5 miles to km" / "100 F to C" / "How many MB in 2.5 GB?"
+    m_conv = re.match(
+        r"^(?:(?:please\s+)?(?:convert|what(?:'s|\s+is)|how\s+many\s+([a-zA-Z°]+)\s+(?:are\s+)?in)\s+)?(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*(°?[a-zA-Z]+)(?:\s+(?:to|in|into)\s+(°?[a-zA-Z]+))?\s*[?!.]*$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_conv:
+        val = float(m_conv.group(2).replace(",", ""))
+        src_raw = m_conv.group(3).lower()
+        dst_raw = (m_conv.group(4) or m_conv.group(1) or "").lower()
+        if dst_raw:
+            if src_raw in _TEMP_ALIASES and dst_raw in _TEMP_ALIASES:
+                s_u, d_u = _TEMP_ALIASES[src_raw], _TEMP_ALIASES[dst_raw]
+                c_val = val if s_u == "C" else ((val - 32.0) * 5.0 / 9.0 if s_u == "F" else val - 273.15)
+                out = c_val if d_u == "C" else (c_val * 9.0 / 5.0 + 32.0 if d_u == "F" else c_val + 273.15)
+                expr = f"{_fmt_number(val)}°{s_u} to °{d_u}"
+                return expr, f"{_fmt_number(val)}°{s_u} is {_fmt_number(out)}°{d_u}."
+            if src_raw in _UNIT_FACTORS and dst_raw in _UNIT_FACTORS:
+                s_dim, s_fac, s_lbl = _UNIT_FACTORS[src_raw]
+                d_dim, d_fac, d_lbl = _UNIT_FACTORS[dst_raw]
+                if s_dim == d_dim:
+                    out = (val * s_fac) / d_fac
+                    expr = f"{_fmt_number(val)} {s_lbl} to {d_lbl}"
+                    return expr, f"{_fmt_number(val)} {s_lbl} is {_fmt_number(out)} {d_lbl}."
+
+    # 3. Direct arithmetic: "What is 18 * 24?" / "Calculate (120 + 45) / 3" / "250 divided by 5"
+    m_math = re.match(
+        r"^(?:(?:what(?:'s|\s+is)|how\s+much\s+is|calculate|compute|solve)\s+)?([0-9.,\s+\-*/()xX×÷^]+|(?:\d+(?:\.\d+)?\s+(?:plus|minus|times|multiplied\s+by|divided\s+by)\s+\d+(?:\.\d+)?(?:\s+(?:plus|minus|times|divided\s+by)\s+\d+(?:\.\d+)?)*))\s*[?!.]*$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_math:
+        raw_expr = m_math.group(1).strip()
+        if re.search(r"[+\-*/xX×÷^]|\b(?:plus|minus|times|multiplied\s+by|divided\s+by)\b", raw_expr, re.I):
+            norm = raw_expr.replace(",", "")
+            norm = re.sub(r"\bmultiplied\s+by\b|\btimes\b|[xX×]", "*", norm, flags=re.I)
+            norm = re.sub(r"\bdivided\s+by\b|÷", "/", norm, flags=re.I)
+            norm = re.sub(r"\bplus\b", "+", norm, flags=re.I)
+            norm = re.sub(r"\bminus\b", "-", norm, flags=re.I)
+            norm = norm.replace("^", "**")
+            if re.fullmatch(r"[0-9.\s+\-*/()]+", norm):
+                try:
+                    tree = ast.parse(norm, mode="eval")
+                    val = _safe_eval_ast(tree)
+                    return raw_expr, f"{raw_expr} is {_fmt_number(val)}."
+                except Exception:
+                    return None
+    return None
 
 
 class ContextualTargetResolver:
@@ -959,11 +1227,28 @@ class ContextualTargetResolver:
         if not txt:
             return ContextualIntentResult(matched=False, intent="general_question", raw_text=txt)
 
-        # 0A. Compound "Open Spotify and play Alkaleri"
+        # 0A. Compound "Open Spotify and play Alkaleri" / "Open Spotify and play Red by Taylor Swift"
         m_cplay = _COMPOUND_SPOTIFY_PLAY_RE.match(txt)
         if m_cplay:
             app_raw = m_cplay.group(1).strip()
             media_raw = m_cplay.group(2).strip(" .,!?")
+            resolved_track = ""
+            resolved_artist = media_raw
+            resolved_entity = media_raw
+            m_some_from = re.match(
+                r"^(?:something|anything|some\s+(?:music|songs?|tracks?)|a\s+(?:song|track))\s+(?:from|by|of)\s+(.+)$",
+                media_raw,
+                re.I,
+            )
+            if m_some_from:
+                resolved_artist = m_some_from.group(1).strip(" .,!?")
+                resolved_entity = resolved_artist
+            else:
+                m_by = re.match(r"^(?:the\s+song\s+)?(.+?)\s+by\s+(.+)$", media_raw, re.I)
+                if m_by:
+                    resolved_track = m_by.group(1).strip(" .,!?")
+                    resolved_artist = m_by.group(2).strip(" .,!?")
+                    resolved_entity = f"{resolved_track} {resolved_artist}"
             target = cls.resolve_target(
                 intent="media_play",
                 explicit_app=app_raw,
@@ -974,8 +1259,9 @@ class ContextualTargetResolver:
             return ContextualIntentResult(
                 matched=True,
                 intent="media_play",
-                entity=media_raw,
-                artist=media_raw,
+                entity=resolved_entity,
+                artist=resolved_artist,
+                track=resolved_track,
                 explicit_app=target.target_app or app_raw,
                 ensure_launch_app=target.target_app or app_raw,
                 target=target,
@@ -1010,6 +1296,35 @@ class ContextualTargetResolver:
                 explicit_app="Microsoft Word",
                 needs_content_clarification=vague_doc,
                 clarification_prompt=f"Word is open. What should {literal_text} contain?" if vague_doc else "",
+                target=target,
+                raw_text=txt,
+            )
+
+        # 0B-2. Compound "Open Chrome and search for React documentation"
+        m_cbrowser = _COMPOUND_BROWSER_SEARCH_RE.match(txt)
+        if m_cbrowser:
+            raw_browser_q = m_cbrowser.group(2).strip(" .,!?")
+            low_txt = txt.lower()
+            browser_name = (
+                "Microsoft Edge"
+                if "edge" in low_txt.split(" and ")[0]
+                else "Mozilla Firefox"
+                if "firefox" in low_txt.split(" and ")[0]
+                else "Google Chrome"
+            )
+            target = cls.resolve_target(
+                intent="search",
+                explicit_app=browser_name,
+                app_context=app_context,
+                active_task_app=active_task_app,
+                now_ms=now_ms,
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="search",
+                entity=raw_browser_q,
+                explicit_app=browser_name,
+                ensure_launch_app=browser_name,
                 target=target,
                 raw_text=txt,
             )
@@ -1062,6 +1377,91 @@ class ContextualTargetResolver:
                 result_index=res_idx,
                 target=target,
                 resolved_references={"search_query": (workflow_context.browser_search_query or "") if workflow_context else ""},
+                raw_text=txt,
+            )
+
+        # 0D-2. Browser go back ("Actually, go back", "Go back", "Back to the search results")
+        # Route to browser when Chrome/browser is active or browser_history is non-empty (and Spotify isn't foreground/active)
+        if _BROWSER_GO_BACK_RE.match(txt):
+            ctx_app_low = (
+                active_task_app
+                or (None if app_context.is_expired(now_ms) else (app_context.last_launched_app or app_context.task_bound_app))
+                or app_context.foreground_app
+                or ""
+            ).lower()
+            explicit_browser_phrase = bool(re.search(r"\b(?:page|results?|search)\b", txt, re.I))
+            has_browser_ctx = (
+                explicit_browser_phrase
+                or any(b in ctx_app_low for b in ("chrome", "edge", "firefox", "browser"))
+                or bool(
+                    workflow_context
+                    and (workflow_context.browser_history or workflow_context.browser_active_url or workflow_context.browser_search_results)
+                    and "spotify" not in ctx_app_low
+                )
+            )
+            if has_browser_ctx:
+                prof = APP_CAPABILITY_REGISTRY.get("chrome")
+                prev_entry = workflow_context.browser_history[-1] if (workflow_context and workflow_context.browser_history) else None
+                target = TargetResolution(
+                    target_app="Google Chrome",
+                    app_id="chrome",
+                    context_source="conversation_context",
+                    confidence=0.95,
+                    capability_profile=prof,
+                    reason="Browser back navigation in active browsing context",
+                )
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="browser_go_back",
+                    entity=(prev_entry.get("title") if prev_entry else "previous page") or "previous page",
+                    target=target,
+                    resolved_references={
+                        "previous_url": (prev_entry.get("url") if prev_entry else "") or "",
+                        "previous_title": (prev_entry.get("title") if prev_entry else "") or "",
+                    },
+                    raw_text=txt,
+                )
+
+        # 0D-3. Browser tab controls ("Open a new tab", "Close this tab", "Refresh the page")
+        m_tab = _BROWSER_TAB_CONTROL_RE.match(txt)
+        if m_tab:
+            tab_act = (
+                "new_tab"
+                if m_tab.group(1)
+                else "close_tab"
+                if m_tab.group(2)
+                else "next_tab"
+                if m_tab.group(3)
+                else "prev_tab"
+                if m_tab.group(4)
+                else "refresh"
+            )
+            ctx_browser_raw = (
+                active_task_app
+                or (None if app_context.is_expired(now_ms) else (app_context.last_launched_app or app_context.task_bound_app))
+                or app_context.foreground_app
+                or ""
+            ).lower()
+            if "edge" in ctx_browser_raw:
+                browser_name, browser_id = "Microsoft Edge", "edge"
+            elif "firefox" in ctx_browser_raw:
+                browser_name, browser_id = "Mozilla Firefox", "firefox"
+            else:
+                browser_name, browser_id = "Google Chrome", "chrome"
+            prof = APP_CAPABILITY_REGISTRY.get(browser_id) or APP_CAPABILITY_REGISTRY.get("chrome")
+            target = TargetResolution(
+                target_app=browser_name,
+                app_id=browser_id,
+                context_source="conversation_context",
+                confidence=0.93,
+                capability_profile=prof,
+                reason=f"Browser tab action ({tab_act}) in {browser_name}",
+            )
+            return ContextualIntentResult(
+                matched=True,
+                intent="browser_tab_control",
+                browser_tab_action=tab_act,
+                target=target,
                 raw_text=txt,
             )
 
@@ -1140,6 +1540,160 @@ class ContextualTargetResolver:
                     document_text=body,
                     explicit_app="Microsoft Word" if has_word_explicit else None,
                     target=target,
+                    raw_text=txt,
+                )
+
+        # 0G. Everyday Productivity: Notes, Reminders, Memory Recall, Repeat & Quick Calculations
+        # Checked BEFORE _SEARCH_WEB_RE so "Find the note about the project" NEVER hijacks into Google/Spotify!
+        m_note_search = _NOTE_SEARCH_RE.match(txt)
+        if m_note_search:
+            nq = (m_note_search.group(1) or m_note_search.group(2) or m_note_search.group(3) or "").strip(" \"'.,!?")
+            nq = re.sub(r"^(?:the|my)\s+", "", nq, flags=re.I).strip()
+            return ContextualIntentResult(
+                matched=True,
+                intent="note_search",
+                entity=nq,
+                note_query=nq,
+                raw_text=txt,
+            )
+
+        m_note_cap = _NOTE_CAPTURE_RE.match(txt)
+        if m_note_cap:
+            explicit_body = (m_note_cap.group(1) or m_note_cap.group(2) or "").strip(" \"'.,!?")
+            pronoun_ref = (m_note_cap.group(3) or "").strip().lower()
+            return ContextualIntentResult(
+                matched=True,
+                intent="note_capture",
+                entity=explicit_body or pronoun_ref,
+                note_content=explicit_body,
+                ambiguous_reference=bool(pronoun_ref and not explicit_body),
+                raw_text=txt,
+            )
+
+        m_rem = _REMINDER_CREATE_RE.match(txt)
+        if m_rem:
+            rem_raw = m_rem.group(1).strip(" .,!?")
+            is_ambig_ref = bool(re.match(r"^about\s+(?:this|that)\b", rem_raw, re.I))
+            m_time = re.search(
+                r"\b((?:tomorrow|today|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:evening|afternoon|weekend)|in\s+\d+\s+(?:minutes?|hours?|days?)|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?)\b",
+                rem_raw,
+                re.I,
+            )
+            time_hint = m_time.group(1).strip() if m_time else ""
+            title_clean = re.sub(r"^(?:to|about)\s+", "", rem_raw, flags=re.I)
+            if time_hint:
+                title_clean = re.sub(re.escape(time_hint), "", title_clean, flags=re.I).strip(" ,.-")
+                title_clean = re.sub(r"^(?:to|about)\s+", "", title_clean, flags=re.I).strip(" ,.-")
+            return ContextualIntentResult(
+                matched=True,
+                intent="reminder_create",
+                entity=title_clean or rem_raw,
+                reminder_title=title_clean,
+                reminder_time_hint=time_hint,
+                ambiguous_reference=is_ambig_ref,
+                raw_text=txt,
+            )
+
+        if _MEMORY_RECALL_RE.match(txt):
+            return ContextualIntentResult(
+                matched=True,
+                intent="memory_recall",
+                entity=txt,
+                raw_text=txt,
+            )
+
+        if _REPEAT_LAST_ACTION_RE.match(txt):
+            return ContextualIntentResult(
+                matched=True,
+                intent="repeat_last_action",
+                entity="repeat",
+                raw_text=txt,
+            )
+
+        calc_res = evaluate_quick_calculation(txt)
+        if calc_res is not None:
+            expr, answer = calc_res
+            return ContextualIntentResult(
+                matched=True,
+                intent="quick_calculation",
+                entity=expr,
+                calc_expression=expr,
+                calc_result=answer,
+                raw_text=txt,
+            )
+
+        # 0H. Music mood refinement ("Something more upbeat", "Something chill") & "Try another"
+        m_mood = _MUSIC_MOOD_REFINEMENT_RE.match(txt)
+        if m_mood:
+            mood = m_mood.group(1).strip().lower()
+            subj = entity_context.last_artist or entity_context.active_subject()
+            if subj or (not app_context.is_expired(now_ms) and "spotify" in (app_context.last_launched_app or app_context.task_bound_app or "").lower()):
+                query_text = f"{subj} {mood}" if subj else mood
+                target = cls.resolve_target(
+                    intent="media_play",
+                    explicit_app=None,
+                    app_context=app_context,
+                    active_task_app=active_task_app,
+                    now_ms=now_ms,
+                )
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="media_play",
+                    entity=query_text,
+                    artist=subj or "",
+                    mood_modifier=mood,
+                    target=target,
+                    resolved_references={"mood_refinement": mood, **({"artist": subj} if subj else {})},
+                    raw_text=txt,
+                )
+
+        if _TRY_ANOTHER_RE.match(txt):
+            ctx_app_low = (
+                active_task_app
+                or (None if app_context.is_expired(now_ms) else (app_context.last_launched_app or app_context.task_bound_app))
+                or ""
+            ).lower()
+            if "chrome" in ctx_app_low or (
+                workflow_context
+                and workflow_context.browser_search_results
+                and "spotify" not in ctx_app_low
+            ):
+                next_idx = (workflow_context.browser_last_opened_index + 1) if workflow_context else 1
+                if workflow_context and workflow_context.browser_search_results:
+                    next_idx = min(max(0, next_idx), len(workflow_context.browser_search_results) - 1)
+                prof = APP_CAPABILITY_REGISTRY.get("chrome")
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="browser_open_result",
+                    result_index=next_idx,
+                    retry_another=True,
+                    target=TargetResolution(
+                        target_app="Google Chrome",
+                        app_id="chrome",
+                        context_source="conversation_context",
+                        confidence=0.92,
+                        capability_profile=prof,
+                        reason="Open next search result",
+                    ),
+                    resolved_references={"try_another": f"result_{next_idx + 1}"},
+                    raw_text=txt,
+                )
+            if entity_context.active_subject() or "spotify" in ctx_app_low:
+                target = cls.resolve_target(
+                    intent="media_control",
+                    explicit_app=None,
+                    app_context=app_context,
+                    active_task_app=active_task_app,
+                    now_ms=now_ms,
+                )
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="media_control",
+                    entity=entity_context.active_subject() or "",
+                    media_action="next",
+                    retry_another=True,
+                    target=target,
+                    resolved_references={"try_another": entity_context.active_subject() or "next_track"},
                     raw_text=txt,
                 )
 
@@ -1377,18 +1931,28 @@ class ContextualTargetResolver:
                         raw_text=txt,
                     )
             else:
-                # Extract "track by artist" if present
-                m_by = re.match(r"^(?:the\s+song\s+)?(.+?)\s+by\s+(.+)$", core, re.I)
-                if m_by:
-                    resolved_track = m_by.group(1).strip(" .,!?")
-                    resolved_artist = m_by.group(2).strip(" .,!?")
-                    resolved_entity = f"{resolved_track} {resolved_artist}"
+                # Extract "something from/by <artist>" ("Play something from The 1975") before generic "track by artist"
+                m_some_from = re.match(
+                    r"^(?:something|anything|some\s+(?:music|songs?|tracks?)|a\s+(?:song|track))\s+(?:from|by|of)\s+(.+)$",
+                    core,
+                    re.I,
+                )
+                if m_some_from:
+                    resolved_artist = m_some_from.group(1).strip(" .,!?")
+                    resolved_entity = resolved_artist
                 else:
-                    # Clean trailing filler like "song" or "music"
-                    cleaned_ent = re.sub(r"^(?:some|a|the)\s+(?:playlist\s+(?:of|by)\s+)?", "", core, flags=re.I).strip()
-                    resolved_entity = cleaned_ent or core
-                    if not playlist_req:
-                        resolved_artist = resolved_entity
+                    # Extract "track by artist" if present
+                    m_by = re.match(r"^(?:the\s+song\s+)?(.+?)\s+by\s+(.+)$", core, re.I)
+                    if m_by:
+                        resolved_track = m_by.group(1).strip(" .,!?")
+                        resolved_artist = m_by.group(2).strip(" .,!?")
+                        resolved_entity = f"{resolved_track} {resolved_artist}"
+                    else:
+                        # Clean trailing filler like "song" or "music"
+                        cleaned_ent = re.sub(r"^(?:some|a|the)\s+(?:playlist\s+(?:of|by)\s+)?", "", core, flags=re.I).strip()
+                        resolved_entity = cleaned_ent or core
+                        if not playlist_req:
+                            resolved_artist = resolved_entity
 
             intent_cat: IntentCategory = (
                 "artist_album_lookup"

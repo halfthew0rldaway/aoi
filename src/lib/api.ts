@@ -1185,18 +1185,29 @@ export const nexusApi = {
   async transcribeAudioBlob(
     blob: Blob,
     lang = "auto",
+    signal?: AbortSignal,
   ): Promise<{ ok: boolean; text: string; lang?: string; error?: string }> {
     const headers = buildHeaders("POST", false);
     if (blob.type) {
       headers.set("Content-Type", blob.type);
     }
-    const response = await fetch(`/api/voice/stt?lang=${encodeURIComponent(lang)}`, {
-      method: "POST",
-      headers,
-      body: blob,
-    });
-    await ensureOk(response);
-    return response.json() as Promise<{ ok: boolean; text: string; lang?: string; error?: string }>;
+    const timeoutAc = new AbortController();
+    const timer = window.setTimeout(() => timeoutAc.abort(), 15_000);
+    const onExtAbort = () => timeoutAc.abort();
+    signal?.addEventListener("abort", onExtAbort, { once: true });
+    try {
+      const response = await fetch(`/api/voice/stt?lang=${encodeURIComponent(lang)}`, {
+        method: "POST",
+        headers,
+        body: blob,
+        signal: timeoutAc.signal,
+      });
+      await ensureOk(response);
+      return response.json() as Promise<{ ok: boolean; text: string; lang?: string; error?: string }>;
+    } finally {
+      window.clearTimeout(timer);
+      signal?.removeEventListener("abort", onExtAbort);
+    }
   },
 
   setProtocol(mode: ProtocolMode, hours?: number): Promise<ProtocolResponse> {
@@ -3901,6 +3912,9 @@ export interface ConversationTaskPlan {
   domain: string;
   plan_version: number;
   status: string;
+  task_lifecycle?: string;
+  resumable?: boolean;
+  waiting_reason?: string | null;
   no_modify_constraint: boolean;
   steps: ConversationPlanStep[];
   findings_summary: string;

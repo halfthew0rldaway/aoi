@@ -127,10 +127,19 @@ export function mapVoiceSnapshotToNotchState(
   if (snap.privacyPaused && snap.state === "idle") return "game_mode_paused";
   if (opts?.observing && snap.state === "executing") return "observing_verifying";
 
-  // Phase 9: Honest recovery & unavailability diagnostic states (never show Ready before verified frame flow!)
+  // Phase 9 & Section 9: Honest recovery & unavailability diagnostic states ALWAYS take priority
+  // over fake Listening / Hearing / Initializing labels whenever capture or detector is stalled/unavailable!
   const rec = snap.recoveryState;
   const sub = snap.recoveryTargetSubsystem;
-  if (snap.state === "idle" || snap.state === "error") {
+  const isMicDependentState =
+    snap.state === "idle" ||
+    snap.state === "error" ||
+    snap.state === "initializing_mic" ||
+    snap.state === "connecting_provider" ||
+    snap.state === "wake_detected" ||
+    snap.state === "listening" ||
+    snap.state === "speech_detected";
+  if (isMicDependentState) {
     if (
       rec === "REINITIALIZE_CAPTURE" ||
       (rec === "VERIFY_FRAME_FLOW" && sub !== "detector") ||
@@ -237,8 +246,16 @@ const CONSEQUENTIAL_RE =
 const AMBIGUOUS_RE =
   /^\s*(?:open|close|send|delete|search\s+for|find|show)\s+(?:that|this|it|them|the\s+other\s+one|the)\s*[.!?…]*$/i;
 
+export type SpeechInterruptionKind = "speech_pause" | "task_cancel" | "redirect" | "none";
+
+const SPEECH_PAUSE_RE =
+  /^\s*(?:(?:hey\s+friday|okay|ok|uh|um)[,.\s]+)*(?:wait(?:\s*[,.\s]+\s*wait)*|hold\s+on(?:\s+a\s+(?:sec|second|minute))?|hang\s+on(?:\s+a\s+(?:sec|second|minute))?|one\s+(?:sec|second|moment)|give\s+me\s+a\s+(?:sec|second)|stop\s+(?:talking|speaking|for\s+a\s+(?:sec|second|moment))|be\s+quiet|quiet\s+for\s+a\s+(?:sec|second)|shh+|actually|let\s+me\s+explain|no\s*[,.\s]+that'?s\s+not\s+what\s+i\s+meant)\s*[.!?…]*$/i;
+
 const EXPLICIT_CANCEL_RE =
-  /^\s*(?:(?:actually|wait|hey\s+friday)[,.\s]+)*(?:stop|cancel(?:\s+that)?|wait|don'?t\s+do\s+that|never\s*mind|forget\s+it|abort)\s*[.!?]*$/i;
+  /^\s*(?:(?:actually|wait|hey\s+friday|okay|ok)[,.\s]+)*(?:stop\s+(?:what\s+you'?re\s+doing|the\s+task|that|it|everything|now)|cancel(?:\s+(?:that|it|the\s+task|everything))?|don'?t\s+do\s+that|never\s*mind(?:\s*[,.\s]*cancel(?:\s+that)?)?|forget\s+it|abort|drop\s+(?:that|the\s+task))\s*[.!?]*$/i;
+
+const INTERRUPTION_PREAMBLE_RE =
+  /^\s*(?:(?:wait(?:\s*[,.\s]+\s*wait)*|hold\s+on(?:\s+a\s+(?:sec|second))?|hang\s+on(?:\s+a\s+(?:sec|second))?|stop\s+talking|actually|no\s*[,.\s]+wait|okay\s*[,.\s]+now|ok\s*[,.\s]+now)[,.\s—–-]+)+/i;
 
 const OPEN_VERB_RE =
   /\b(open|launch|start|switch\s+to|focus|show|buka|nyalain|pindah\s+ke|ganti\s+ke)\b/i;
@@ -291,8 +308,27 @@ const SITE_RULES: ReadonlyArray<[RegExp, string]> = [
   [/\bgithub\b/i, "https://github.com"],
 ];
 
+export function classifySpeechInterruption(utterance: string): SpeechInterruptionKind {
+  const clean = (utterance || "").trim();
+  if (!clean) return "none";
+  if (SPEECH_PAUSE_RE.test(clean)) return "speech_pause";
+  if (EXPLICIT_CANCEL_RE.test(clean)) return "task_cancel";
+  if (INTERRUPTION_PREAMBLE_RE.test(clean)) {
+    const stripped = clean.replace(INTERRUPTION_PREAMBLE_RE, "").trim();
+    if (stripped.length >= 3) return "redirect";
+  }
+  return "none";
+}
+
+export function stripInterruptionPreamble(utterance: string): string {
+  const clean = (utterance || "").trim();
+  if (!clean) return "";
+  const stripped = clean.replace(INTERRUPTION_PREAMBLE_RE, "").trim();
+  return stripped || clean;
+}
+
 export function detectExplicitCancellation(utterance: string): boolean {
-  return EXPLICIT_CANCEL_RE.test((utterance || "").trim());
+  return classifySpeechInterruption(utterance) === "task_cancel";
 }
 
 export function classifyIntentExecutionClass(text: string): IntentExecutionClass {

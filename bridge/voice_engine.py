@@ -109,6 +109,40 @@ def get_active_tts_request_ids() -> list[str]:
         return list(_ACTIVE_TTS_STREAMS.keys())
 
 
+def cancel_active_tts_sync(
+    *,
+    request_id: str = "",
+    response_id: str = "",
+    conversation_id: str = "",
+    reason: str = "user_stopped",
+) -> list[str]:
+    """Thread-safe synchronous cancellation for daemon threads (signals active stream cancel_events immediately)."""
+    rid = (request_id or "").strip()
+    resp_id = (response_id or "").strip()
+    conv_id = (conversation_id or "").strip()
+    cancelled_ids: list[str] = []
+    with _ACTIVE_TTS_LOCK:
+        for h in list(_ACTIVE_TTS_STREAMS.values()):
+            if (
+                (not rid and not resp_id and not conv_id)
+                or (rid and h.request_id == rid)
+                or (resp_id and h.response_id == resp_id)
+                or (conv_id and not rid and not resp_id and h.conversation_id == conv_id)
+            ):
+                h.cancel_reason = reason or "user_stopped"
+                h.cancel_event.set()
+                cancelled_ids.append(h.request_id)
+    pb_state = "barge_in" if ("barge" in reason or "interrupt" in reason) else "cancelled"
+    if resp_id:
+        PLAYBACK_COORDINATOR.update_state(
+            response_id=resp_id,
+            client_id="unknown-client",
+            state=pb_state,
+            reason=reason,
+        )
+    return cancelled_ids
+
+
 async def cancel_active_tts(
     *,
     request_id: str = "",
@@ -125,14 +159,14 @@ async def cancel_active_tts(
     matched: list[_ActiveTtsStreamHandle] = []
 
     with _ACTIVE_TTS_LOCK:
-        if rid or resp_id or conv_id:
-            for h in list(_ACTIVE_TTS_STREAMS.values()):
-                if (
-                    (rid and h.request_id == rid)
-                    or (resp_id and h.response_id == resp_id)
-                    or (conv_id and not rid and not resp_id and h.conversation_id == conv_id)
-                ):
-                    matched.append(h)
+        for h in list(_ACTIVE_TTS_STREAMS.values()):
+            if (
+                (not rid and not resp_id and not conv_id)
+                or (rid and h.request_id == rid)
+                or (resp_id and h.response_id == resp_id)
+                or (conv_id and not rid and not resp_id and h.conversation_id == conv_id)
+            ):
+                matched.append(h)
 
     cancelled_ids: list[str] = []
     for h in matched:
@@ -151,7 +185,7 @@ async def cancel_active_tts(
     if resp_id:
         PLAYBACK_COORDINATOR.update_state(
             response_id=resp_id,
-            client_id=client_id or "client",
+            client_id=client_id or "unknown-client",
             state=pb_state,
             reason=reason,
         )
@@ -460,6 +494,14 @@ class VoicePlaybackCoordinator:
         self.metrics = VoiceMetricsSnapshot()
 
     def _prune_locked(self, now: float) -> None:
+        # Expire abandoned active playback claims (e.g. client crashed mid-speech without sending completed)
+        if self._active_response_id and self._active_response_id in self._records:
+            active_rec = self._records[self._active_response_id]
+            if active_rec.state in {"claimed", "started"} and (now - active_rec.updated_at) > 45.0:
+                active_rec.state = "failed"
+                active_rec.reason = "playback_watchdog_expired"
+                active_rec.updated_at = now
+                self._active_response_id = None
         expired = [
             rid
             for rid, rec in self._records.items()
@@ -498,6 +540,18 @@ class VoicePlaybackCoordinator:
 
             existing = self._records.get(rid)
             if existing is not None:
+                # Never allow re-claiming an already interrupted/cancelled/superseded response!
+                if existing.state in {"cancelled", "barge_in", "superseded"}:
+                    return {
+                        "ok": True,
+                        "granted": False,
+                        "reason": f"already_{existing.state}",
+                        "response_id": rid,
+                        "owner_client_id": existing.client_id,
+                        "owner_surface": existing.surface,
+                        "owner_state": existing.state,
+                        "superseded_response_id": None,
+                    }
                 if existing.client_id == cid:
                     existing.updated_at = now
                     return {
@@ -590,6 +644,15 @@ class VoicePlaybackCoordinator:
                         "error": "playback_owner_mismatch",
                         "response_id": rid,
                         "owner_client_id": rec.client_id,
+                        "active_response_id": self._active_response_id,
+                    }
+                # Stale-callback guard: never let a delayed "started" resurrect a cancelled/interrupted/completed response!
+                if st == "started" and rec.state in {"cancelled", "barge_in", "superseded", "completed", "failed"}:
+                    return {
+                        "ok": True,
+                        "stale_ignored": True,
+                        "response_id": rid,
+                        "state": rec.state,
                         "active_response_id": self._active_response_id,
                     }
                 rec.state = st
@@ -1048,7 +1111,10 @@ async def stream_active_tts_pcm(
                 collected.extend(ch)
                 yield ch
             if not active_handle.cancel_event.is_set():
-                completed_cleanly = True
+                # Respect provider's own clean-completion flag so truncated/timed-out streams
+                # are NEVER written to persistent cache as "completed"!
+                provider_clean = dg_final_stats.get("completed_cleanly")
+                completed_cleanly = True if provider_clean is None else bool(provider_clean)
         except asyncio.CancelledError:
             active_handle.cancel_reason = active_handle.cancel_reason or "stream_cancelled"
             active_handle.cancel_event.set()

@@ -77,6 +77,10 @@ export function VoiceSessionOverlay({
         });
       }
     },
+    onInterrupted: () => {
+      // Immediately silence Web TTS and clear stale Speaking state when interrupted on Notch or Web
+      voiceRef.current.stopSpeaking("remote_barge_in");
+    },
   });
   const convSync = sharedConvSync ?? localConvSync;
   const voiceRef = React.useRef(voice);
@@ -140,7 +144,7 @@ export function VoiceSessionOverlay({
   const phase: "listening" | "thinking" | "speaking" | "idle" =
     voice.isListening && !voice.providerDisconnected && voice.sttSupported
       ? "listening"
-      : isStreaming
+      : isStreaming || voice.isTranscribing || voice.connectingProvider
         ? "thinking"
         : voice.isSpeaking
           ? "speaking"

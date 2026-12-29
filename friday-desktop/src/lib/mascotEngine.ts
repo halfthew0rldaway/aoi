@@ -34,9 +34,12 @@ export type MascotEventId =
   | "activity.return_from_idle"
   | "activity.break_gentle"
   | "activity.break_strong"
+  | "friday.listening"
   | "friday.processing"
   | "friday.working"
+  | "friday.waiting"
   | "friday.attention"
+  | "friday.confused"
   | "friday.recovery"
   | "friday.interrupted"
   | "friday.idle"
@@ -44,6 +47,7 @@ export type MascotEventId =
   | "friday.error"
   | "friday.offline"
   | "friday.reconnected"
+  | "presence.away"
   | "presence.returning_context"
   | "system.resource_warn"
   | "system.battery_low"
@@ -128,9 +132,21 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "happy",
     cooldownMs: 60_000,
     variants: {
-      calm: ["Good morning. Everything is ready.", "Morning. Ready for today's work."],
-      friendly: ["Morning! Ready for today?", "Hey, good morning. Everything is ready."],
-      playful: ["Morning! Let's get a good start today.", "Rise and shine — Friday is ready."],
+      calm: [
+        "Good morning. Everything is ready.",
+        "Morning. Ready for today's work.",
+        "Morning. Quietly standing by.",
+      ],
+      friendly: [
+        "Morning! Ready for today?",
+        "Hey, good morning. Everything is ready.",
+        "Morning — what are we starting with?",
+      ],
+      playful: [
+        "Morning! Let's get a good start today.",
+        "Rise and shine — Friday is ready.",
+        "Morning! Coffee first or straight into it?",
+      ],
     },
   },
   "welcome.afternoon": {
@@ -140,9 +156,21 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "happy",
     cooldownMs: 60_000,
     variants: {
-      calm: ["Good afternoon. Friday is ready.", "Welcome back. Systems are ready."],
-      friendly: ["Hey, welcome back!", "Good afternoon! Everything is ready."],
-      playful: ["Welcome back! Ready for round two?", "Hey! Let's get things moving."],
+      calm: [
+        "Good afternoon. Friday is ready.",
+        "Welcome back. Systems are ready.",
+        "Afternoon. Standing by when you need me.",
+      ],
+      friendly: [
+        "Hey, welcome back!",
+        "Good afternoon! Everything is ready.",
+        "Hey — how's the afternoon going?",
+      ],
+      playful: [
+        "Welcome back! Ready for round two?",
+        "Hey! Let's get things moving.",
+        "Afternoon! What's on deck?",
+      ],
     },
   },
   "welcome.evening": {
@@ -152,9 +180,21 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "happy",
     cooldownMs: 60_000,
     variants: {
-      calm: ["Good evening. Friday is up and running.", "Welcome back. Calm evening ahead."],
-      friendly: ["Good evening!", "Hey, welcome back. Friday is up and running."],
-      playful: ["Evening! Ready to wrap things up or dive in?", "Hey there! Evening shift activated."],
+      calm: [
+        "Good evening. Friday is up and running.",
+        "Welcome back. Calm evening ahead.",
+        "Evening. Ready whenever you need a hand.",
+      ],
+      friendly: [
+        "Good evening!",
+        "Hey, welcome back. Friday is up and running.",
+        "Evening — winding down or jumping into something?",
+      ],
+      playful: [
+        "Evening! Ready to wrap things up or dive in?",
+        "Hey there! Evening shift activated.",
+        "Good evening — what are we tackling tonight?",
+      ],
     },
   },
   "welcome.night": {
@@ -164,9 +204,21 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "sleepy",
     cooldownMs: 60_000,
     variants: {
-      calm: ["Working late. Friday is here when needed.", "Quiet hours ready. Welcome back."],
-      friendly: ["Late session? I'm right here if you need help.", "You're back. Keeping things quiet tonight."],
-      playful: ["Night owl mode engaged. I've got the quiet notch ready.", "Burning the midnight oil? I'm on standby."],
+      calm: [
+        "Working late. Friday is here when needed.",
+        "Quiet hours ready. Welcome back.",
+        "Still up? Keeping things quiet tonight.",
+      ],
+      friendly: [
+        "Late session? I'm right here if you need help.",
+        "You're back. Keeping things quiet tonight.",
+        "Working late? Let me know if you need a hand.",
+      ],
+      playful: [
+        "Night owl mode engaged. I've got the quiet notch ready.",
+        "Burning the midnight oil? I'm on standby.",
+        "Late night crew — keeping notifications hush for you.",
+      ],
     },
   },
   "welcome.returning": {
@@ -176,9 +228,21 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "happy",
     cooldownMs: 60_000,
     variants: {
-      calm: ["You're back. Everything is ready.", "Friday is up and running."],
-      friendly: ["Hey, welcome back!", "Hey! Let's get started."],
-      playful: ["You're back! Missed anything fun?", "Friday reporting in — ready to go!"],
+      calm: [
+        "You're back. Everything is ready.",
+        "Friday is up and running.",
+        "Welcome back. Ready when you are.",
+      ],
+      friendly: [
+        "Hey, welcome back!",
+        "Hey! Let's get started.",
+        "Good to see you back — ready when you are.",
+      ],
+      playful: [
+        "You're back! Missed anything fun?",
+        "Friday reporting in — ready to go!",
+        "Back at the desk! What's first?",
+      ],
     },
   },
   "app.game_launch": {
@@ -278,9 +342,9 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     cooldownMs: 300_000,
     action: { label: "Activity", kind: "open_activity" },
     variants: {
-      calm: ["Welcome back from break."],
-      friendly: ["Welcome back. Hope that break helped."],
-      playful: ["Hey, welcome back! Ready to jump in?"],
+      calm: ["Welcome back from break.", "You're back. Ready when you are.", "Back at the desk."],
+      friendly: ["Welcome back. Hope that break helped.", "There you are. Ready to pick back up?", "Good to see you back."],
+      playful: ["Hey, welcome back! Ready to jump in?", "Recharged and back at it?", "Welcome back — missed you!"],
     },
   },
   "activity.break_gentle": {
@@ -309,6 +373,18 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
       playful: ["Whoa, {duration} in {app}! Time to grab water and give your eyes a breather."],
     },
   },
+  "friday.listening": {
+    category: "reaction",
+    priority: "low",
+    pose: "idle",
+    expression: "listening",
+    cooldownMs: 3_000,
+    variants: {
+      calm: ["Listening.", "Go ahead.", "Ready."],
+      friendly: ["Yeah? Go ahead.", "I'm listening.", "What's up?"],
+      playful: ["All ears.", "Yeah? Lay it on me.", "Listening — go for it."],
+    },
+  },
   "friday.processing": {
     category: "reaction",
     priority: "low",
@@ -316,21 +392,33 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "thinking",
     cooldownMs: 4_000,
     variants: {
-      calm: ["Working on it.", "Checking that now."],
-      friendly: ["On it — give me a second.", "Working on that now."],
-      playful: ["On it — let me check.", "Taking a quick look."],
+      calm: ["Working on it.", "Checking that now.", "One moment."],
+      friendly: ["On it — give me a second.", "Working on that now.", "Let me check."],
+      playful: ["On it — let me check.", "Taking a quick look.", "Give me just a sec."],
     },
   },
   "friday.working": {
     category: "activity",
     priority: "low",
-    pose: "thinking",
+    pose: "working",
     expression: "thinking",
     cooldownMs: 6_000,
     variants: {
       calm: ["Working on it.", "Checking {app}.", "Almost there."],
       friendly: ["Checking {app} now.", "Working on it — almost there.", "Still on {app}."],
-      playful: ["Handling {app} now.", "Almost got it wrapped up."],
+      playful: ["Handling {app} now.", "Almost got it wrapped up.", "Working through {app}."],
+    },
+  },
+  "friday.waiting": {
+    category: "activity",
+    priority: "low",
+    pose: "thinking",
+    expression: "curious",
+    cooldownMs: 6_000,
+    variants: {
+      calm: ["Waiting for {app}.", "Still waiting on that.", "Standing by for the response."],
+      friendly: ["Waiting for {app} to respond.", "Holding on {app} for a moment.", "Still waiting — hang tight."],
+      playful: ["Waiting on {app} to catch up.", "Giving {app} a second.", "Still waiting on that one."],
     },
   },
   "friday.attention": {
@@ -341,9 +429,21 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     cooldownMs: 4_000,
     instant: true,
     variants: {
-      calm: ["Can you confirm this?", "Need your input before continuing."],
+      calm: ["Can you confirm this?", "Need your input before continuing.", "Waiting for your go-ahead."],
       friendly: ["Need your help with this one.", "Which result did you mean?", "Can you confirm this?"],
-      playful: ["Quick call needed — which one did you mean?", "Need a quick nod before I continue."],
+      playful: ["Quick call needed — which one did you mean?", "Need a quick nod before I continue.", "Your call on this one."],
+    },
+  },
+  "friday.confused": {
+    category: "reaction",
+    priority: "normal",
+    pose: "peek",
+    expression: "curious",
+    cooldownMs: 4_000,
+    variants: {
+      calm: ["I didn't catch that clearly.", "Could you say that again?", "Not sure what you meant there."],
+      friendly: ["Didn't quite catch that — want to try again?", "Say that one more time?", "I missed part of that."],
+      playful: ["Wait, you lost me on that one — mind repeating?", "Didn't quite catch that — run it by me again?", "My ears missed that bit."],
     },
   },
   "friday.recovery": {
@@ -353,9 +453,9 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "curious",
     cooldownMs: 6_000,
     variants: {
-      calm: ["That didn't go through. Trying another route.", "Lost the window. Recovering."],
-      friendly: ["I lost the window. Let me recover.", "That didn't go through. Trying another route."],
-      playful: ["Hit a bump — switching to a safer route.", "Window moved on me. Re-checking."],
+      calm: ["That didn't go through. Trying another route.", "Lost the window. Recovering.", "Re-establishing connection."],
+      friendly: ["I lost the window. Let me recover.", "That didn't go through. Trying another route.", "Hitting reset on that — one second."],
+      playful: ["Hit a bump — switching to a safer route.", "Window moved on me. Re-checking.", "Quick recovery in progress."],
     },
   },
   "friday.interrupted": {
@@ -366,9 +466,9 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     cooldownMs: 1_200,
     instant: true,
     variants: {
-      calm: ["Stopping that.", "Letting go of the controls."],
-      friendly: ["Stopping that.", "Got it. I'll let go of the controls."],
-      playful: ["Hands off — all yours.", "Stopped right there."],
+      calm: ["Stopping that.", "Letting go of the controls.", "Cancelled."],
+      friendly: ["Stopping that.", "Got it. I'll let go of the controls.", "No problem, stopping."],
+      playful: ["Hands off — all yours.", "Stopped right there.", "Backing off — go ahead."],
     },
   },
   "friday.idle": {
@@ -378,9 +478,21 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "neutral",
     cooldownMs: 180_000,
     variants: {
-      calm: ["I'm here when you need me.", "Standing by."],
-      friendly: ["Take your time.", "I'm here when you need me."],
-      playful: ["No rush — standing by.", "Ping me whenever you're ready."],
+      calm: ["I'm here when you need me.", "Standing by.", "Quietly ready."],
+      friendly: ["Take your time.", "I'm here when you need me.", "Ready whenever you are."],
+      playful: ["No rush — standing by.", "Ping me whenever you're ready.", "Chilling here if you need anything."],
+    },
+  },
+  "presence.away": {
+    category: "activity",
+    priority: "low",
+    pose: "sleepy",
+    expression: "sleepy",
+    cooldownMs: 300_000,
+    variants: {
+      calm: ["Going quiet while you're away.", "Stepping back to standby.", "Resting quietly."],
+      friendly: ["Going quiet while you step away.", "Holding down the desk.", "Catching a breather while you're away."],
+      playful: ["Entering standby mode while you're away.", "Holding the fort.", "Power-saving mode until you're back."],
     },
   },
   "presence.returning_context": {
@@ -390,9 +502,9 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "happy",
     cooldownMs: 180_000,
     variants: {
-      calm: ["Welcome back. {detail}", "You're back. {detail}"],
-      friendly: ["Welcome back. {detail}", "Good to have you back. {detail}"],
-      playful: ["You're back. {detail}", "Welcome back — {detail}"],
+      calm: ["Welcome back. {detail}", "You're back. {detail}", "Back at the desk. {detail}"],
+      friendly: ["Welcome back. {detail}", "Good to have you back. {detail}", "Hey, welcome back — {detail}"],
+      playful: ["You're back. {detail}", "Welcome back — {detail}", "There you are. {detail}"],
     },
   },
   "friday.done": {
@@ -402,9 +514,9 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "happy",
     cooldownMs: 6_000,
     variants: {
-      calm: ["Done.", "All set."],
+      calm: ["Done.", "All set.", "Finished."],
       friendly: ["All done.", "That worked.", "You're set."],
-      playful: ["All done — you're good to go.", "That worked cleanly."],
+      playful: ["All done — you're good to go.", "That worked cleanly.", "Sorted."],
     },
   },
   "friday.error": {
@@ -416,9 +528,9 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     instant: true,
     action: { label: "Open Chat", kind: "open_chat" },
     variants: {
-      calm: ["Unable to complete the request. {detail}"],
-      friendly: ["Ran into a hiccup: {detail}"],
-      playful: ["Oops, that hit a snag: {detail}"],
+      calm: ["Unable to complete the request. {detail}", "That didn't go through: {detail}", "Couldn't finish that: {detail}"],
+      friendly: ["Ran into a hiccup: {detail}", "That didn't work — {detail}", "Couldn't get that through: {detail}"],
+      playful: ["Oops, that hit a snag: {detail}", "Hit a small wall on that one: {detail}", "That tripped up: {detail}"],
     },
   },
   "friday.offline": {
@@ -493,9 +605,9 @@ export const MASCOT_CATALOG: Record<MascotEventId, CatalogEntry> = {
     expression: "curious",
     cooldownMs: 4_000,
     variants: {
-      calm: ["Here."],
-      friendly: ["Hey!"],
-      playful: ["Peek!"],
+      calm: ["Here whenever you need me.", "Standing by.", "Ready when you are."],
+      friendly: ["Hey! Ready whenever you are.", "I'm here — what's up?", "Hey there. Need a hand?"],
+      playful: ["Peek! Need something?", "Hey! What are we getting into?", "Right here — ready to roll."],
     },
   },
 };
@@ -516,6 +628,8 @@ export function buildVerifiedPresenceDetail(facts: {
   documentName?: string;
   taskFinishedVerified?: boolean;
   taskLabel?: string;
+  resumableTaskLabel?: string;
+  approachingReminderTitle?: string;
 }): string | null {
   if (facts.spotifyPlayingVerified) return "Spotify is still playing.";
   if (facts.documentSavedVerified) {
@@ -523,6 +637,12 @@ export function buildVerifiedPresenceDetail(facts: {
   }
   if (facts.taskFinishedVerified && facts.taskLabel) {
     return `${facts.taskLabel} finished while you were away.`;
+  }
+  if (facts.resumableTaskLabel) {
+    return `You can pick up ${facts.resumableTaskLabel} whenever you're ready.`;
+  }
+  if (facts.approachingReminderTitle) {
+    return `Heads up — ${facts.approachingReminderTitle} is coming up.`;
   }
   return null;
 }
@@ -635,6 +755,7 @@ export function buildTypingSteps(
 
 export class MascotEngine {
   private lastIndexByEvent = new Map<string, number>();
+  private recentTextsByEvent = new Map<string, string[]>();
   private lastShownMsByEvent = new Map<string, number>();
   private queue: MascotMessageItem[] = [];
   private active: MascotMessageItem | null = null;
@@ -644,16 +765,27 @@ export class MascotEngine {
     const entry = MASCOT_CATALOG[eventId];
     const list = entry.variants[personality] || entry.variants.friendly;
     if (list.length <= 1) return list[0] || "";
+    const recent = this.recentTextsByEvent.get(eventId) ?? [];
     const prevIdx = this.lastIndexByEvent.get(eventId) ?? -1;
     let nextIdx: number;
     if (randomPick) {
-      nextIdx = Math.floor(Math.random() * list.length);
-      if (nextIdx === prevIdx) nextIdx = (nextIdx + 1) % list.length;
+      const freshIndices = list
+        .map((txt, idx) => ({ txt, idx }))
+        .filter(({ txt }) => !recent.includes(txt));
+      if (freshIndices.length > 0) {
+        nextIdx = freshIndices[Math.floor(Math.random() * freshIndices.length)].idx;
+      } else {
+        nextIdx = Math.floor(Math.random() * list.length);
+        if (nextIdx === prevIdx) nextIdx = (nextIdx + 1) % list.length;
+      }
     } else {
       nextIdx = (prevIdx + 1) % list.length;
     }
+    const chosen = list[nextIdx];
     this.lastIndexByEvent.set(eventId, nextIdx);
-    return list[nextIdx];
+    const maxHistory = Math.min(3, Math.max(1, list.length - 1));
+    this.recentTextsByEvent.set(eventId, [...recent, chosen].slice(-maxHistory));
+    return chosen;
   }
 
   buildMessage(
@@ -716,8 +848,8 @@ export class MascotEngine {
   }
 
   enqueue(item: MascotMessageItem, nowMs = Date.now()): { active: MascotMessageItem | null; preempted: boolean } {
-    // Drop expired queued entries
-    this.queue = this.queue.filter((q) => q.expiresAtMs > nowMs);
+    // Drop expired active/queued entries so shadowed stale messages never linger
+    this.pruneExpired(nowMs);
 
     if (!this.active) {
       this.active = item;
@@ -725,8 +857,16 @@ export class MascotEngine {
       return { active: this.active, preempted: false };
     }
 
-    // Deduplicate identical event already active or queued (don't poison cooldown on dup)
+    // Deduplicate identical event already active: update text/expiry in-place without churning ID
     if (this.active.eventId === item.eventId && item.category !== "preview") {
+      if (item.text && item.text !== this.active.text) {
+        this.active = {
+          ...this.active,
+          text: item.text,
+          expiresAtMs: item.expiresAtMs,
+          expandable: item.expandable,
+        };
+      }
       return { active: this.active, preempted: false };
     }
 
@@ -759,6 +899,19 @@ export class MascotEngine {
       }
     }
     return { active: this.active, preempted: false };
+  }
+
+  /** Expire stale active or queued bubbles so shadowed messages never resurrect later. */
+  pruneExpired(nowMs = Date.now()): boolean {
+    let changed = false;
+    const prevQueueLen = this.queue.length;
+    this.queue = this.queue.filter((q) => q.expiresAtMs > nowMs);
+    if (this.queue.length !== prevQueueLen) changed = true;
+    if (this.active && this.active.expiresAtMs <= nowMs) {
+      this.active = this.queue.shift() ?? null;
+      changed = true;
+    }
+    return changed;
   }
 
   dismissActive(nowMs = Date.now()): MascotMessageItem | null {

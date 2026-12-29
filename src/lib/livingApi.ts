@@ -1,32 +1,13 @@
 /**
  * Typed client for AOI Living Personal OS Evolution endpoints (`/api/living/*`).
- * Uses same-origin HttpOnly session cookies & existing auth token header when set.
+ * Delegates transport, Bearer auth (`nexus_bridge_token`), same-origin HttpOnly cookies,
+ * 401 `ApiAuthError` handling, and FastAPI 422 parsing to `./api/http`.
  */
 
-function getHeaders(hasBody = false): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (hasBody) headers["Content-Type"] = "application/json";
-  try {
-    const tok = window.localStorage.getItem("nexus_api_token") || window.localStorage.getItem("friday_api_token");
-    if (tok) headers.Authorization = `Bearer ${tok}`;
-  } catch {
-    // ignore storage errors
-  }
-  return headers;
-}
+import { requestJson } from "./api/http";
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const hasBody = Boolean(init?.body);
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    ...init,
-    headers: { ...getHeaders(hasBody), ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(text || `HTTP ${res.status}`);
-  }
-  return (await res.json()) as T;
+function req<T>(path: string, init?: RequestInit): Promise<T> {
+  return requestJson<T>(path, init, true);
 }
 
 export interface ContextTokenMetric {

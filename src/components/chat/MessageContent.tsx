@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -129,9 +130,6 @@ function CodeBlock({
     </div>
   );
 }
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 function MediaEmbedCard({
   item,

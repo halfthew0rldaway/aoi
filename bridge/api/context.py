@@ -35,19 +35,17 @@ anonymous. ``AOI_TRUST_TAILSCALE_IDENTITY=off`` disables recognition entirely.
 from __future__ import annotations
 
 
+import asyncio
 import hmac
 import json
 import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
-
-from fastapi import Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from typing import Any, Callable
 
 import httpx
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from artifacts.renderers import ArtifactRenderError, ArtifactRendererUnavailable
@@ -270,6 +268,9 @@ class AppContext:
                     auto_init=False,
                 ),
                 web_intel=self.web_intel,
+                second_brain=self.second_brain,
+                reminder_service=self.reminder_service,
+                personal_os=self.personal_os,
             )
             self._wire_conversation_aoi_executors()
         if self.device_tokens is None:
@@ -291,25 +292,8 @@ class AppContext:
             prompt = str(step.args.get("prompt") or step.args.get("detail") or task.goal).strip()
             if not prompt:
                 return {"ok": False, "error": "empty_prompt"}
-            # 1. Try fast deterministic Personal OS NL when appropriate (zero LLM cost)
-            try:
-                if hasattr(self.personal_os, "handle_natural_language"):
-                    pos_res = await self.personal_os.handle_natural_language(
-                        prompt,
-                        surface="conversation_coordinator",
-                        thread_id=task.conversation_id,
-                    )
-                    if isinstance(pos_res, dict) and pos_res.get("handled"):
-                        summary = str(pos_res.get("summary") or pos_res.get("message") or "Personal OS updated.")
-                        return {
-                            "ok": pos_res.get("ok") is not False,
-                            "summary": summary,
-                            "evidence": {"provider": "personal_os", "result": pos_res},
-                        }
-            except Exception:
-                pass
 
-            # 2. Live AOI conversational reasoning via canonical stream_friday_chat (with immediate history!)
+            # Live AOI conversational reasoning via canonical stream_friday_chat (with immediate history!)
             if os.getenv("PYTEST_CURRENT_TEST"):
                 return {
                     "ok": True,
@@ -352,6 +336,7 @@ class AppContext:
                     automation_hub=self.automation_hub,
                     intel_engine=self.intel_engine,
                     system_awareness=self.system_awareness,
+                    reminder_service=self.reminder_service,
                     conversation_id=task.conversation_id,
                     turn_id=step.execution_id or step.step_id,
                 ):
@@ -366,6 +351,25 @@ class AppContext:
                     opts = _re.findall(r"(?:^|\n)\s*(?:\d+[.)]|[-*])\s+\*{0,2}([^:\n*]{3,60})", full_text)
                     if len(opts) >= 2:
                         st.recent_options = [o.strip() for o in opts[:4]]
+                    # Mirror completed voice/coordinator turns into canonical chat thread when it already exists
+                    try:
+                        if task.conversation_id and hasattr(self.ops_engine, "append_chat_turn"):
+                            existing_thr = await asyncio.to_thread(self.ops_engine.get_chat_thread, task.conversation_id)
+                            if existing_thr is not None:
+                                await asyncio.to_thread(
+                                    self.ops_engine.append_chat_turn,
+                                    task.conversation_id,
+                                    "user",
+                                    prompt,
+                                )
+                                await asyncio.to_thread(
+                                    self.ops_engine.append_chat_turn,
+                                    task.conversation_id,
+                                    "assistant",
+                                    full_text,
+                                )
+                    except Exception:
+                        pass
                     return {
                         "ok": True,
                         "summary": full_text[:1800],

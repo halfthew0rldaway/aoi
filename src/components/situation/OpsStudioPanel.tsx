@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 import {
   Activity,
@@ -51,9 +52,6 @@ export interface OpsStudioPanelProps {
 type OpsTab = "commute" | "calendar" | "kulon" | "proactive" | "drops" | "telegram" | "learning" | "automations";
 
 const DROPS_CACHE_KEY = "aoi_quick_drops_cache_v1";
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
-
 function loadCachedDrops(): QuickDropItem[] {
   try {
     const raw = window.localStorage.getItem(DROPS_CACHE_KEY);

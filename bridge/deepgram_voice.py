@@ -112,27 +112,47 @@ DEEPGRAM_TTS_VOICES: dict[str, dict[str, str]] = {
 
 _RUNTIME_LOCK = threading.Lock()
 _RUNTIME_OVERRIDES: dict[str, Any] = {}
+_ENV_FILE_PATH = Path(__file__).resolve().parent / ".env"
+# Cache parsed bridge/.env: (last_stat_mono, mtime_ns, size, parsed_map)
+_DOTENV_CACHE: tuple[float, int, int, dict[str, str]] | None = None
+_DOTENV_STAT_TTL_S = 2.0
+
+
+def _read_dotenv_cached() -> dict[str, str]:
+    global _DOTENV_CACHE
+    now_mono = time.monotonic()
+    cached = _DOTENV_CACHE
+    if cached is not None and (now_mono - cached[0]) < _DOTENV_STAT_TTL_S:
+        return cached[3]
+    try:
+        st = _ENV_FILE_PATH.stat()
+    except OSError:
+        _DOTENV_CACHE = (now_mono, -1, -1, {})
+        return {}
+    if cached is not None and cached[1] == st.st_mtime_ns and cached[2] == st.st_size:
+        _DOTENV_CACHE = (now_mono, st.st_mtime_ns, st.st_size, cached[3])
+        return cached[3]
+    parsed: dict[str, str] = {}
+    try:
+        for raw_line in _ENV_FILE_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            key = k.strip()
+            val = v.strip().strip('"').strip("'")
+            if key and val:
+                parsed[key] = val
+    except OSError:
+        parsed = {}
+    _DOTENV_CACHE = (now_mono, st.st_mtime_ns, st.st_size, parsed)
+    return parsed
 
 
 def _read_env_map() -> dict[str, str]:
     """Read voice config from gitignored bridge/.env (outside pytest unless opted in) + os.environ."""
-    out: dict[str, str] = {}
     read_dotenv = (not os.getenv("PYTEST_CURRENT_TEST")) or os.getenv("FRIDAY_VOICE_READ_DOTENV") == "1"
-    if read_dotenv:
-        env_path = Path(__file__).resolve().parent / ".env"
-        if env_path.is_file():
-            try:
-                for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-                    line = raw_line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, _, v = line.partition("=")
-                    key = k.strip()
-                    val = v.strip().strip('"').strip("'")
-                    if key and val:
-                        out[key] = val
-            except OSError:
-                pass
+    out = dict(_read_dotenv_cached()) if read_dotenv else {}
     for k, v in os.environ.items():
         if k.startswith(("FRIDAY_", "DEEPGRAM_", "GEMINI_")):
             if v.strip():
@@ -216,6 +236,8 @@ def get_voice_provider_status() -> dict[str, Any]:
     env = _read_env_map()
     with _RUNTIME_LOCK:
         ov_provider = str(_RUNTIME_OVERRIDES.get("voice_provider") or "").strip().lower()
+        ov_voice = str(_RUNTIME_OVERRIDES.get("deepgram_voice") or "").strip().lower()
+        ov_ep = _RUNTIME_OVERRIDES.get("endpointing_ms")
 
     provider = ov_provider or env.get("FRIDAY_VOICE_PROVIDER", "").strip().lower()
     if provider not in {"deepgram", "gemini"}:
@@ -226,10 +248,30 @@ def get_voice_provider_status() -> dict[str, Any]:
         else:
             provider = "gemini"
 
-    dg_voice = resolve_deepgram_tts_voice()
-    dg_configured = bool(get_deepgram_api_key())
-    dg_fp = get_deepgram_key_fingerprint()
-    endpointing_ms = get_deepgram_endpointing_ms()
+    raw_voice = ov_voice or env.get("FRIDAY_DEEPGRAM_TTS_VOICE", "jess").strip().lower()
+    dg_voice = dict(DEEPGRAM_TTS_VOICES["jess"])
+    for key in ("pandora", "draco", "sienna", "jess"):
+        if key in raw_voice:
+            dg_voice = dict(DEEPGRAM_TTS_VOICES[key])
+            break
+
+    dg_key = env.get("DEEPGRAM_API_KEY", "").strip()
+    dg_configured = bool(dg_key)
+    dg_fp = hashlib.sha256(dg_key.encode("utf-8")).hexdigest()[:10] if dg_key else ""
+    dg_project = env.get("FRIDAY_DEEPGRAM_PROJECT_ID", "").strip() or "deepgram_default"
+
+    if isinstance(ov_ep, int) and 150 <= ov_ep <= 2000:
+        endpointing_ms = ov_ep
+    else:
+        try:
+            endpointing_ms = max(150, min(2000, int(env.get("FRIDAY_DEEPGRAM_ENDPOINTING_MS", str(DEEPGRAM_ENDPOINTING_MS_DEFAULT)))))
+        except ValueError:
+            endpointing_ms = DEEPGRAM_ENDPOINTING_MS_DEFAULT
+
+    stt_fb_raw = env.get("FRIDAY_DEEPGRAM_STT_FALLBACK", "local_sherpa").strip().lower()
+    stt_fb = stt_fb_raw if stt_fb_raw in {"local_sherpa", "none"} else "none"
+    tts_fb_raw = env.get("FRIDAY_DEEPGRAM_TTS_FALLBACK", "none").strip().lower()
+    tts_fb = "none" if tts_fb_raw == "gemini" else (tts_fb_raw or "none")
 
     if provider == "deepgram":
         gemini_status = "disabled_temporarily"
@@ -247,7 +289,7 @@ def get_voice_provider_status() -> dict[str, Any]:
         "gemini_voice_status": gemini_status,
         "deepgram_configured": dg_configured,
         "deepgram_key_fingerprint": dg_fp,
-        "deepgram_project_id": get_deepgram_project_id(),
+        "deepgram_project_id": dg_project,
         "deepgram_stt_model": env.get("FRIDAY_DEEPGRAM_STT_MODEL", DEEPGRAM_STT_MODEL_DEFAULT).strip() or DEEPGRAM_STT_MODEL_DEFAULT,
         "deepgram_stt_language": env.get("FRIDAY_DEEPGRAM_STT_LANGUAGE", DEEPGRAM_STT_LANGUAGE_DEFAULT).strip() or DEEPGRAM_STT_LANGUAGE_DEFAULT,
         "deepgram_endpointing_ms": endpointing_ms,
@@ -266,8 +308,8 @@ def get_voice_provider_status() -> dict[str, Any]:
         "preferred_response_language": env.get("FRIDAY_RESPONSE_LANGUAGE", "en").strip() or "en",
         "input_language_mode": env.get("FRIDAY_INPUT_LANGUAGE", "auto").strip() or "auto",
         "available_deepgram_voices": list(DEEPGRAM_TTS_VOICES.values()),
-        "stt_fallback_policy": get_deepgram_stt_fallback_policy(),
-        "tts_fallback_policy": get_deepgram_tts_fallback_policy(),
+        "stt_fallback_policy": stt_fb,
+        "tts_fallback_policy": tts_fb,
         "allow_silent_gemini_fallback": False,
         "reversible": True,
     }

@@ -105,7 +105,40 @@ const ABSENCE_RETURN_POOL: string[] = [
   "There you are. Ready when you are.",
   "Back at the desk. What's next?",
   "Good to see you back. Ready when you are.",
+  "Welcome back. Want to jump back in?",
+  "You're back. Everything's steady here.",
 ];
+
+const DAILY_WELCOME_POOLS: Record<"morning" | "afternoon" | "evening" | "night", string[]> = {
+  morning: [
+    "Morning. Everything is ready.",
+    "Morning. Ready when you are.",
+    "Good morning. What are we tackling first?",
+    "Morning — quiet and ready whenever you need a hand.",
+    "Hey, good morning. Everything is set up.",
+  ],
+  afternoon: [
+    "Good afternoon. Everything is ready.",
+    "Good afternoon. Ready when you are.",
+    "Hey — how's the afternoon going?",
+    "Afternoon. Quietly standing by.",
+    "Good afternoon. Need a hand with anything?",
+  ],
+  evening: [
+    "Good evening. Everything is ready.",
+    "Good evening. Ready when you are.",
+    "Evening. What's on the agenda tonight?",
+    "Good evening. Keeping things calm and ready.",
+    "Hey — winding down or diving into something?",
+  ],
+  night: [
+    "Working late? Everything is ready.",
+    "Working late? Ready when you are.",
+    "Late session? I'll keep things quiet.",
+    "Still up? I'm right here if you need a hand.",
+    "Quiet hours mode is ready whenever you need me.",
+  ],
+};
 
 const CALM_SUFFIX_EXCLUDES = new Set(["What's next?", "Got something playing?"]);
 
@@ -122,11 +155,11 @@ export function normalizeGreetingCategory(raw?: string): GreetingCategory {
   return "general";
 }
 
-function timePrefix(hour: number): string {
-  if (hour >= 5 && hour < 12) return "Morning.";
-  if (hour >= 12 && hour < 17) return "Good afternoon.";
-  if (hour >= 17 && hour < 21) return "Good evening.";
-  return "Working late?";
+function resolveTimeBucket(hour: number): "morning" | "afternoon" | "evening" | "night" {
+  if (hour >= 5 && hour < 12) return "morning";
+  if (hour >= 12 && hour < 17) return "afternoon";
+  if (hour >= 17 && hour < 21) return "evening";
+  return "night";
 }
 
 /**
@@ -143,12 +176,7 @@ export function selectContextualGreeting(input: GreetingVariationInput): string 
     pool = ABSENCE_RETURN_POOL;
   } else if (input.reason === "daily_welcome") {
     const hr = input.hourOfDay ?? new Date().getHours();
-    const lead = timePrefix(hr);
-    pool = [
-      `${lead} Everything is ready.`,
-      `${lead} Ready when you are.`,
-      `${lead} Quietly standing by.`,
-    ];
+    pool = DAILY_WELCOME_POOLS[resolveTimeBucket(hr)];
   } else {
     pool = PHRASE_POOLS[cat];
   }

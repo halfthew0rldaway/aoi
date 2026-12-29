@@ -302,7 +302,7 @@ fn builtin_entries(ts: u64) -> Vec<AppEntry> {
             "system_builtin",
             "builtin",
             "shell_execute",
-            vec!["windows settings".into(), "win settings".into()],
+            vec!["windows settings".into(), "win settings".into(), "settings".into(), "system settings".into()],
             ts,
         ),
     ]
@@ -313,7 +313,13 @@ fn enrich_common_aliases(display_lower: &str, aliases: &mut Vec<String>) {
         ("google chrome", &["chrome"]),
         ("visual studio code", &["vscode", "vs code", "code"]),
         ("antigravity", &["antigravity", "agy"]),
-        ("microsoft edge", &["edge"]),
+        ("microsoft edge", &["edge", "msedge"]),
+        ("mozilla firefox", &["firefox"]),
+        ("microsoft word", &["word", "ms word", "winword"]),
+        ("microsoft excel", &["excel", "ms excel"]),
+        ("microsoft powerpoint", &["powerpoint", "ms powerpoint", "ppt"]),
+        ("file explorer", &["explorer", "files"]),
+        ("notepad", &["notepad"]),
         ("spotify", &["spotify"]),
         ("discord", &["discord"]),
         ("steam", &["steam"]),
@@ -838,6 +844,7 @@ pub struct RunningWindow {
 pub fn enumerate_visible_windows() -> Vec<RunningWindow> {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -853,6 +860,17 @@ pub fn enumerate_visible_windows() -> Vec<RunningWindow> {
             return BOOL(1);
         }
         if GetAncestor(hwnd, GA_ROOT) != hwnd {
+            return BOOL(1);
+        }
+        // Skip DWM-cloaked background UWP / other-virtual-desktop windows (e.g. dormant Settings/Calculator shells).
+        let mut cloaked: u32 = 0;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if cloaked != 0 {
             return BOOL(1);
         }
         let len = GetWindowTextLengthW(hwnd);
@@ -968,23 +986,13 @@ pub fn find_matching_window(entry: &AppEntry, windows: &[RunningWindow]) -> Opti
     best.map(|(_, w)| w.clone())
 }
 
-/// Safely restore & bring an existing window to the foreground (respecting Windows foreground policy).
+/// Safely restore & bring an existing window to the foreground using `AttachThreadInput`
+/// so Windows foreground focus lock does not silently deny activation.
 #[cfg(windows)]
 fn focus_hwnd(hwnd_raw: isize) -> Result<bool, String> {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
-    };
     let hwnd = HWND(hwnd_raw as *mut _);
-    unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-        }
-        let _ = BringWindowToTop(hwnd);
-        Ok(SetForegroundWindow(hwnd).as_bool())
-    }
+    Ok(crate::window_manager::force_foreground_window(hwnd))
 }
 
 #[cfg(not(windows))]
@@ -2137,9 +2145,13 @@ fn resolve_safe_folder(raw: &str) -> Result<PathBuf, String> {
         "documents" | "docs" => PathBuf::from(&user_profile).join("Documents"),
         "desktop" => PathBuf::from(&user_profile).join("Desktop"),
         "aoi" | "aoi project" | "my aoi project" | "current aoi project" => {
-            PathBuf::from(r"d:\dev\aoi")
+            let nested = PathBuf::from(r"d:\dev\aoi\aoi");
+            if nested.is_dir() { nested } else { PathBuf::from(r"d:\dev\aoi") }
         }
-        "friday desktop" | "friday-desktop" => PathBuf::from(r"d:\dev\aoi\friday-desktop"),
+        "friday" | "friday project" | "my friday project" | "friday desktop" | "friday-desktop" => {
+            let nested = PathBuf::from(r"d:\dev\aoi\aoi\friday-desktop");
+            if nested.is_dir() { nested } else { PathBuf::from(r"d:\dev\aoi\friday-desktop") }
+        }
         _ => PathBuf::from(trimmed),
     };
 

@@ -283,6 +283,8 @@ export function useFridayVoice(
   const rafRef = React.useRef<number | null>(null);
   const maxRecTimerRef = React.useRef<number | null>(null);
   const startingListenRef = React.useRef(false);
+  const listenGenRef = React.useRef(0);
+  const sttAbortRef = React.useRef<AbortController | null>(null);
   const bufferedStreamChunksRef = React.useRef<string[]>([]);
 
   const controllerRef = React.useRef<VoicePlaybackController | null>(null);
@@ -469,6 +471,7 @@ export function useFridayVoice(
     ) {
       return;
     }
+    const gen = listenGenRef.current;
     try {
       let stream: MediaStream;
       try {
@@ -482,6 +485,10 @@ export function useFridayVoice(
         });
       } catch {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+      if (gen !== listenGenRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
       }
       streamRef.current = stream;
       attachMicMeter(stream);
@@ -506,38 +513,68 @@ export function useFridayVoice(
   );
 
   const stopListening = React.useCallback(() => {
+    // Bump listen generation FIRST so any pending getUserMedia / recorder.onstop / STT upload is discarded!
+    listenGenRef.current += 1;
+    startingListenRef.current = false;
+    if (sttAbortRef.current) {
+      try {
+        sttAbortRef.current.abort();
+      } catch {}
+      sttAbortRef.current = null;
+    }
     if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // ignore
-      }
+      const rec = recognitionRef.current;
       recognitionRef.current = null;
-    }
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      rec.onresult = null;
+      rec.onend = null;
+      rec.onerror = null;
       try {
-        recorderRef.current.stop();
+        rec.abort();
       } catch {
-        // ignore
+        try {
+          rec.stop();
+        } catch {}
       }
-    } else {
-      stopMicMeter();
     }
+    if (recorderRef.current) {
+      const mr = recorderRef.current;
+      recorderRef.current = null;
+      mr.onstop = null;
+      mr.ondataavailable = null;
+      recorderChunksRef.current = [];
+      if (mr.state !== "inactive") {
+        try {
+          mr.stop();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    stopMicMeter();
+    setConnectingProvider(false);
+    setIsTranscribing(false);
     setIsListening(false);
     setInterimTranscript("");
   }, [stopMicMeter]);
 
-  const startMediaRecorderStt = React.useCallback(async () => {
+  const startMediaRecorderStt = React.useCallback(async (myGen = listenGenRef.current) => {
     if (!canRecordMedia()) {
       setVoiceError(
         "Microphone recording is unavailable in this browser (HTTPS required on non-localhost). Type your message instead.",
       );
       return;
     }
+    const getUserMediaBounded = (constraints: MediaStreamConstraints) =>
+      Promise.race([
+        navigator.mediaDevices.getUserMedia(constraints),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error("Microphone initialization timed out.")), 6000),
+        ),
+      ]);
     try {
       let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
+        stream = await getUserMediaBounded({
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
@@ -546,7 +583,12 @@ export function useFridayVoice(
           },
         });
       } catch {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (myGen !== listenGenRef.current) return;
+        stream = await getUserMediaBounded({ audio: true });
+      }
+      if (myGen !== listenGenRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
       }
       streamRef.current = stream;
       const mimeType = [
@@ -566,6 +608,7 @@ export function useFridayVoice(
       recorderRef.current = recorder;
 
       recorder.ondataavailable = (ev) => {
+        if (myGen !== listenGenRef.current) return;
         if (ev.data && ev.data.size > 0) {
           recorderChunksRef.current.push(ev.data);
         }
@@ -575,8 +618,9 @@ export function useFridayVoice(
         const chunks = recorderChunksRef.current;
         const type = recorder.mimeType || "audio/webm";
         recorderChunksRef.current = [];
-        recorderRef.current = null;
+        if (recorderRef.current === recorder) recorderRef.current = null;
         stopMicMeter();
+        if (myGen !== listenGenRef.current) return;
         setIsListening(false);
         setInterimTranscript("");
 
@@ -584,10 +628,13 @@ export function useFridayVoice(
         const blob = new Blob(chunks, { type });
         if (blob.size < 128) return;
 
+        const sttAc = new AbortController();
+        sttAbortRef.current = sttAc;
         setConnectingProvider(true);
         setIsTranscribing(true);
         try {
-          const res = await nexusApi.transcribeAudioBlob(blob, lang);
+          const res = await nexusApi.transcribeAudioBlob(blob, lang, sttAc.signal);
+          if (myGen !== listenGenRef.current) return;
           setConnectingProvider(false);
           if (res.ok && res.text) {
             setProviderDisconnected(false);
@@ -601,14 +648,18 @@ export function useFridayVoice(
             );
           }
         } catch {
+          if (myGen !== listenGenRef.current) return;
           setConnectingProvider(false);
           setProviderDisconnected(true);
           setVoiceError(
-            "Voice transcription request failed. Type below or try again.",
+            "Voice transcription request failed or timed out. Type below or try again.",
           );
         } finally {
-          setConnectingProvider(false);
-          setIsTranscribing(false);
+          if (sttAbortRef.current === sttAc) sttAbortRef.current = null;
+          if (myGen === listenGenRef.current) {
+            setConnectingProvider(false);
+            setIsTranscribing(false);
+          }
         }
       };
 
@@ -616,16 +667,17 @@ export function useFridayVoice(
       setIsListening(true);
       setInterimTranscript("Recording audio... pause or tap Stop when finished");
       attachMicMeter(stream, () => {
-        if (recorderRef.current && recorderRef.current.state !== "inactive") {
-          recorderRef.current.stop();
+        if (myGen === listenGenRef.current && recorderRef.current === recorder && recorder.state !== "inactive") {
+          recorder.stop();
         }
       });
       maxRecTimerRef.current = window.setTimeout(() => {
-        if (recorderRef.current && recorderRef.current.state !== "inactive") {
-          recorderRef.current.stop();
+        if (myGen === listenGenRef.current && recorderRef.current === recorder && recorder.state !== "inactive") {
+          recorder.stop();
         }
       }, 22000);
     } catch {
+      if (myGen !== listenGenRef.current) return;
       stopMicMeter();
       setIsListening(false);
       setVoiceError(
@@ -642,11 +694,12 @@ export function useFridayVoice(
       setVoiceError(null);
       stopSpeaking("user_started_speaking");
       stopListening();
+      const myGen = listenGenRef.current;
       overrideCallbackRef.current = overrideCallback ?? null;
 
       const Ctor = getSpeechRecognitionCtor();
       if (!Ctor) {
-        await startMediaRecorderStt();
+        await startMediaRecorderStt(myGen);
         return;
       }
 
@@ -732,7 +785,7 @@ export function useFridayVoice(
         };
 
         rec.onend = () => {
-          if (fellBackToRecorder) return;
+          if (fellBackToRecorder || myGen !== listenGenRef.current) return;
           stopMicMeter();
           setIsListening(false);
           const finalPayload = (committed || latestInterim).trim();

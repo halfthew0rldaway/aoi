@@ -196,6 +196,11 @@ pub fn cancel_active_input_lease() {
     RUST_INPUT_CANCELLED.store(true, Ordering::SeqCst);
 }
 
+/// Check whether an active native Rust input/automation sequence has been cancelled.
+pub fn is_active_input_lease_cancelled() -> bool {
+    RUST_INPUT_CANCELLED.load(Ordering::SeqCst)
+}
+
 /// RAII input lease guard guaranteeing single automated input ownership and guaranteed release
 /// of held mouse buttons / modifier keys on normal exit, error, user takeover, or panic!
 pub struct RustInputLeaseGuard {
@@ -597,7 +602,7 @@ fn find_target_window(
 }
 
 #[cfg(windows)]
-fn force_foreground_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
+pub(crate) fn force_foreground_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
@@ -622,6 +627,136 @@ fn force_foreground_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
             let _ = AttachThreadInput(cur_tid, fg_tid, false);
         }
         ok || GetForegroundWindow() == hwnd
+    }
+}
+
+/// Wake Chromium/CEF/Electron accessibility providers (Chrome, Edge, Spotify, Discord)
+/// before querying `IUIAutomation::ElementFromHandle`. Without `WM_GETOBJECT` with
+/// `OBJID_CLIENT (-4)`, CEF windows frequently expose only the shallow frame shell.
+#[cfg(windows)]
+pub(crate) fn wake_cef_accessibility(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_GETOBJECT,
+    };
+    unsafe {
+        let mut out: usize = 0;
+        let _ = SendMessageTimeoutW(
+            hwnd,
+            WM_GETOBJECT,
+            WPARAM(0),
+            LPARAM(-4),
+            SMTO_ABORTIFHUNG,
+            500,
+            Some(&mut out),
+        );
+    }
+}
+
+/// Send an ordered keyboard chord (press all in order, release in reverse) under the
+/// RAII `RustInputLeaseGuard` so modifiers are guaranteed to be released on exit/panic.
+#[cfg(windows)]
+pub(crate) fn send_hotkey_keys(raw_keys: &[String]) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    };
+    if crate::win_native::is_workstation_locked() {
+        return Err("Workstation is locked — keyboard input blocked.".to_string());
+    }
+    let mut vks = Vec::with_capacity(raw_keys.len());
+    for k in raw_keys {
+        if let Some(vk) = key_name_to_vk(k) {
+            vks.push(vk);
+        } else {
+            return Err(format!("Unsupported key name '{k}'."));
+        }
+    }
+    if vks.is_empty() {
+        return Err("No keys specified.".to_string());
+    }
+    let mut lease = RustInputLeaseGuard::try_acquire("native_hotkey", 5_000)?;
+    let mut inputs = Vec::with_capacity(vks.len() * 2);
+    for vk in &vks {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(*vk),
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    for vk in vks.iter().rev() {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(*vk),
+                    dwFlags: KEYEVENTF_KEYUP,
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    lease.track_held_vks(&vks);
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    let ok = sent == inputs.len() as u32;
+    if ok {
+        lease.clear_held_vks();
+        Ok(())
+    } else {
+        Err("Windows blocked keyboard shortcut (target window may be elevated).".to_string())
+    }
+}
+
+/// Perform a single guarded left click at physical desktop coordinates `(x, y)` inside
+/// an already-verified target window.
+#[cfg(windows)]
+pub(crate) fn send_guarded_left_click(x: i32, y: i32) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEINPUT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    if crate::win_native::is_workstation_locked() {
+        return Err("Workstation is locked — pointer input blocked.".to_string());
+    }
+    let mut lease = RustInputLeaseGuard::try_acquire("native_click", 4_000)?;
+    if lease.is_cancelled() {
+        return Err("Input lease cancelled.".to_string());
+    }
+    unsafe {
+        let _ = SetCursorPos(x, y);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let inputs = [
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_LEFTDOWN,
+                    ..Default::default()
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_LEFTUP,
+                    ..Default::default()
+                },
+            },
+        },
+    ];
+    lease.mark_left_down(true);
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent == 2 {
+        lease.mark_left_down(false);
+        Ok(())
+    } else {
+        Err("Windows blocked mouse click (target window may be elevated).".to_string())
     }
 }
 
@@ -789,8 +924,21 @@ pub fn manage_window(
                 )
             }
             "move_to_monitor" | "snap" => {
-                let m_query = target_monitor.unwrap_or(if act == "snap" { "primary" } else { "other" });
-                let Some(dest_mon) = resolve_monitor_selector(&mon_summary.monitors, m_query) else {
+                // Keep snap on the window's current monitor when target_monitor is omitted
+                // instead of yanking Display 2 windows back onto the primary display!
+                let dest_opt = if let Some(m_query) = target_monitor.filter(|s| !s.trim().is_empty()) {
+                    resolve_monitor_selector(&mon_summary.monitors, m_query)
+                } else if act == "snap" {
+                    mon_summary
+                        .monitors
+                        .iter()
+                        .find(|m| m.monitor_id == target.monitor_id)
+                        .or_else(|| resolve_monitor_selector(&mon_summary.monitors, "primary"))
+                } else {
+                    resolve_monitor_selector(&mon_summary.monitors, "other")
+                };
+                let m_query = target_monitor.unwrap_or(if act == "snap" { "current" } else { "other" });
+                let Some(dest_mon) = dest_opt else {
                     return WindowActionResult {
                         ok: false,
                         verified: false,
@@ -874,6 +1022,62 @@ pub fn manage_window(
                 let ah = r_after.bottom - r_after.top;
                 let ok_sz = (aw - nw).abs() <= 40 && (ah - nh).abs() <= 40;
                 (ok_sz, ok_sz, format!("Resized {} to {aw}×{ah}.", target.title))
+            }
+            "shrink" | "enlarge" => {
+                let mut r_cur = RECT::default();
+                let _ = unsafe { GetWindowRect(hwnd, &mut r_cur) };
+                let was_max_prev = unsafe { IsZoomed(hwnd).as_bool() };
+                let cur_w = (r_cur.right - r_cur.left).max(320);
+                let cur_h = (r_cur.bottom - r_cur.top).max(240);
+                remember_window_state(target.hwnd, [r_cur.left, r_cur.top, cur_w, cur_h], was_max_prev);
+                let cur_mon = mon_summary
+                    .monitors
+                    .iter()
+                    .find(|m| m.monitor_id == target.monitor_id)
+                    .or_else(|| mon_summary.monitors.first());
+                let (wx, wy, ww, wh) = cur_mon
+                    .map(|m| (m.work_x, m.work_y, m.work_w, m.work_h))
+                    .unwrap_or((0, 0, 1920, 1080));
+                let (nw, nh) = if act == "shrink" {
+                    let base_w = if was_max_prev { (ww as f32 * 0.72) as i32 } else { (cur_w as f32 * 0.78) as i32 };
+                    let base_h = if was_max_prev { (wh as f32 * 0.72) as i32 } else { (cur_h as f32 * 0.78) as i32 };
+                    (base_w.clamp(480, ww), base_h.clamp(340, wh))
+                } else {
+                    let base_w = (cur_w as f32 * 1.22) as i32;
+                    let base_h = (cur_h as f32 * 1.22) as i32;
+                    (base_w.clamp(480, ww), base_h.clamp(340, wh))
+                };
+                let nx = if was_max_prev {
+                    wx + (ww - nw) / 2
+                } else {
+                    (r_cur.left + (cur_w - nw) / 2).clamp(wx, (wx + ww - nw).max(wx))
+                };
+                let ny = if was_max_prev {
+                    wy + (wh - nh) / 2
+                } else {
+                    (r_cur.top + (cur_h - nh) / 2).clamp(wy, (wy + wh - nh).max(wy))
+                };
+                unsafe {
+                    if was_max_prev || IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let _ = SetWindowPos(hwnd, None, nx, ny, nw, nh, SWP_NOZORDER);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(70));
+                let mut r_after = RECT::default();
+                let _ = unsafe { GetWindowRect(hwnd, &mut r_after) };
+                let aw = r_after.right - r_after.left;
+                let ah = r_after.bottom - r_after.top;
+                let ok_sz = (aw - nw).abs() <= 60 && (ah - nh).abs() <= 60;
+                (
+                    ok_sz,
+                    ok_sz,
+                    if act == "shrink" {
+                        format!("Made {} smaller ({aw}×{ah}).", target.title)
+                    } else {
+                        format!("Made {} bigger ({aw}×{ah}).", target.title)
+                    },
+                )
             }
             "close" => {
                 let sent = unsafe { PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() };
@@ -1019,10 +1223,13 @@ pub fn inspect_ui_elements(hwnd_opt: Option<isize>, query_opt: Option<&str>, max
         let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let should_uninit = com_hr.is_ok();
 
+        let target_hwnd = HWND(target.hwnd as *mut _);
+        wake_cef_accessibility(target_hwnd);
+
         let res = (|| -> Result<(Vec<UiElementInfo>, bool), String> {
             let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| format!("CoCreateInstance(CUIAutomation) failed: {e}"))?;
-            let root: IUIAutomationElement = unsafe { uia.ElementFromHandle(HWND(target.hwnd as *mut _)) }
+            let root: IUIAutomationElement = unsafe { uia.ElementFromHandle(target_hwnd) }
                 .map_err(|e| format!("ElementFromHandle failed: {e}"))?;
             let walker = unsafe { uia.ControlViewWalker() }
                 .map_err(|e| format!("ControlViewWalker failed: {e}"))?;
@@ -1228,10 +1435,13 @@ pub fn click_ui_element(
         let mut fallback_center: Option<(i32, i32)> = None;
         let mut invoked_name: Option<String> = None;
 
+        let target_hwnd = HWND(target.hwnd as *mut _);
+        wake_cef_accessibility(target_hwnd);
+
         let uia_res = (|| -> Result<bool, String> {
             let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| e.to_string())?;
-            let root = unsafe { uia.ElementFromHandle(HWND(target.hwnd as *mut _)) }
+            let root = unsafe { uia.ElementFromHandle(target_hwnd) }
                 .map_err(|e| e.to_string())?;
             let walker = unsafe { uia.ControlViewWalker() }.map_err(|e| e.to_string())?;
             let mut q: VecDeque<(IUIAutomationElement, u32)> = VecDeque::new();

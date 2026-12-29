@@ -785,6 +785,7 @@ export const desktopBridge = {
     invokeSafe<{
       reachable: boolean;
       daemonVersion: string;
+      daemonBootId?: string;
       voiceProvider?: string;
       sttProvider?: string;
       ttsProvider?: string;
@@ -839,6 +840,7 @@ export const desktopBridge = {
     }>("voice_daemon_health", undefined, {
       reachable: false,
       daemonVersion: "",
+      daemonBootId: "",
       state: "unavailable",
       runtimeInitialized: false,
       micConnected: false,
@@ -846,7 +848,7 @@ export const desktopBridge = {
       wakeModelInitialized: false,
       wakeInferenceActive: false,
       wakeDetectionOperational: false,
-      recoveryState: "HEALTHY",
+      recoveryState: "RECOVERY_FAILED",
       targetSubsystem: null,
       failureDiagnosis: "",
       recoveryAttempts: 0,
@@ -1199,6 +1201,7 @@ export const desktopBridge = {
       playbackDispatchResult?: string | null;
       gsmtcVerificationResult?: string | null;
       needsOcrFallback?: boolean;
+      failedStage?: string | null;
       totalMs: number;
     }>("local_spotify_play", {
       query: params.query,
@@ -1223,6 +1226,24 @@ export const desktopBridge = {
       needsOcrFallback: false,
       totalMs: 0,
     }),
+  localBrowserHotkey: (targetApp: string, keys: string[]) =>
+    invokeSafe<{
+      ok: boolean;
+      verified: boolean;
+      status: string;
+      message: string;
+      targetWindow?: string | null;
+      totalMs: number;
+    }>("local_browser_hotkey", { targetApp, keys }, {
+      ok: false,
+      verified: false,
+      status: "unavailable",
+      message: "Desktop runtime unavailable",
+      targetWindow: null,
+      totalMs: 0,
+    }),
+  desktopCancelInputLease: () =>
+    invokeSafe<boolean>("desktop_cancel_input_lease", undefined, false),
   localDesktopFocusWindow: (appQuery: string) =>
     invokeSafe<{
       ok: boolean;

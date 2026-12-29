@@ -186,12 +186,18 @@ _KNOWN_APPS: tuple[tuple[str, str], ...] = (
     ("spotify", "spotify"),
     ("microsoft word", "winword"),
     ("word", "winword"),
+    ("microsoft excel", "excel"),
+    ("excel", "excel"),
+    ("microsoft powerpoint", "powerpnt"),
+    ("powerpoint", "powerpnt"),
     ("vs code", "code"),
     ("vscode", "code"),
     ("visual studio code", "code"),
     ("discord", "discord"),
     ("explorer", "explorer"),
     ("file explorer", "explorer"),
+    ("windows settings", "settings"),
+    ("settings", "settings"),
     ("notepad", "notepad"),
     ("terminal", "windowsterminal"),
     ("windows terminal", "windowsterminal"),
@@ -232,7 +238,7 @@ def _normalize_monitor_phrase(raw: str) -> str:
 def _extract_app_name(text: str, active_app: str = "") -> str:
     low = text.lower()
     if re.search(r"\b(this|current|active)\s+window\b", low) or re.search(r"\bthis\s+app\b", low):
-        return "active"
+        return active_app or "active"
     for phrase, exe in _KNOWN_APPS:
         if re.search(rf"\b{re.escape(phrase)}\b", low):
             return exe
@@ -315,16 +321,17 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
     if m_snap and re.search(r"\b(put|snap|move|dock|place|tile)\b", low):
         snap_side = m_snap.group(1)
         m_mon = re.search(rf"(?:of|on)\s+(?:the\s+)?{_MONITOR_PAT}", low[m_snap.end():])
-        mon = _normalize_monitor_phrase(m_mon.group("mon")) if m_mon else "primary"
+        mon = _normalize_monitor_phrase(m_mon.group("mon")) if m_mon else ""
         app = _extract_app_name(low, active_app)
         friendly = _friendly_app_label(app)
+        mon_label = _friendly_monitor_phrase(mon) if mon else "its current monitor"
         return WindowCommandIntent(
             action="snap",
             target_app=app,
             target_monitor=mon,
             snap=f"{snap_side}_half",
-            human_label=f"Snap {friendly} {snap_side} on {mon}",
-            progress_text=f"Snapping {friendly} to the {snap_side} half of {_friendly_monitor_phrase(mon)}…",
+            human_label=f"Snap {friendly} {snap_side}" + (f" on {mon}" if mon else ""),
+            progress_text=f"Snapping {friendly} to the {snap_side} half of {mon_label}…",
         )
 
     # 4. Move window to monitor ("move Spotify to my second monitor", "move this window to the right monitor")
@@ -341,8 +348,8 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             progress_text=f"Moving {friendly} to {_friendly_monitor_phrase(mon)}…",
         )
 
-    # 5. Maximize / minimize / restore
-    if re.match(r"^(?:please\s+)?maximize\b", low):
+    # 5. Maximize / minimize / shrink / enlarge / close / restore
+    if re.match(r"^(?:(?:please|now|can\s+you|could\s+you)\s+)*maximize\b", low):
         app = _extract_app_name(low, active_app)
         friendly = _friendly_app_label(app)
         return WindowCommandIntent(
@@ -351,7 +358,7 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             human_label=f"Maximize {friendly}",
             progress_text=f"Maximizing {friendly}…",
         )
-    if re.match(r"^(?:please\s+)?minimize\b", low):
+    if re.match(r"^(?:(?:please|now|can\s+you|could\s+you)\s+)*minimize\b", low):
         app = _extract_app_name(low, active_app)
         friendly = _friendly_app_label(app)
         return WindowCommandIntent(
@@ -359,6 +366,42 @@ def parse_window_or_monitor_command(text: str, active_app: str = "") -> WindowCo
             target_app=app,
             human_label=f"Minimize {friendly}",
             progress_text=f"Minimizing {friendly}…",
+        )
+    if re.search(
+        r"^(?:(?:please|now|can\s+you|could\s+you|actually)\s*,?\s*)*(?:make\s+(?:it|that|this(?:\s+window)?|[a-z0-9 ]{2,20})\s+smaller|shrink\s+(?:it|that|this(?:\s+window)?|[a-z0-9 ]{2,20})|resize\s+(?:it|this(?:\s+window)?)\s+smaller)\s*[.!?]*$",
+        low,
+    ):
+        app = _extract_app_name(low, active_app)
+        friendly = _friendly_app_label(app)
+        return WindowCommandIntent(
+            action="shrink",
+            target_app=app,
+            human_label=f"Make {friendly} smaller",
+            progress_text=f"Making {friendly} smaller…",
+        )
+    if re.search(
+        r"^(?:(?:please|now|can\s+you|could\s+you|actually)\s*,?\s*)*(?:make\s+(?:it|that|this(?:\s+window)?|[a-z0-9 ]{2,20})\s+(?:bigger|larger)|enlarge\s+(?:it|that|this(?:\s+window)?|[a-z0-9 ]{2,20})|resize\s+(?:it|this(?:\s+window)?)\s+(?:bigger|larger))\s*[.!?]*$",
+        low,
+    ):
+        app = _extract_app_name(low, active_app)
+        friendly = _friendly_app_label(app)
+        return WindowCommandIntent(
+            action="enlarge",
+            target_app=app,
+            human_label=f"Make {friendly} bigger",
+            progress_text=f"Making {friendly} bigger…",
+        )
+    if re.match(
+        r"^(?:(?:please|now|can\s+you|could\s+you|actually)\s*,?\s*)*(?:close|quit|exit)\s+(?:it|that|this(?:\s+(?:window|app))?|(?:google\s+)?chrome|spotify|(?:microsoft\s+)?word|edge|firefox|discord|notepad|terminal|vs\s*code|file\s+explorer)\s*[.!?]*$",
+        low,
+    ) and "tab" not in low:
+        app = _extract_app_name(low, active_app)
+        friendly = _friendly_app_label(app)
+        return WindowCommandIntent(
+            action="close",
+            target_app=app,
+            human_label=f"Close {friendly}",
+            progress_text=f"Closing {friendly}…",
         )
     if re.search(r"\b(?:restore|put|move)\b.*\b(?:previous|original|last)\s+(?:position|place|bounds|monitor|display|screen)\b", low) or re.search(r"\bput\b.+\bback\b", low):
         app = _extract_app_name(low, active_app)

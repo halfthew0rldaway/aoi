@@ -756,7 +756,7 @@ def test_friday_chat_casual_voice_greeting_strips_wake_and_enforces_short_spoken
     )
     assert meta["recall_mode"] == "progressive_casual"
     assert "VOICE MODE ACTIVE" in prompt
-    assert "1-2 very short" in prompt
+    assert "CASUAL CHECK-IN" in prompt
 
 
 

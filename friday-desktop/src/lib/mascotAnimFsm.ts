@@ -16,6 +16,15 @@ export type MascotAnimState =
   | "speaking"
   | "listening"
   | "thinking"
+  | "working"
+  | "waiting"
+  | "success"
+  | "confused"
+  | "needs_input"
+  | "interrupted"
+  | "recovering"
+  | "away"
+  | "returning"
   | "happy"
   | "focused"
   | "sleeping"
@@ -25,14 +34,23 @@ export type MascotAnimState =
 export const ANIM_PRIORITY: Record<MascotAnimState, number> = {
   dismissed: 120,
   notification: 100,
+  interrupted: 96,
+  needs_input: 92,
   listening: 85,
   speaking: 80,
+  recovering: 70,
+  working: 65,
+  waiting: 62,
   greeting: 60,
+  returning: 60,
   thinking: 55,
+  confused: 52,
+  success: 50,
   happy: 45,
   curious: 40,
   focused: 30,
   sleeping: 20,
+  away: 18,
   idle: 10,
 };
 
@@ -40,12 +58,21 @@ export const ANIM_DEFAULT_DURATION_MS: Record<MascotAnimState, number> = {
   idle: 0,
   curious: 3200,
   greeting: 4200,
+  returning: 3600,
   speaking: 0, // held until speaking finishes or interrupted
   listening: 0, // held until listening finishes or interrupted
   thinking: 0, // held until thinking finishes or interrupted
+  working: 0, // held until desktop task finishes or interrupted
+  waiting: 0, // held until pending step/response resolves
+  needs_input: 0, // held until user responds or cancels
+  recovering: 0, // held until subsystem recovery finishes
+  interrupted: 1100,
+  success: 2200,
+  confused: 2600,
   happy: 2200,
   focused: 0,
   sleeping: 0,
+  away: 0,
   notification: 4500,
   dismissed: 650,
 };
@@ -64,20 +91,30 @@ export function animStateToPose(state: MascotAnimState): MascotPose {
   switch (state) {
     case "greeting":
       return "greeting";
+    case "returning":
+      return "welcome";
     case "speaking":
       return "talking";
     case "thinking":
+    case "waiting":
+    case "recovering":
       return "thinking";
+    case "working":
+    case "focused":
+      return "working";
+    case "success":
     case "happy":
       return "happy";
     case "sleeping":
+    case "away":
       return "sleepy";
     case "notification":
+    case "needs_input":
       return "reminder";
     case "curious":
+    case "confused":
+    case "interrupted":
       return "peek";
-    case "focused":
-      return "working";
     case "dismissed":
       return "goodbye";
     case "listening":
@@ -90,20 +127,29 @@ export function animStateToPose(state: MascotAnimState): MascotPose {
 export function animStateToExpression(state: MascotAnimState): FridayExpression {
   switch (state) {
     case "greeting":
+    case "returning":
+    case "success":
     case "happy":
       return "happy";
     case "curious":
+    case "waiting":
+    case "confused":
+    case "needs_input":
+    case "recovering":
+    case "notification":
       return "curious";
+    case "interrupted":
+      return "surprised";
     case "speaking":
       return "speaking";
     case "listening":
       return "listening";
     case "thinking":
+    case "working":
       return "thinking";
     case "sleeping":
+    case "away":
       return "sleepy";
-    case "notification":
-      return "curious";
     case "focused":
     case "dismissed":
     case "idle":

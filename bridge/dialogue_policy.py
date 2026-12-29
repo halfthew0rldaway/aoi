@@ -18,93 +18,139 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-# Curated, extensible phrase pools (natural British-friendly conversational tone, never theatrical)
+# Curated, extensible phrase pools — one consistent, relaxed, intelligent human voice
 DEFAULT_PHRASE_POOLS: dict[str, tuple[str, ...]] = {
     "wake_acknowledgement": (
         "Hmm? Yeah? Need a hand?",
-        "I'm here. What's up?",
-        "Hmm? What can I do for you?",
-        "Yes? What are we doing?",
-        "I'm listening.",
-        "What's up?",
+        "Yeah?",
+        "I'm here.",
         "Go ahead.",
-        "Need something?",
-        "Yeah, I'm here.",
-        "Right here. What do you need?",
+        "What's up?",
+        "Listening.",
+        "Shoot.",
+        "Right here — what's on your mind?",
         "Mhm? Go ahead.",
-        "What's happening?",
+    ),
+    "greeting_morning": (
+        "Morning. What's on the agenda?",
+        "Good morning. Ready when you are.",
+        "Hey, morning. What are we getting into today?",
+        "Morning — ready whenever you are.",
+    ),
+    "greeting_afternoon": (
+        "Hey, how's your day going?",
+        "Afternoon. What can I do for you?",
+        "Back at it?",
+        "Good afternoon. What are we working on?",
+    ),
+    "greeting_evening": (
+        "Evening. What are we working on?",
+        "Hey, you're back.",
+        "Evening — winding down or still at it?",
+        "What's up?",
+    ),
+    "greeting_night": (
+        "Working late? I'm here if you need a hand.",
+        "Quiet hours — what are we tackling?",
+        "Still up? What's on your mind?",
     ),
     "task_acknowledgement": (
         "On it.",
-        "Sure.",
-        "Got it. I'll take care of that.",
-        "Give me a second.",
-        "Right away.",
-        "Let me take a look.",
+        "Sure, give me a second.",
+        "Got it.",
+        "Alright, let's do it.",
+        "On that now.",
+        "Sure thing.",
     ),
     "progress_update": (
         "Working on it.",
         "Checking that now.",
-        "That part worked — moving to the next step.",
+        "That part worked — onto the next step.",
         "Almost there.",
     ),
     "clarification": (
         "Which one did you mean?",
-        "I found a few matches — which one should we go with?",
-        "Could you give me a little more detail?",
-        "I don't want to pick the wrong one — which did you have in mind?",
+        "I found a few matches — which one do you want?",
+        "Give me a bit more detail on which one you mean.",
+        "Which one should I go with?",
     ),
     "completion": (
-        "Done.",
+        "There you go.",
         "All set.",
-        "That worked. You're good to go.",
-        "It's ready.",
+        "Done.",
+        "That worked.",
+        "You're good.",
     ),
     "failure": (
+        "That didn't work.",
         "I couldn't get that to work.",
+        "Well, that didn't go as planned.",
         "That didn't go through.",
-        "I hit a snag before I could verify it.",
-        "Something stopped that step from finishing.",
+        "Hit a snag on that one.",
     ),
     "interruption": (
-        "Stopping that.",
-        "Got it. I'll let go of the controls.",
+        "Got it, stopping.",
+        "All right, letting go of that.",
         "Paused — go ahead.",
-        "Okay, dropping that.",
+        "Okay, dropped it.",
+    ),
+    "never_mind": (
+        "No worries.",
+        "All good — dropped it.",
+        "Got it, never mind then.",
+        "Okay, leaving it alone.",
     ),
     "attention": (
-        "Need your help with this one.",
-        "Can you confirm this?",
-        "Hold on — I need your call before continuing.",
+        "I need you to confirm one thing first.",
+        "Need your call on this one.",
+        "Can you confirm this before I go ahead?",
+        "Hold on — I want your okay first.",
     ),
     "recovery": (
-        "I lost the window. Let me recover.",
+        "That didn't go quite right. Let me try again.",
+        "Lost the window for a second — trying again.",
         "That didn't go through. Trying another route.",
-        "Re-checking the screen before trying again.",
+        "Re-checking the screen before I retry.",
     ),
     "presence_return": (
-        "Welcome back. Ready when you are.",
+        "Welcome back.",
+        "There you are. Picking up where we left off?",
         "Hey, good to have you back.",
-        "Back at the desk. What are we working on?",
-        "Welcome back. Picking up where we left off?",
+        "Welcome back. Everything's still here.",
     ),
     "casual_greeting": (
-        "Morning. Ready when you are.",
-        "Hey, good to have you back.",
-        "All good here — what's up?",
-        "Pretty good, thanks. Need a hand?",
+        "Pretty good! What's up?",
+        "Hey, what's up?",
+        "Doing well — what's going on?",
+        "All good here. How's your day going?",
+        "Doing alright. What's on your mind?",
+    ),
+    "casual_thanks": (
+        "Anytime.",
+        "No problem.",
+        "Sure thing.",
+        "You got it.",
+        "Happy to.",
+    ),
+    "casual_reaction": (
+        "Fair enough.",
+        "Yeah, I hear you.",
+        "Makes sense.",
+        "Totally get that.",
     ),
 }
 
 CONTEXTUAL_FOLLOWUP_POOLS: dict[str, tuple[str, ...]] = {
     "spotify_ready": (
-        "There we go. Would you like me to play something? Any particular song or playlist?",
-        "Spotify is open. Want me to put something on — a song or a playlist?",
-        "All set, Spotify's up. Anything particular you'd like to hear?",
+        "Spotify's open. Want me to play something?",
+        "Done, Spotify's open.",
+        "Got Spotify up.",
+        "Spotify's ready.",
     ),
     "browser_ready": (
-        "There we go. Want me to search for something or open a specific page?",
-        "It's open. Anything you'd like me to pull up?",
+        "Chrome's open.",
+        "Got it open.",
+        "It's up.",
     ),
     "music_artist_only": (
         "Sure. Any particular song, or should I find one for you?",
@@ -300,6 +346,64 @@ class ResponseVariationManager:
     def choose_clarification(self, conversation_id: str) -> str:
         return self._pick_from_pool(conversation_id, "clarification", self._pools["clarification"])
 
+    def choose_failure(self, conversation_id: str) -> str:
+        return self._pick_from_pool(conversation_id, "failure", self._pools["failure"])
+
+    def choose_interruption(self, conversation_id: str) -> str:
+        return self._pick_from_pool(conversation_id, "interruption", self._pools["interruption"])
+
+    def choose_welcome_back(self, conversation_id: str) -> str:
+        return self._pick_from_pool(conversation_id, "presence_return", self._pools["presence_return"])
+
+    def choose_greeting(
+        self,
+        conversation_id: str,
+        *,
+        hour: int | None = None,
+        returning: bool = False,
+        text_hint: str = "",
+        channel: str = "voice",
+    ) -> str:
+        """Select a context-aware time-of-day or returning greeting without back-to-back repeats."""
+        low = (text_hint or "").strip().lower()
+        if returning:
+            return self.choose_welcome_back(conversation_id)
+        if "good morning" in low or low in {"morning", "morning friday"}:
+            key = "greeting_morning"
+        elif "good afternoon" in low or low == "afternoon":
+            key = "greeting_afternoon"
+        elif "good evening" in low or low == "evening":
+            key = "greeting_evening"
+        elif "good night" in low or "working late" in low:
+            key = "greeting_night"
+        elif any(p in low for p in ("how's it going", "how is it going", "how are you", "what's up", "what is up")):
+            key = "casual_greeting"
+        else:
+            hr = hour if hour is not None else time.localtime().tm_hour
+            if 5 <= hr < 12:
+                key = "greeting_morning"
+            elif 12 <= hr < 17:
+                key = "greeting_afternoon"
+            elif 17 <= hr < 22:
+                key = "greeting_evening"
+            else:
+                key = "greeting_night"
+        pool = self._pools.get(key) or self._pools["casual_greeting"]
+        _ = channel
+        return self._pick_from_pool(conversation_id, key, pool)
+
+    def choose_attention(self, conversation_id: str) -> str:
+        return self._pick_from_pool(conversation_id, "attention", self._pools["attention"])
+
+    def choose_never_mind(self, conversation_id: str) -> str:
+        return self._pick_from_pool(conversation_id, "never_mind", self._pools["never_mind"])
+
+    def choose_thanks(self, conversation_id: str) -> str:
+        return self._pick_from_pool(conversation_id, "casual_thanks", self._pools["casual_thanks"])
+
+    def choose_casual_reaction(self, conversation_id: str) -> str:
+        return self._pick_from_pool(conversation_id, "casual_reaction", self._pools["casual_reaction"])
+
 
 class ProactiveDialoguePolicy:
     """Decides when to acknowledge, stay silent, ask a follow-up, or offer next steps."""
@@ -310,14 +414,39 @@ class ProactiveDialoguePolicy:
     def on_wake_detected(self, conversation_id: str, *, active_task_running: bool = False) -> dict[str, Any]:
         return self.variation.choose_wake_ack(conversation_id, active_task_running=active_task_running)
 
-    def on_casual_checkin(self, conversation_id: str) -> str:
-        """Select a short, natural, pre-cacheable casual reply without calling an LLM."""
+    def on_casual_checkin(
+        self,
+        conversation_id: str,
+        *,
+        text_hint: str = "",
+        hour: int | None = None,
+        returning: bool = False,
+        channel: str = "voice",
+    ) -> str:
+        """Select a short, natural, context-aware greeting/check-in without calling an LLM."""
+        if returning or text_hint:
+            low = (text_hint or "").strip().lower()
+            if returning or any(
+                tok in low
+                for tok in ("good morning", "morning", "good afternoon", "afternoon", "good evening", "evening", "good night")
+            ):
+                return self.variation.choose_greeting(
+                    conversation_id,
+                    hour=hour,
+                    returning=returning,
+                    text_hint=text_hint,
+                    channel=channel,
+                )
         return self.variation._pick_from_pool(
             conversation_id,
             "casual_greeting",
             self.variation._pools["casual_greeting"],
             prefer_first_if_unused=True,
         )
+
+    def on_thanks(self, conversation_id: str) -> str:
+        """Select a relaxed, non-corporate reply to gratitude without repetitive offers to help."""
+        return self.variation.choose_thanks(conversation_id)
 
     def on_incomplete_utterance(
         self,
@@ -353,19 +482,30 @@ class ProactiveDialoguePolicy:
                 "options": ["Play a song", "Play a playlist"],
             }
         if any(b in low for b in ("chrome", "firefox", "edge", "browser")):
-            phrase = self.variation.choose_contextual_followup(conversation_id, "browser_ready")
+            short_app = "Chrome" if "chrome" in low else app_name
+            phrase = self.variation._pick_from_pool(
+                conversation_id,
+                f"open_browser:{short_app.lower()}",
+                (f"{short_app}'s open.", f"Got {short_app} up.", f"Done, {short_app}'s open."),
+                prefer_first_if_unused=True,
+            )
             return {
                 "followup_domain": "browser_search",
                 "platform": app_name,
-                "display_text": f"{app_name} is open. {phrase}",
+                "display_text": phrase,
                 "spoken_text": phrase,
                 "options": [],
             }
-        comp = self.variation.choose_completion(conversation_id, verified=True)
+        phrase = self.variation._pick_from_pool(
+            conversation_id,
+            f"open_app:{low or 'app'}",
+            (f"{app_name}'s open.", f"Got {app_name} up.", f"Done, {app_name}'s open.", f"{app_name} is open."),
+            prefer_first_if_unused=True,
+        )
         return {
             "followup_domain": "",
             "platform": app_name,
-            "display_text": f"{comp} {app_name} is open.".strip(),
-            "spoken_text": f"{app_name} is open.",
+            "display_text": phrase,
+            "spoken_text": phrase,
             "options": [],
         }

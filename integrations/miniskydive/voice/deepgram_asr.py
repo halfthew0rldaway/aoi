@@ -145,6 +145,10 @@ class DeepgramNova3DaemonASR:
         with self._lock:
             return self._active
 
+    def active_session_id(self) -> str:
+        with self._lock:
+            return self._session_id
+
     def is_connected(self) -> bool:
         with self._lock:
             return self._connected
@@ -270,6 +274,7 @@ class DeepgramNova3DaemonASR:
             ep_ms = self._endpointing_ms
             lang = self._language
             terms = list(self._keyterms)
+            acc = self._acc
 
         params = build_deepgram_listen_params(
             language=lang,
@@ -298,7 +303,6 @@ class DeepgramNova3DaemonASR:
         first_partial_ms: float | None = None
         status = "completed"
         err_code: str | None = None
-        acc = self._acc
 
         try:
             async with websockets.connect(
@@ -309,13 +313,18 @@ class DeepgramNova3DaemonASR:
                 close_timeout=2.0,
             ) as ws:
                 conn_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+                should_abort_early = False
                 with self._lock:
-                    if stop_flag.is_set():
-                        await ws.close()
-                        return
-                    self._connecting = False
-                    self._connected = True
-                    self.stats.last_connect_ms = conn_ms
+                    if stop_flag.is_set() or self._session_id != session_id:
+                        should_abort_early = True
+                    else:
+                        self._connecting = False
+                        self._connected = True
+                        self.stats.last_connect_ms = conn_ms
+                if should_abort_early:
+                    # NEVER await network ws.close() while holding self._lock!
+                    await ws.close()
+                    return
 
                 self._dispatch(
                     {
@@ -351,14 +360,19 @@ class DeepgramNova3DaemonASR:
                             last_send = time.monotonic()
                         except Exception:
                             break
-                    try:
-                        await ws.send(json.dumps({"type": "CloseStream"}))
-                    except Exception:
-                        pass
+                    # On explicit cancel/Stop/mute, do NOT send CloseStream (which triggers
+                    # Deepgram to flush a stale final transcript after the user stopped!).
+                    if not cancel_flag.is_set():
+                        try:
+                            await ws.send(json.dumps({"type": "CloseStream"}))
+                        except Exception:
+                            pass
 
                 async def _receiver() -> None:
                     nonlocal dg_req_id, provider_dur_ms, first_partial_ms, final_chars
                     async for raw in ws:
+                        if stop_flag.is_set() or cancel_flag.is_set() or self._session_id != session_id:
+                            break
                         if isinstance(raw, bytes):
                             continue
                         try:
@@ -451,6 +465,43 @@ class DeepgramNova3DaemonASR:
                         await t_send
                     except (asyncio.CancelledError, Exception):
                         pass
+                    # Remote WS closed cleanly without raising while session was still active:
+                    # notify daemon immediately so it never stays silently stuck in listening!
+                    if not stop_flag.is_set() and not cancel_flag.is_set() and self._session_id == session_id:
+                        flushed = acc.flush_pending()
+                        if flushed and flushed.full_utterance:
+                            final_chars += len(flushed.full_utterance)
+                            self._dispatch(
+                                {
+                                    "type": "deepgram_final",
+                                    "provider": "deepgram_nova3",
+                                    "model": "nova-3",
+                                    "text": flushed.full_utterance,
+                                    "raw_text": flushed.raw_transcript,
+                                    "interim_text": "",
+                                    "finalized_segments": flushed.finalized_segments,
+                                    "speech_final": True,
+                                    "confidence": flushed.confidence,
+                                    "words": flushed.words,
+                                    "provider_metadata": flushed.provider_metadata,
+                                    "elapsed_ms": round((time.perf_counter() - t_start) * 1000.0, 1),
+                                    "session_id": session_id,
+                                }
+                            )
+                        status = "error"
+                        err_code = "unexpected_ws_close"
+                        self._last_error = "deepgram_stream_closed_unexpectedly"
+                        self.stats.last_error = self._last_error
+                        self._dispatch(
+                            {
+                                "type": "provider_disconnected",
+                                "provider": "deepgram_nova3",
+                                "error": self._last_error,
+                                "fallback_policy": get_deepgram_stt_fallback_policy(),
+                                "session_id": session_id,
+                            }
+                        )
+                        return
 
                 if not cancel_flag.is_set() and not stop_flag.is_set() and self._session_id == session_id:
                     flushed = acc.flush_pending()
@@ -496,9 +547,11 @@ class DeepgramNova3DaemonASR:
             calc_audio_ms = int(round((audio_bytes_sent / 32000.0) * 1000.0))
             eff_audio_ms = provider_dur_ms or calc_audio_ms
             with self._lock:
-                self._connected = False
-                self._connecting = False
+                # Only clear shared connection flags if this worker still owns the active session;
+                # prevents an older closing session from clobbering a freshly opened session!
                 if self._session_id == session_id:
+                    self._connected = False
+                    self._connecting = False
                     self._active = False
                 self.stats.sessions_closed += 1
                 if status == "cancelled":
@@ -523,28 +576,68 @@ class DeepgramNova3DaemonASR:
                 }
                 self.stats.recent_sessions.append(rec)
 
-            # Persist locally into canonical VoiceUsageLedger AND asynchronously notify AOI Bridge if configured
-            try:
-                VOICE_USAGE_LEDGER.record_stt_session(
-                    provider="deepgram_nova3",
-                    model_id="nova-3",
-                    project_id=get_deepgram_project_id(),
-                    language=lang,
-                    streaming=True,
-                    connection_duration_ms=total_conn_ms,
-                    audio_duration_ms=eff_audio_ms,
-                    transcript_chars=final_chars,
-                    first_partial_ms=first_partial_ms,
-                    latency_ms=total_conn_ms,
-                    status=status,
-                    error_code=err_code,
-                    provider_request_id=dg_req_id,
-                    session_id=session_id,
-                    surface="desktop_daemon",
-                )
-            except Exception:
-                pass
-            await self._report_usage_to_aoi(rec, lang)
+            # Persist usage & report to AOI off-thread so close_session never stalls wake rearming!
+            def _bg_persist_usage(rec_copy: dict[str, Any], lang_val: str) -> None:
+                try:
+                    VOICE_USAGE_LEDGER.record_stt_session(
+                        provider="deepgram_nova3",
+                        model_id="nova-3",
+                        project_id=str(rec_copy.get("project_id") or ""),
+                        language=lang_val,
+                        streaming=True,
+                        connection_duration_ms=float(rec_copy.get("connection_duration_ms") or 0.0),
+                        audio_duration_ms=int(rec_copy.get("audio_duration_ms") or 0),
+                        transcript_chars=int(rec_copy.get("transcript_chars") or 0),
+                        first_partial_ms=rec_copy.get("first_partial_ms"),
+                        latency_ms=float(rec_copy.get("connection_duration_ms") or 0.0),
+                        status=str(rec_copy.get("status") or "completed"),
+                        error_code=rec_copy.get("error_code"),
+                        provider_request_id=str(rec_copy.get("provider_request_id") or ""),
+                        session_id=str(rec_copy.get("session_id") or ""),
+                        surface="desktop_daemon",
+                    )
+                except Exception:
+                    pass
+                base = self._aoi_base_url
+                if not base:
+                    return
+                try:
+                    import httpx
+
+                    headers: dict[str, str] = {"Content-Type": "application/json"}
+                    if self._aoi_token:
+                        headers["Authorization"] = f"Bearer {self._aoi_token}"
+                    with httpx.Client(timeout=3.0) as client:
+                        client.post(
+                            f"{base}/api/voice/stt/usage",
+                            headers=headers,
+                            json={
+                                "provider": "deepgram_nova3",
+                                "model_id": "nova-3",
+                                "project_id": rec_copy.get("project_id") or "",
+                                "language": lang_val,
+                                "streaming": True,
+                                "connection_duration_ms": rec_copy.get("connection_duration_ms") or 0.0,
+                                "audio_duration_ms": rec_copy.get("audio_duration_ms") or 0,
+                                "transcript_chars": rec_copy.get("transcript_chars") or 0,
+                                "first_partial_ms": rec_copy.get("first_partial_ms"),
+                                "latency_ms": rec_copy.get("connection_duration_ms"),
+                                "status": rec_copy.get("status") or "completed",
+                                "error_code": rec_copy.get("error_code"),
+                                "provider_request_id": rec_copy.get("provider_request_id") or "",
+                                "session_id": rec_copy.get("session_id") or "",
+                                "surface": "desktop_daemon",
+                            },
+                        )
+                except Exception:
+                    pass
+
+            threading.Thread(
+                target=_bg_persist_usage,
+                args=(dict(rec), lang),
+                name="friday-dg-usage",
+                daemon=True,
+            ).start()
 
     async def _report_usage_to_aoi(self, rec: dict[str, Any], lang: str) -> None:
         base = self._aoi_base_url

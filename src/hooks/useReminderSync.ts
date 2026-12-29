@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 
 import { ApiAuthError, nexusApi } from "@/lib/api";
@@ -21,9 +22,6 @@ export const REMINDER_SYNC_DOM_EVENT = "aoi-reminders-synced";
 export const REMINDER_BROADCAST_CHANNEL = "aoi-reminder-notifications";
 const TAB_ID = `tab-${Math.random().toString(36).slice(2, 10)}`;
 const LS_DEDUP_KEY = "aoi.notif.osDedup.v1";
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export interface IncomingNotificationAlert {
   notificationId: string;

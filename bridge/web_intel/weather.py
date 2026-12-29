@@ -18,6 +18,9 @@ from web_intel.location_resolver import (
     KNOWN_LOCATIONS as _KNOWN_LOCATIONS,
     NOMINATIM_SEARCH,
     OPEN_METEO_GEOCODING,
+    _INDONESIA_HINT_RE,
+    _INTL_HINT_RE,
+    _PRECISE_LOCATION_MARKERS,
     parse_location_expression,
     resolve_location_structured,
     strip_admin_prefix as _strip_admin_prefix,
@@ -132,33 +135,6 @@ _WMO_CONDITIONS = {
     95: "Thunderstorm", 96: "Thunderstorm with slight hail", 97: "Heavy thunderstorm",
     99: "Thunderstorm with heavy hail",
 }
-
-_INDONESIAN_ADMIN_PREFIX_RE = re.compile(
-    r"^(?:kota|kabupaten|kab\.?|kecamatan|kec\.?|kelurahan|kel\.?|desa)\s+",
-    re.IGNORECASE,
-)
-_INDONESIA_HINT_RE = re.compile(
-    r"\b(?:indonesia|jabodetabek|jakarta|dki|jawa\s+(?:barat|tengah|timur)|banten|bekasi|depok|bogor|"
-    r"tangerang|cikarang|bandung|surabaya|semarang|yogyakarta|jogja|yogya|bali|denpasar|medan|makassar|"
-    r"palembang|malang|solo|surakarta|jayapura|ambon|manado|balikpapan|samarinda|pontianak|batam|pekanbaru)\b",
-    re.IGNORECASE,
-)
-_INTL_HINT_RE = re.compile(
-    r"\b(?:japan|tokyo|osaka|kyoto|singapore|malaysia|kuala\s+lumpur|thailand|bangkok|vietnam|korea|seoul|"
-    r"china|taiwan|usa|united\s+states|new\s+york|los\s+angeles|san\s+francisco|chicago|london|uk|"
-    r"united\s+kingdom|france|paris|germany|berlin|netherlands|amsterdam|australia|sydney|melbourne|canada|india|dubai)\b",
-    re.IGNORECASE,
-)
-_PRECISE_LOCATION_MARKERS = re.compile(
-    r"(?:\b(?:jalan|jl\.?|street|st\.?|road|rd\.?|avenue|ave\.?|gang|gg\.?|rt|rw|unit|apartment|apt\.?|house number)\b|"
-    r"\b\d{4,6}\b|@)",
-    re.IGNORECASE,
-)
-
-
-def _strip_admin_prefix(name: str) -> str:
-    stripped = _INDONESIAN_ADMIN_PREFIX_RE.sub("", " ".join(str(name or "").split())).strip()
-    return stripped or name
 
 
 def _format_utc_offset(offset_seconds: Any) -> str | None:

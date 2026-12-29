@@ -667,7 +667,11 @@ def build_router(ctx: AppContext) -> APIRouter:
         svc = TaskIntelligenceService(pocketdock_repository)
         res = await svc.get_due_reminders(window_minutes=window_minutes)
         if personal_os is not None and res.get("reminders"):
-            upos = UnifiedPersonalOS(pocketdock_repository=pocketdock_repository, personal_os=personal_os)
+            upos = UnifiedPersonalOS(
+                pocketdock_repository=pocketdock_repository,
+                personal_os=personal_os,
+                reminder_service=ctx.reminder_service,
+            )
             filtered = upos.filter_unacked_reminders(res["reminders"])
             # Exclude tasks whose canonical reminder was already acknowledged/cancelled/completed
             rem_svc = ctx.reminder_service
@@ -699,7 +703,11 @@ def build_router(ctx: AppContext) -> APIRouter:
         surface = str(payload.get("client_surface") or "desktop_notch").strip()
         if not dedup_key and not reminder_id:
             raise HTTPException(status_code=422, detail="dedup_key or reminder_id is required")
-        upos = UnifiedPersonalOS(pocketdock_repository=pocketdock_repository, personal_os=personal_os)
+        upos = UnifiedPersonalOS(
+            pocketdock_repository=pocketdock_repository,
+            personal_os=personal_os,
+            reminder_service=ctx.reminder_service,
+        )
         res = (
             upos.record_reminder_ack(dedup_key, task_id=task_id, surface=surface)
             if dedup_key

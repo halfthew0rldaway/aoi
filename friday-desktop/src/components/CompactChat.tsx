@@ -144,19 +144,42 @@ export function CompactChat({
   const listRef = React.useRef<HTMLDivElement>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const objectUrlsRef = React.useRef<Set<string>>(new Set());
+
+  const revokeAllObjectUrls = React.useCallback(() => {
+    for (const url of objectUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    objectUrlsRef.current.clear();
+  }, []);
+
+  React.useEffect(() => () => revokeAllObjectUrls(), [revokeAllObjectUrls]);
 
   const addFiles = React.useCallback((fileList: FileList | File[]) => {
     const incoming = Array.from(fileList).slice(0, 4);
     if (incoming.length === 0) return;
-    const mapped: ChatAttachment[] = incoming.map((file, idx) => ({
-      id: `att-${Date.now()}-${idx}`,
-      file,
-      name: file.name,
-      sizeKb: Math.max(1, Math.round(file.size / 1024)),
-      mime: file.type || "application/octet-stream",
-      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-    }));
-    setAttachments((prev) => [...prev, ...mapped].slice(0, 4));
+    const mapped: ChatAttachment[] = incoming.map((file, idx) => {
+      const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+      if (previewUrl) objectUrlsRef.current.add(previewUrl);
+      return {
+        id: `att-${Date.now()}-${idx}`,
+        file,
+        name: file.name,
+        sizeKb: Math.max(1, Math.round(file.size / 1024)),
+        mime: file.type || "application/octet-stream",
+        previewUrl,
+      };
+    });
+    setAttachments((prev) => {
+      const merged = [...prev, ...mapped];
+      for (const dropped of merged.slice(4)) {
+        if (dropped.previewUrl) {
+          URL.revokeObjectURL(dropped.previewUrl);
+          objectUrlsRef.current.delete(dropped.previewUrl);
+        }
+      }
+      return merged.slice(0, 4);
+    });
   }, []);
 
   const loadSharedThreads = React.useCallback(async (selectLatestIfEmpty = false) => {
@@ -446,6 +469,33 @@ export function CompactChat({
       }
 
       try {
+        if (routed.capabilityId === "local.quick_calc") {
+          const elapsed = Math.round(performance.now() - tStart);
+          setToolBadge(null);
+          onExpressionChange?.("happy");
+          setMessages((prev) => [
+            ...prev,
+            { role: "assistant", content: `${routed.result} (${elapsed}ms · Local)` },
+          ]);
+          return;
+        }
+        if (routed.capabilityId === "local.window_control") {
+          const wRes = await desktopBridge.desktopManageWindow({
+            action: routed.windowAction,
+            query: routed.targetApp,
+          });
+          const elapsed = Math.round(performance.now() - tStart);
+          setToolBadge(null);
+          onExpressionChange?.(wRes.ok ? "happy" : "curious");
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: "assistant",
+              content: `${wRes.message || (wRes.ok ? "Done." : "Couldn't adjust that window.")} (${elapsed}ms · Native Local)`,
+            },
+          ]);
+          return;
+        }
         if (routed.capabilityId === "local.adjust_volume") {
           const [curVol] = await desktopBridge.getSystemVolume();
           const next = Math.max(0, Math.min(100, Math.round(curVol + routed.delta)));
@@ -552,6 +602,7 @@ export function CompactChat({
   };
 
   const startNewChat = () => {
+    revokeAllObjectUrls();
     activeRequestRef.current = null;
     setStreaming(false);
     setToolBadge(null);
@@ -855,7 +906,13 @@ export function CompactChat({
               <button
                 type="button"
                 className="fd-att-rm"
-                onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                onClick={() => {
+                  if (att.previewUrl) {
+                    URL.revokeObjectURL(att.previewUrl);
+                    objectUrlsRef.current.delete(att.previewUrl);
+                  }
+                  setAttachments((prev) => prev.filter((x) => x.id !== att.id));
+                }}
                 aria-label="Remove attachment"
               >
                 <X size={10} />

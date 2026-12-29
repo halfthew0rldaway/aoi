@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   acceptCoordinatorEvent,
   shouldWebClientSpeakDialogue,
+  shouldWebCoordinatorRoute,
   type SyncEventGuardState,
 } from "../useConversationSync";
 
@@ -58,5 +59,26 @@ describe("Friday 3.0 Multi-Client Conversation Sync Guards", () => {
     };
     expect(shouldWebClientSpeakDialogue(webDialogue, "aoi-web-9", guard)).toBe(true);
     expect(shouldWebClientSpeakDialogue(webDialogue, "aoi-web-9", guard)).toBe(false);
+  });
+
+  it("routes everyday commands and contextual follow-ups consistently with Desktop", () => {
+    expect(shouldWebCoordinatorRoute("Open Spotify and play The 1975", false)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Take a note that I need to send the report tomorrow", false)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Find the note about the project", false)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Remind me tomorrow at 9am to call the client", false)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Continue what we were doing yesterday", false)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Make it smaller", false)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Go back", false)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Do it again", false)).toBe(true);
+
+    // Follow-up utterances while a task is live
+    expect(shouldWebCoordinatorRoute("Open the second result", true)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Something more upbeat", true)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Save it as project notes", true)).toBe(true);
+    expect(shouldWebCoordinatorRoute("Never mind", true)).toBe(true);
+
+    // Casual chat without active task stays on standard AOI chat stream
+    expect(shouldWebCoordinatorRoute("Hey Friday, how's it going?", false)).toBe(false);
+    expect(shouldWebCoordinatorRoute("I'm so tired today.", false)).toBe(false);
   });
 });

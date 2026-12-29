@@ -17,7 +17,9 @@ mod overlay_controller;
 mod quick_capture;
 mod quick_controls;
 mod settings;
+mod shelf_preview;
 mod voice_daemon;
+mod weather;
 mod win_native;
 mod workspace_monitor;
 
@@ -445,79 +447,14 @@ fn toggle_clipboard_pin(
     Ok(updated)
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LocalFilePreview {
-    size_bytes: u64,
-    data_url: Option<String>,
-}
-
 /// Strictly scoped metadata/thumbnail helper: only reads files currently present
 /// in the user's local clipboard history (never an arbitrary path reader).
 #[tauri::command]
 fn get_local_file_preview(
     state: State<'_, AppState>,
     path: String,
-) -> Result<Option<LocalFilePreview>, String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let allowed = state
-        .clipboard
-        .list()
-        .iter()
-        .any(|e| e.file_paths.iter().any(|p| p == trimmed));
-    if !allowed {
-        return Ok(None);
-    }
-    let p = std::path::Path::new(trimmed);
-    let meta = match std::fs::metadata(p) {
-        Ok(m) if m.is_file() => m,
-        _ => return Ok(None),
-    };
-    let size_bytes = meta.len();
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
-        "gif" => Some("image/gif"),
-        "bmp" => Some("image/bmp"),
-        "svg" => Some("image/svg+xml"),
-        "avif" => Some("image/avif"),
-        _ => None,
-    };
-    let data_url = if let Some(m) = mime {
-        if size_bytes <= 6 * 1024 * 1024 {
-            use base64::Engine as _;
-            std::fs::read(p)
-                .ok()
-                .map(|bytes| format!("data:{m};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    Ok(Some(LocalFilePreview { size_bytes, data_url }))
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ShelfMediaPreview {
-    ok: bool,
-    kind: String, // "image" | "video" | "audio" | "text" | "other"
-    mime_type: String,
-    size_bytes: u64,
-    data_url: Option<String>,
-    text_snippet: Option<String>,
-    too_large: bool,
-    error: Option<String>,
+) -> Result<Option<shelf_preview::LocalFilePreview>, String> {
+    shelf_preview::get_local_file_preview(&state.clipboard, &path)
 }
 
 /// Strictly scoped on-demand media preview loader for items currently on Shelf.
@@ -526,548 +463,34 @@ struct ShelfMediaPreview {
 fn get_shelf_media_preview(
     state: State<'_, AppState>,
     path: String,
-) -> ShelfMediaPreview {
-    let trimmed = path.trim();
-    let allowed = !trimmed.is_empty()
-        && state
-            .clipboard
-            .list()
-            .iter()
-            .any(|e| e.file_paths.iter().any(|p| p == trimmed));
-    if !allowed {
-        return ShelfMediaPreview {
-            ok: false,
-            kind: "other".to_string(),
-            mime_type: String::new(),
-            size_bytes: 0,
-            data_url: None,
-            text_snippet: None,
-            too_large: false,
-            error: Some("Item is not on the Shelf".to_string()),
-        };
-    }
-    let p = std::path::Path::new(trimmed);
-    let meta = match std::fs::metadata(p) {
-        Ok(m) => m,
-        Err(_) => {
-            return ShelfMediaPreview {
-                ok: false,
-                kind: "other".to_string(),
-                mime_type: String::new(),
-                size_bytes: 0,
-                data_url: None,
-                text_snippet: None,
-                too_large: false,
-                error: Some("Original file is missing".to_string()),
-            };
-        }
-    };
-    if !meta.is_file() {
-        return ShelfMediaPreview {
-            ok: true,
-            kind: "other".to_string(),
-            mime_type: "inode/directory".to_string(),
-            size_bytes: 0,
-            data_url: None,
-            text_snippet: None,
-            too_large: false,
-            error: None,
-        };
-    }
-    let size_bytes = meta.len();
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let (kind, mime, cap_bytes): (&str, &str, u64) = match ext.as_str() {
-        "png" => ("image", "image/png", 12 * 1024 * 1024),
-        "jpg" | "jpeg" => ("image", "image/jpeg", 12 * 1024 * 1024),
-        "webp" => ("image", "image/webp", 12 * 1024 * 1024),
-        "gif" => ("image", "image/gif", 12 * 1024 * 1024),
-        "bmp" => ("image", "image/bmp", 12 * 1024 * 1024),
-        "svg" => ("image", "image/svg+xml", 4 * 1024 * 1024),
-        "avif" => ("image", "image/avif", 12 * 1024 * 1024),
-        "mp4" | "m4v" => ("video", "video/mp4", 20 * 1024 * 1024),
-        "webm" => ("video", "video/webm", 20 * 1024 * 1024),
-        "mov" => ("video", "video/quicktime", 20 * 1024 * 1024),
-        "mp3" => ("audio", "audio/mpeg", 20 * 1024 * 1024),
-        "wav" => ("audio", "audio/wav", 20 * 1024 * 1024),
-        "ogg" => ("audio", "audio/ogg", 20 * 1024 * 1024),
-        "m4a" => ("audio", "audio/mp4", 20 * 1024 * 1024),
-        "flac" => ("audio", "audio/flac", 20 * 1024 * 1024),
-        "aac" => ("audio", "audio/aac", 20 * 1024 * 1024),
-        "md" | "txt" | "log" | "json" | "yaml" | "yml" | "toml" | "csv" | "xml"
-        | "ts" | "tsx" | "js" | "jsx" | "py" | "rs" | "css" | "html" | "sh" | "sql" | "go" => {
-            ("text", "text/plain", 4096)
-        }
-        _ => ("other", "application/octet-stream", 0),
-    };
-    if kind == "text" {
-        use std::io::Read as _;
-        let mut buf = Vec::with_capacity(4096);
-        let snippet = std::fs::File::open(p)
-            .ok()
-            .and_then(|f| f.take(4096).read_to_end(&mut buf).ok())
-            .map(|_| String::from_utf8_lossy(&buf).into_owned());
-        return ShelfMediaPreview {
-            ok: true,
-            kind: kind.to_string(),
-            mime_type: mime.to_string(),
-            size_bytes,
-            data_url: None,
-            text_snippet: snippet,
-            too_large: size_bytes > 4096,
-            error: None,
-        };
-    }
-    if matches!(kind, "image" | "video" | "audio") {
-        if size_bytes > cap_bytes {
-            return ShelfMediaPreview {
-                ok: true,
-                kind: kind.to_string(),
-                mime_type: mime.to_string(),
-                size_bytes,
-                data_url: None,
-                text_snippet: None,
-                too_large: true,
-                error: None,
-            };
-        }
-        use base64::Engine as _;
-        let data_url = std::fs::read(p)
-            .ok()
-            .map(|bytes| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
-        return ShelfMediaPreview {
-            ok: data_url.is_some(),
-            kind: kind.to_string(),
-            mime_type: mime.to_string(),
-            size_bytes,
-            data_url,
-            text_snippet: None,
-            too_large: false,
-            error: None,
-        };
-    }
-    ShelfMediaPreview {
-        ok: true,
-        kind: "other".to_string(),
-        mime_type: mime.to_string(),
-        size_bytes,
-        data_url: None,
-        text_snippet: None,
-        too_large: false,
-        error: None,
-    }
+) -> shelf_preview::ShelfMediaPreview {
+    shelf_preview::get_shelf_media_preview(&state.clipboard, &path)
 }
 
 /// Strictly allowlisted open-with-default-app helper for Shelf files/folders.
 #[tauri::command]
 fn open_shelf_path(state: State<'_, AppState>, path: String) -> Result<bool, String> {
-    let trimmed = path.trim();
-    let allowed = !trimmed.is_empty()
-        && state
-            .clipboard
-            .list()
-            .iter()
-            .any(|e| e.file_paths.iter().any(|p| p == trimmed));
-    if !allowed {
-        return Err("Item is not on the Shelf".to_string());
-    }
-    if !std::path::Path::new(trimmed).exists() {
-        return Err("Original file or folder is missing".to_string());
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("explorer")
-            .arg(trimmed)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Failed to open path: {e}"))?;
-        Ok(true)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = trimmed;
-        Err("Unsupported platform".to_string())
-    }
-}
-
-fn open_meteo_wmo_label(code: i64) -> &'static str {
-    match code {
-        0 => "Clear sky",
-        1 => "Mainly clear",
-        2 => "Partly cloudy",
-        3 => "Overcast",
-        45 | 48 => "Foggy",
-        51 | 53 | 55 | 56 | 57 => "Drizzle",
-        61 | 63 | 66 => "Rain",
-        65 | 67 | 82 => "Heavy rain",
-        71 | 73 | 75 | 77 | 85 | 86 => "Snow",
-        80 | 81 => "Rain showers",
-        95 | 96 | 99 => "Thunderstorm",
-        _ => "Cloudy",
-    }
+    shelf_preview::open_shelf_path(&state.clipboard, &path)
 }
 
 /// Free, no-key Open-Meteo 7-day daily forecast enrichment when the VPS payload omits `daily`.
 #[tauri::command]
 async fn fetch_open_meteo_daily(lat: f64, lon: f64) -> Result<Value, String> {
-    if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90.0 || lon.abs() > 180.0 {
-        return Err("Invalid coordinates".to_string());
-    }
-    let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,wind_speed_10m_max&timezone=auto&forecast_days=7&wind_speed_unit=kmh"
-    );
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("Open-Meteo HTTP {}", resp.status()));
-    }
-    let raw: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let d = raw.get("daily").ok_or_else(|| "Missing daily field".to_string())?;
-    let times = d.get("time").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let get_arr = |k: &str| d.get(k).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let codes = get_arr("weather_code");
-    let tmax = get_arr("temperature_2m_max");
-    let tmin = get_arr("temperature_2m_min");
-    let pop = get_arr("precipitation_probability_max");
-    let psum = get_arr("precipitation_sum");
-    let wmax = get_arr("wind_speed_10m_max");
-    let rises = get_arr("sunrise");
-    let sets = get_arr("sunset");
-    let mut rows: Vec<Value> = Vec::new();
-    for (i, t) in times.iter().take(7).enumerate() {
-        let Some(date_str) = t.as_str() else { continue };
-        let code = codes.get(i).and_then(|v| v.as_i64()).unwrap_or(3);
-        rows.push(serde_json::json!({
-            "date": date_str,
-            "weather_code": code,
-            "condition": open_meteo_wmo_label(code),
-            "temp_max_c": tmax.get(i).cloned().unwrap_or(Value::Null),
-            "temp_min_c": tmin.get(i).cloned().unwrap_or(Value::Null),
-            "precipitation_probability_max_pct": pop.get(i).cloned().unwrap_or(Value::Null),
-            "precipitation_sum_mm": psum.get(i).cloned().unwrap_or(Value::Null),
-            "wind_speed_max_kmh": wmax.get(i).cloned().unwrap_or(Value::Null),
-            "sunrise": rises.get(i).cloned().unwrap_or(Value::Null),
-            "sunset": sets.get(i).cloned().unwrap_or(Value::Null),
-        }));
-    }
-    Ok(serde_json::json!({
-        "ok": true,
-        "timezone": raw.get("timezone").cloned().unwrap_or(Value::Null),
-        "daily": rows
-    }))
+    weather::fetch_open_meteo_daily(lat, lon).await
 }
 
 /// Complete coordinate-accurate Open-Meteo current + 24h hourly + 7-day daily forecast.
 /// Used directly when AOI VPS is unreachable so multi-location Weather stays reliable offline from VPS.
 #[tauri::command]
 async fn fetch_open_meteo_forecast(lat: f64, lon: f64, label: Option<String>) -> Result<Value, String> {
-    if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90.0 || lon.abs() > 180.0 {
-        return Err("Invalid coordinates".to_string());
-    }
-    let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,visibility,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,wind_speed_10m_max&timezone=auto&forecast_days=7&wind_speed_unit=kmh"
-    );
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(7))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("Open-Meteo HTTP {}", resp.status()));
-    }
-    let raw: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let tz = raw
-        .get("timezone")
-        .and_then(|v| v.as_str())
-        .unwrap_or("UTC")
-        .to_string();
-    let utc_offset_sec = raw
-        .get("utc_offset_seconds")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    let offset_sign = if utc_offset_sec >= 0 { '+' } else { '-' };
-    let abs_off = utc_offset_sec.unsigned_abs();
-    let offset_str = format!("{offset_sign}{:02}:{:02}", abs_off / 3600, (abs_off % 3600) / 60);
-
-    let c = raw.get("current").cloned().unwrap_or(Value::Null);
-    let c_code = c.get("weather_code").and_then(|v| v.as_i64()).unwrap_or(3);
-    let h = raw.get("hourly").cloned().unwrap_or(Value::Null);
-    let h_times = h.get("time").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let h_arr = |k: &str| h.get(k).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let h_temps = h_arr("temperature_2m");
-    let h_pops = h_arr("precipitation_probability");
-    let h_precs = h_arr("precipitation");
-    let h_codes = h_arr("weather_code");
-    let h_winds = h_arr("wind_speed_10m");
-    let h_vis = h_arr("visibility");
-    let h_uv = h_arr("uv_index");
-
-    let mut hourly_rows: Vec<Value> = Vec::new();
-    for (i, t) in h_times.iter().take(48).enumerate() {
-        let Some(ts) = t.as_str() else { continue };
-        let code = h_codes.get(i).and_then(|v| v.as_i64()).unwrap_or(c_code);
-        let iso = if ts.contains('+') || ts.ends_with('Z') {
-            ts.to_string()
-        } else {
-            format!("{ts}:00{offset_str}")
-        };
-        hourly_rows.push(serde_json::json!({
-            "valid_at": iso,
-            "temperature_c": h_temps.get(i).cloned().unwrap_or(Value::Null),
-            "precipitation_probability_pct": h_pops.get(i).cloned().unwrap_or(Value::Null),
-            "precipitation_mm": h_precs.get(i).cloned().unwrap_or(Value::Null),
-            "weather_code": code,
-            "condition": open_meteo_wmo_label(code),
-            "wind_speed_kmh": h_winds.get(i).cloned().unwrap_or(Value::Null),
-            "visibility_m": h_vis.get(i).cloned().unwrap_or(Value::Null),
-            "uv_index": h_uv.get(i).cloned().unwrap_or(Value::Null),
-        }));
-    }
-
-    let d = raw.get("daily").cloned().unwrap_or(Value::Null);
-    let d_times = d.get("time").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let d_arr = |k: &str| d.get(k).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let d_codes = d_arr("weather_code");
-    let d_tmax = d_arr("temperature_2m_max");
-    let d_tmin = d_arr("temperature_2m_min");
-    let d_pop = d_arr("precipitation_probability_max");
-    let d_psum = d_arr("precipitation_sum");
-    let d_wmax = d_arr("wind_speed_10m_max");
-    let d_rise = d_arr("sunrise");
-    let d_set = d_arr("sunset");
-
-    let mut daily_rows: Vec<Value> = Vec::new();
-    for (i, t) in d_times.iter().take(7).enumerate() {
-        let Some(date_str) = t.as_str() else { continue };
-        let code = d_codes.get(i).and_then(|v| v.as_i64()).unwrap_or(3);
-        daily_rows.push(serde_json::json!({
-            "date": date_str,
-            "weather_code": code,
-            "condition": open_meteo_wmo_label(code),
-            "temp_max_c": d_tmax.get(i).cloned().unwrap_or(Value::Null),
-            "temp_min_c": d_tmin.get(i).cloned().unwrap_or(Value::Null),
-            "precipitation_probability_max_pct": d_pop.get(i).cloned().unwrap_or(Value::Null),
-            "precipitation_sum_mm": d_psum.get(i).cloned().unwrap_or(Value::Null),
-            "wind_speed_max_kmh": d_wmax.get(i).cloned().unwrap_or(Value::Null),
-            "sunrise": d_rise.get(i).cloned().unwrap_or(Value::Null),
-            "sunset": d_set.get(i).cloned().unwrap_or(Value::Null),
-        }));
-    }
-
-    // Grab current hour's UV / visibility if present
-    let cur_time_str = c.get("time").and_then(|v| v.as_str()).unwrap_or("");
-    let cur_hour_prefix = if cur_time_str.len() >= 13 { &cur_time_str[..13] } else { "" };
-    let cur_h_idx = if !cur_hour_prefix.is_empty() {
-        h_times.iter().position(|t| t.as_str().map(|s| s.starts_with(cur_hour_prefix)).unwrap_or(false))
-    } else {
-        None
-    };
-    let cur_uv = cur_h_idx.and_then(|i| h_uv.get(i)).cloned().unwrap_or(Value::Null);
-    let cur_vis = cur_h_idx.and_then(|i| h_vis.get(i)).cloned().unwrap_or(Value::Null);
-    let cur_pop = cur_h_idx.and_then(|i| h_pops.get(i)).cloned().unwrap_or(Value::Null);
-
-    let safe_label = label
-        .unwrap_or_else(|| format!("{lat:.3}, {lon:.3}"))
-        .trim()
-        .to_string();
-
-    Ok(serde_json::json!({
-        "ok": true,
-        "provider_source": "Open-Meteo",
-        "location": {
-            "name": safe_label,
-            "display": safe_label,
-            "latitude": lat,
-            "longitude": lon,
-            "timezone": tz,
-        },
-        "current": {
-            "temperature_c": c.get("temperature_2m").cloned().unwrap_or(Value::Null),
-            "apparent_temperature_c": c.get("apparent_temperature").cloned().unwrap_or(Value::Null),
-            "humidity_pct": c.get("relative_humidity_2m").cloned().unwrap_or(Value::Null),
-            "wind_speed_kmh": c.get("wind_speed_10m").cloned().unwrap_or(Value::Null),
-            "wind_direction_deg": c.get("wind_direction_10m").cloned().unwrap_or(Value::Null),
-            "precipitation_mm": c.get("precipitation").cloned().unwrap_or(Value::Null),
-            "precipitation_probability_pct": cur_pop,
-            "uv_index": cur_uv,
-            "visibility_m": cur_vis,
-            "weather_code": c_code,
-            "condition": open_meteo_wmo_label(c_code),
-        },
-        "providers": {
-            "open_meteo": {
-                "ok": true,
-                "timezone": tz,
-                "utc_offset_seconds": utc_offset_sec,
-            }
-        },
-        "hourly": hourly_rows,
-        "daily": daily_rows,
-        "warnings": { "ok": false, "alerts": [] }
-    }))
+    weather::fetch_open_meteo_forecast(lat, lon, label).await
 }
 
 /// Geocode cities, districts, neighborhoods, or addresses into validated coordinates.
 /// Combines Open-Meteo Geocoding (fast cities/timezones) with OSM Nominatim (districts/streets/estates).
 #[tauri::command]
 async fn geocode_weather_location(query: String) -> Result<Vec<Value>, String> {
-    let clean = query.trim();
-    if clean.is_empty() || clean.len() > 160 {
-        return Ok(Vec::new());
-    }
-    // Support direct "lat, lon" input
-    let parts: Vec<&str> = clean.split(',').map(|s| s.trim()).collect();
-    if parts.len() == 2 {
-        if let (Ok(lat), Ok(lon)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
-            if lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0 {
-                return Ok(vec![serde_json::json!({
-                    "name": format!("{lat:.4}, {lon:.4}"),
-                    "subtitle": format!("{lat:.4}°, {lon:.4}°"),
-                    "display": format!("Coordinates ({lat:.4}°, {lon:.4}°)"),
-                    "latitude": lat,
-                    "longitude": lon,
-                    "source": "coordinates"
-                })]);
-            }
-        }
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent("FridayDesktop/0.1 (weather-location-search)")
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let mut out: Vec<Value> = Vec::new();
-    let mut seen: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
-
-    // 1. Open-Meteo Geocoding (great for cities, regions, and accurate IANA timezone)
-    let om_res = client
-        .get("https://geocoding-api.open-meteo.com/v1/search")
-        .query(&[("name", clean), ("count", "6"), ("language", "en"), ("format", "json")])
-        .send()
-        .await;
-    if let Ok(resp) = om_res {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<Value>().await {
-                if let Some(items) = json.get("results").and_then(|v| v.as_array()) {
-                    for it in items {
-                        let Some(lat) = it.get("latitude").and_then(|v| v.as_f64()) else { continue };
-                        let Some(lon) = it.get("longitude").and_then(|v| v.as_f64()) else { continue };
-                        if !lat.is_finite() || !lon.is_finite() { continue; }
-                        let key = ((lat * 50.0).round() as i64, (lon * 50.0).round() as i64);
-                        if !seen.insert(key) { continue; }
-                        let name = it.get("name").and_then(|v| v.as_str()).unwrap_or(clean);
-                        let admin1 = it.get("admin1").and_then(|v| v.as_str()).unwrap_or("");
-                        let admin2 = it.get("admin2").and_then(|v| v.as_str()).unwrap_or("");
-                        let country = it.get("country").and_then(|v| v.as_str()).unwrap_or("");
-                        let tz = it.get("timezone").and_then(|v| v.as_str());
-                        let sub_parts: Vec<&str> = [admin2, admin1, country]
-                            .into_iter()
-                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(name))
-                            .collect();
-                        let subtitle = if sub_parts.is_empty() {
-                            name.to_string()
-                        } else {
-                            format!("{name}, {}", sub_parts.iter().take(2).copied().collect::<Vec<_>>().join(", "))
-                        };
-                        let display = if sub_parts.is_empty() {
-                            name.to_string()
-                        } else {
-                            format!("{name}, {}", sub_parts.join(", "))
-                        };
-                        out.push(serde_json::json!({
-                            "name": name,
-                            "subtitle": subtitle,
-                            "display": display,
-                            "country": country,
-                            "admin1": admin1,
-                            "latitude": (lat * 10000.0).round() / 10000.0,
-                            "longitude": (lon * 10000.0).round() / 10000.0,
-                            "timezone": tz,
-                            "source": "open_meteo"
-                        }));
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. OSM Nominatim (essential for Indonesian kelurahan, kecamatan, streets, & residential estates)
-    if out.len() < 5 || clean.contains(',') || clean.split_whitespace().count() >= 2 {
-        let nom_res = client
-            .get("https://nominatim.openstreetmap.org/search")
-            .query(&[("q", clean), ("format", "jsonv2"), ("addressdetails", "1"), ("limit", "5")])
-            .send()
-            .await;
-        if let Ok(resp) = nom_res {
-            if resp.status().is_success() {
-                if let Ok(items) = resp.json::<Vec<Value>>().await {
-                    for it in items {
-                        let lat = it.get("lat").and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok());
-                        let lon = it.get("lon").and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok());
-                        let (Some(lat), Some(lon)) = (lat, lon) else { continue };
-                        if !lat.is_finite() || !lon.is_finite() { continue; }
-                        let key = ((lat * 50.0).round() as i64, (lon * 50.0).round() as i64);
-                        if !seen.insert(key) { continue; }
-                        let disp = it.get("display_name").and_then(|v| v.as_str()).unwrap_or(clean);
-                        let addr = it.get("address").cloned().unwrap_or(Value::Null);
-                        let pick = |keys: &[&str]| -> String {
-                            for k in keys {
-                                if let Some(s) = addr.get(*k).and_then(|v| v.as_str()) {
-                                    if !s.trim().is_empty() { return s.trim().to_string(); }
-                                }
-                            }
-                            String::new()
-                        };
-                        let name = {
-                            let n = it.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-                            if !n.is_empty() {
-                                n.to_string()
-                            } else {
-                                let p = pick(&["suburb", "village", "neighbourhood", "city_district", "town", "city"]);
-                                if !p.is_empty() { p } else { disp.split(',').next().unwrap_or(clean).trim().to_string() }
-                            }
-                        };
-                        let district = pick(&["city_district", "suburb", "village", "town", "city", "county"]);
-                        let state = pick(&["state", "region"]);
-                        let country = pick(&["country"]);
-                        let sub_parts: Vec<String> = [name.clone(), district.clone(), state.clone()]
-                            .into_iter()
-                            .filter(|s| !s.is_empty())
-                            .fold(Vec::new(), |mut acc, s| {
-                                if !acc.iter().any(|x: &String| x.eq_ignore_ascii_case(&s)) {
-                                    acc.push(s);
-                                }
-                                acc
-                            });
-                        let subtitle = sub_parts.into_iter().take(2).collect::<Vec<_>>().join(", ");
-                        out.push(serde_json::json!({
-                            "name": name,
-                            "subtitle": if subtitle.is_empty() { name.clone() } else { subtitle },
-                            "display": disp,
-                            "country": country,
-                            "admin1": state,
-                            "latitude": (lat * 10000.0).round() / 10000.0,
-                            "longitude": (lon * 10000.0).round() / 10000.0,
-                            "source": "nominatim"
-                        }));
-                    }
-                }
-            }
-        }
-    }
-
-    out.truncate(8);
-    Ok(out)
+    weather::geocode_weather_location(query).await
 }
 
 #[tauri::command]
@@ -2336,6 +1759,7 @@ async fn local_spotify_play(
                 playback_dispatch_result: Some("rejected".to_string()),
                 gsmtc_verification_result: None,
                 needs_ocr_fallback: false,
+                failed_stage: Some("invalid_uri".to_string()),
                 total_ms: t0.elapsed().as_millis() as u64,
             });
         }
@@ -2346,7 +1770,12 @@ async fn local_spotify_play(
     if !is_search_only
         && pre_media.available
         && pre_media.playing
-        && desktop_automation::matches_spotify_media(&clean_q, &pre_media.title, &pre_media.artist)
+        && desktop_automation::matches_spotify_media_with_selection(
+            &clean_q,
+            &pre_media.title,
+            &pre_media.artist,
+            selected_title.as_deref(),
+        )
     {
         return Ok(desktop_automation::SpotifyPlayResult {
             ok: true,
@@ -2373,13 +1802,14 @@ async fn local_spotify_play(
             playback_dispatch_result: Some("skipped_already_playing".to_string()),
             gsmtc_verification_result: Some("matched_playing".to_string()),
             needs_ocr_fallback: false,
+            failed_stage: None,
             total_ms: t0.elapsed().as_millis() as u64,
         });
     }
 
     // Native Spotify desktop path (ZERO browser fallback):
     // Prefer direct native spotify:track/album/artist/playlist URI when explicitly selected,
-    // otherwise operate Spotify's own search input via UI Automation + physical typing.
+    // otherwise operate Spotify's own search input via in-process UI Automation + native input.
     let execution_method: String;
     let mut window_identity: Option<String> = None;
     let mut candidates: Vec<desktop_automation::SpotifyTrackCandidate> = Vec::new();
@@ -2409,6 +1839,7 @@ async fn local_spotify_play(
                 playback_dispatch_result: Some("uri_open_failed".to_string()),
                 gsmtc_verification_result: None,
                 needs_ocr_fallback: false,
+                failed_stage: Some("uri_open_failed".to_string()),
                 total_ms: t0.elapsed().as_millis() as u64,
             });
         }
@@ -2440,10 +1871,10 @@ async fn local_spotify_play(
                 playback_dispatch_result: Some("spotify_unavailable".to_string()),
                 gsmtc_verification_result: None,
                 needs_ocr_fallback: false,
+                failed_stage: Some("spotify_not_installed".to_string()),
                 total_ms: t0.elapsed().as_millis() as u64,
             });
         }
-        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
         let q_clone = clean_q.clone();
         let art_clone = artist.clone();
         let trk_clone = track_hint.clone();
@@ -2488,6 +1919,7 @@ async fn local_spotify_play(
                 )),
                 gsmtc_verification_result: None,
                 needs_ocr_fallback,
+                failed_stage: ui_res.failed_stage.or_else(|| Some("window_not_found".to_string())),
                 total_ms: t0.elapsed().as_millis() as u64,
             });
         }
@@ -2521,40 +1953,75 @@ async fn local_spotify_play(
                 )),
                 gsmtc_verification_result: None,
                 needs_ocr_fallback,
+                failed_stage: if ui_res.typed_query || has_cands { None } else { ui_res.failed_stage },
                 total_ms: t0.elapsed().as_millis() as u64,
             });
         }
 
-        if ui_res.played_label.is_none() && candidates.len() > 1 {
-            let (_, ranked, decision) = desktop_automation::select_spotify_candidate(
-                &clean_q,
-                artist.as_deref(),
-                selected_title.as_deref().or(track_hint.as_deref()),
-                &candidates,
-            );
-            if decision == "ambiguous" {
-                return Ok(desktop_automation::SpotifyPlayResult {
-                    ok: true,
-                    opened_in_app: true,
-                    playback_verified: false,
-                    status: "awaiting_selection".to_string(),
-                    message: "Found multiple matches in Spotify. Which version do you want?".to_string(),
-                    uri: valid_uri,
-                    observed_title: None,
-                    observed_artist: None,
-                    window_identity,
-                    search_query: Some(clean_q),
-                    execution_method,
-                    candidates: ranked,
-                    selected_track: None,
-                    playback_state: "awaiting_selection".to_string(),
-                    playback_dispatch_result: Some("ambiguous_candidates".to_string()),
-                    gsmtc_verification_result: None,
-                    needs_ocr_fallback: false,
-                    total_ms: t0.elapsed().as_millis() as u64,
-                });
-            }
+        if ui_res.stage_reached == "awaiting_selection" && !candidates.is_empty() {
+            return Ok(desktop_automation::SpotifyPlayResult {
+                ok: true,
+                opened_in_app: true,
+                playback_verified: false,
+                status: "awaiting_selection".to_string(),
+                message: "Found multiple matches in Spotify. Which version do you want?".to_string(),
+                uri: valid_uri,
+                observed_title: None,
+                observed_artist: None,
+                window_identity,
+                search_query: Some(clean_q),
+                execution_method,
+                candidates,
+                selected_track: None,
+                playback_state: "awaiting_selection".to_string(),
+                playback_dispatch_result: Some("ambiguous_candidates".to_string()),
+                gsmtc_verification_result: None,
+                needs_ocr_fallback: false,
+                failed_stage: None,
+                total_ms: t0.elapsed().as_millis() as u64,
+            });
         }
+
+        // Honest failure gate: if play was NEVER invoked (focus denied, search input missing,
+        // no matching candidate, or invoke failed), return an explicit failed stage immediately
+        // instead of falling through to a misleading "playback_dispatched" ("Unconfirmed")!
+        if trigger && ui_res.played_label.is_none() {
+            let stage = ui_res
+                .failed_stage
+                .clone()
+                .unwrap_or_else(|| ui_res.detail.clone());
+            let friendly_msg = match stage.as_str() {
+                "spotify_focus_denied" => "Spotify is open, but Windows blocked bringing it to the front.".to_string(),
+                "search_input_not_found" => "I opened Spotify, but couldn't reach its search bar.".to_string(),
+                "no_uia_search_results" | "no_matching_candidate" => {
+                    format!("I searched Spotify for {clean_q}, but didn't find a playable matching track.")
+                }
+                "cancelled" => "Cancelled Spotify playback.".to_string(),
+                _ => format!("I couldn't start {clean_q} in Spotify ({stage})."),
+            };
+            return Ok(desktop_automation::SpotifyPlayResult {
+                ok: false,
+                opened_in_app: true,
+                playback_verified: false,
+                status: if stage == "cancelled" { "cancelled".to_string() } else { "failed".to_string() },
+                message: friendly_msg,
+                uri: valid_uri,
+                observed_title: None,
+                observed_artist: None,
+                window_identity,
+                search_query: Some(clean_q),
+                execution_method,
+                candidates,
+                selected_track: None,
+                playback_state: "failed".to_string(),
+                playback_dispatch_result: Some(ui_res.detail),
+                gsmtc_verification_result: None,
+                needs_ocr_fallback,
+                failed_stage: Some(stage),
+                total_ms: t0.elapsed().as_millis() as u64,
+            });
+        }
+
         selected_track = if ui_res.played_label.is_some() {
             candidates.first().cloned()
         } else {
@@ -2563,17 +2030,24 @@ async fn local_spotify_play(
         dispatch_result = Some(ui_res.played_label.unwrap_or_else(|| ui_res.detail));
     }
 
-    // Bounded GSMTC verification polling (up to 8 checks over ~3.6s, returning immediately on match)
-    // to absorb Spotify buffering and delayed media-session updates without slowing fast starts.
+    // Bounded GSMTC verification polling (up to 10 checks over ~3.5s, returning immediately on match)
+    // using selected_title / selected_track.title so clarified versions verify cleanly.
+    let expected_sel = selected_title
+        .as_deref()
+        .or_else(|| selected_track.as_ref().map(|t| t.title.as_str()));
     let mut media = pre_media;
     let mut playback_verified = false;
-    for _ in 0..8 {
-        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+    for _ in 0..10 {
+        if window_manager::is_active_input_lease_cancelled() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
         media = win_native::query_native_media_state(Some("Spotify"));
-        let matches_track = desktop_automation::matches_spotify_media(
+        let matches_track = desktop_automation::matches_spotify_media_with_selection(
             &clean_q,
             &media.title,
             &media.artist,
+            expected_sel,
         );
         if media.available && media.playing && matches_track {
             playback_verified = true;
@@ -2611,11 +2085,11 @@ async fn local_spotify_play(
             "playback_dispatched".to_string()
         },
         message: if playback_verified {
-            format!("Playing {clean_q} on Spotify.")
+            format!("Playing {} on Spotify.", if media.title.is_empty() { clean_q.as_str() } else { media.title.as_str() })
         } else if media.available && media.playing {
             format!("Spotify is playing {}, not {clean_q}.", media.title)
         } else {
-            "Spotify received the request, but I couldn't confirm playback.".to_string()
+            "Spotify received the play command, but I couldn't confirm playback via Windows media state.".to_string()
         },
         uri: valid_uri,
         observed_title: if media.title.is_empty() { None } else { Some(media.title) },
@@ -2629,7 +2103,27 @@ async fn local_spotify_play(
         playback_dispatch_result: dispatch_result,
         gsmtc_verification_result: Some(gsmtc_summary),
         needs_ocr_fallback,
+        failed_stage: if playback_verified { None } else { Some("gsmtc_unconfirmed".to_string()) },
         total_ms: t0.elapsed().as_millis() as u64,
+    })
+}
+
+#[tauri::command]
+async fn local_browser_hotkey(
+    target_app: String,
+    keys: Vec<String>,
+) -> desktop_automation::DesktopAutoResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop_automation::run_browser_hotkey(&target_app, &keys)
+    })
+    .await
+    .unwrap_or_else(|e| desktop_automation::DesktopAutoResult {
+        ok: false,
+        verified: false,
+        status: "failed".to_string(),
+        message: format!("Browser hotkey worker failed: {e}"),
+        target_window: None,
+        total_ms: 0,
     })
 }
 
@@ -3778,7 +3272,7 @@ pub fn run() {
                 let mut interval = tokio::time::interval(std::time::Duration::from_millis(1500));
                 loop {
                     interval.tick().await;
-                    let (enabled, policy, fg_exe) = match cb_handle.try_state::<AppState>() {
+                    let (enabled, policy) = match cb_handle.try_state::<AppState>() {
                         Some(st) => {
                             let cfg = st.settings.lock().unwrap();
                             let fg = st.overlay.get_state().foreground_exe;
@@ -3790,13 +3284,12 @@ pub fn run() {
                                 retention_days: cfg.clipboard_retention_days,
                                 skip_sensitive: cfg.clipboard_skip_sensitive,
                                 excluded_apps: cfg.clipboard_excluded_apps.clone(),
-                                foreground_exe: fg.clone(),
+                                foreground_exe: fg,
                             };
-                            (enabled, policy, fg)
+                            (enabled, policy)
                         }
                         None => continue,
                     };
-                    let _ = fg_exe;
                     if !enabled {
                         continue;
                     }
@@ -4196,7 +3689,6 @@ pub fn run() {
 
             // 8. Global Hotkeys: Alt+Space (Summon), Alt+V (Voice Push-to-Talk), Ctrl+Alt+G (Game Mode)
             let hk_handle = app.handle().clone();
-            let _hk_unused = ();
             spawn_global_hotkey_listener(move |action| {
                 let enabled = hk_handle
                     .try_state::<AppState>()
@@ -4304,6 +3796,7 @@ pub fn run() {
                 let sup_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let mut last_cfg_fp = String::new();
+                    let mut last_boot_id = String::new();
                     let mut last_pause: Option<(bool, String)> = None;
                     let mut last_mute: Option<bool> = None;
                     let mut consecutive_failures: u32 = 0;
@@ -4343,8 +3836,13 @@ pub fn run() {
                                     consecutive_failures = consecutive_failures.saturating_add(1);
                                     let should_spawn = first_cycle
                                         || (h_now.reachable && !healthy)
-                                        || consecutive_failures >= 3;
+                                        || consecutive_failures >= 2;
                                     if should_spawn && tokio::time::Instant::now() >= next_restart_allowed {
+                                        // Always clear cached push fingerprints before respawn so a slow-booting
+                                        // daemon (>3s) NEVER misses /config, /privacy-pause, or /mute!
+                                        last_cfg_fp.clear();
+                                        last_pause = None;
+                                        last_mute = None;
                                         let started = st
                                             .voice_daemon
                                             .ensure_started_and_fresh(
@@ -4360,9 +3858,6 @@ pub fn run() {
                                                     h_now = h2;
                                                     consecutive_failures = 0;
                                                     restart_backoff_s = 2;
-                                                    last_cfg_fp.clear();
-                                                    last_pause = None;
-                                                    last_mute = None;
                                                     break;
                                                 }
                                                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -4379,7 +3874,14 @@ pub fn run() {
                                 }
 
                                 // Sync saved settings & centralized privacy/mute policy whenever changed
+                                // OR whenever the daemon restarted with a new daemon_boot_id!
                                 if is_daemon_health_current(&h_now) {
+                                    if !h_now.daemon_boot_id.is_empty() && h_now.daemon_boot_id != last_boot_id {
+                                        last_boot_id = h_now.daemon_boot_id.clone();
+                                        last_cfg_fp.clear();
+                                        last_pause = None;
+                                        last_mute = None;
+                                    }
                                     let cfg_fp = format!(
                                         "{}|{}|{}|{}|{:.2}|{}|{}|{:.2}|{:.1}|{}|{}|{}",
                                         cfg.wake_word_enabled,
@@ -4601,6 +4103,7 @@ pub fn run() {
             local_list_registered_protocols,
             local_word_action,
             local_spotify_play,
+            local_browser_hotkey,
             local_desktop_focus_window,
             local_desktop_type_text,
             open_desktop_workspace,

@@ -40,7 +40,23 @@ export type VoiceClockMark =
   | "cancelRequested"
   | "cancelAudioStopped"
   | "cancelCompleted"
+  | "bargeInSpeechOnset"
+  | "bargeInVadDetected"
+  | "bargeInTtsCancelStart"
+  | "bargeInAudioSilent"
+  | "bargeInListeningReady"
   | "turnComplete";
+
+export interface BargeInLatencyMetrics {
+  utteranceId: string;
+  responseId: string | null;
+  via: string;
+  speechOnsetToVadMs: number | null;
+  vadToTtsCancelMs: number | null;
+  ttsCancelToSilenceMs: number | null;
+  speechOnsetToListeningMs: number | null;
+  recordedAtMonoMs: number;
+}
 
 export interface SixClockDurations {
   observationMs: number | null;
@@ -122,6 +138,8 @@ export class VoiceTurnClock {
   private route: VoiceTurnSummary["route"] = "llm_planner";
   private usedFallback = false;
   private maxChunkGapMs: number | null = null;
+  private utteranceId: string | undefined = undefined;
+  private responseId: string | undefined = undefined;
   private finalized = false;
 
   constructor(
@@ -158,6 +176,8 @@ export class VoiceTurnClock {
     device?: string;
     route?: VoiceTurnSummary["route"];
     usedFallback?: boolean;
+    utteranceId?: string;
+    responseId?: string;
   }): void {
     if (meta.provider) this.provider = meta.provider;
     if (meta.ttsProvider) this.ttsProvider = meta.ttsProvider;
@@ -165,6 +185,16 @@ export class VoiceTurnClock {
     if (meta.device) this.device = meta.device;
     if (meta.route) this.route = meta.route;
     if (typeof meta.usedFallback === "boolean") this.usedFallback = meta.usedFallback;
+    if (meta.utteranceId) this.utteranceId = meta.utteranceId;
+    if (meta.responseId) this.responseId = meta.responseId;
+  }
+
+  public getCorrelation(): { turnId: string; utteranceId?: string; responseId?: string } {
+    return {
+      turnId: this.turnId,
+      utteranceId: this.utteranceId,
+      responseId: this.responseId,
+    };
   }
 
   public computeClocks(): SixClockDurations {

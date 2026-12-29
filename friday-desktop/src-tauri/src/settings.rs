@@ -815,7 +815,8 @@ impl Default for DesktopSettings {
     }
 }
 
-fn config_file_path() -> PathBuf {
+/// Canonical per-user Friday Desktop data directory (`%APPDATA%\friday-desktop` on Windows).
+pub fn friday_app_data_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
@@ -825,7 +826,11 @@ fn config_file_path() -> PathBuf {
         .map(|h| PathBuf::from(h).join(".config"))
         .unwrap_or_else(|_| PathBuf::from("."));
 
-    base.join("friday-desktop").join("settings.json")
+    base.join("friday-desktop")
+}
+
+fn config_file_path() -> PathBuf {
+    friday_app_data_dir().join("settings.json")
 }
 
 pub fn load_settings() -> DesktopSettings {

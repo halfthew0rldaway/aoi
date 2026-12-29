@@ -208,7 +208,7 @@ class ConditionalAutomationEngine:
                     """
                     CREATE TABLE IF NOT EXISTS pos_conditional_rules (
                         id TEXT PRIMARY KEY,
-                        task_id TEXT NOT NULL,
+                        task_id TEXT NOT NULL DEFAULT '',
                         trigger_type TEXT NOT NULL DEFAULT 'deadline_incomplete',
                         evaluate_at_ms INTEGER NOT NULL,
                         action_type TEXT NOT NULL DEFAULT 'remind',

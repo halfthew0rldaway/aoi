@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 import { Activity, ArrowUpRight, Calendar, Compass, Layers, Radar, RefreshCw, Sliders } from "lucide-react";
 
@@ -54,9 +55,6 @@ export interface SituationViewProps {
   onOpenIntel?: () => void;
   onAskFriday?: import("@/types/nexus").AskFriday;
 }
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export function SituationView({
   calendarTarget,

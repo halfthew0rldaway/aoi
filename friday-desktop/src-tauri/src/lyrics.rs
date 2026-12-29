@@ -3,7 +3,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static LYRICS_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+
+fn lyrics_http_client() -> &'static Client {
+    LYRICS_HTTP_CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
+            .user_agent("FridayDesktop/0.2.0 (https://github.com/halfthew0rldaway/aoi)")
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,16 +55,7 @@ fn now_sec() -> u64 {
 }
 
 fn cache_path() -> PathBuf {
-    #[cfg(windows)]
-    let base = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    #[cfg(not(windows))]
-    let base = std::env::var("HOME")
-        .map(|h| PathBuf::from(h).join(".config"))
-        .unwrap_or_else(|_| PathBuf::from("."));
-
-    base.join("friday-desktop").join("lyrics_cache.json")
+    crate::settings::friday_app_data_dir().join("lyrics_cache.json")
 }
 
 fn load_cache() -> HashMap<String, LyricsResult> {
@@ -112,11 +117,7 @@ pub async fn fetch_lyrics(
         }
     }
 
-    let client = Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent("FridayDesktop/0.2.0 (https://github.com/halfthew0rldaway/aoi)")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = lyrics_http_client();
 
     // 1. Exact lookup via /api/get (matches track, artist, album, duration to avoid wrong versions)
     let mut params: Vec<(&str, String)> = vec![

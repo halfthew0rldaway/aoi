@@ -231,7 +231,9 @@ export class AdaptiveAudioCapture {
   private ctx: AudioContext | null = null;
   private processor: ScriptProcessorNode | null = null;
   private safetyTimer: number | null = null;
+  private frameStallTimer: number | null = null;
   private active = false;
+  private startGen = 0;
   private mode: VoiceCaptureMode = "command";
   private profile: EndpointingProfile = VOICE_ENDPOINTING_PROFILES.command;
 
@@ -307,8 +309,9 @@ export class AdaptiveAudioCapture {
 
   public async start(options: AudioCaptureOptions = {}): Promise<void> {
     this.stop(false);
+    const myStartGen = ++this.startGen;
     if (!navigator.mediaDevices?.getUserMedia) {
-      this.callbacks.onError("Microphone API unavailable in this WebView.");
+      this.callbacks.onError("Microphone API unavailable in this WebView.", "mic_unavailable");
       return;
     }
 
@@ -318,6 +321,7 @@ export class AdaptiveAudioCapture {
     let chosenId: string | undefined;
     if (options.deviceId && options.deviceId !== "auto" && options.deviceId !== "default") {
       const devices = await listAudioInputDevices();
+      if (myStartGen !== this.startGen) return;
       chosenId = selectBestMicrophoneId(devices, options.deviceId);
     }
     const audioConstraints: MediaTrackConstraints = {
@@ -329,18 +333,57 @@ export class AdaptiveAudioCapture {
     };
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const t = globalThis.setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+          promise.then(
+            (v) => {
+              globalThis.clearTimeout(t);
+              resolve(v);
+            },
+            (e) => {
+              globalThis.clearTimeout(t);
+              reject(e);
+            },
+          );
+        });
+
+      const stream = await withTimeout(
+        navigator.mediaDevices.getUserMedia({ audio: audioConstraints }),
+        6000,
+        "Microphone initialization",
+      );
+      // If stop() or a newer start() ran while getUserMedia was pending, release tracks immediately!
+      if (myStartGen !== this.startGen) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       this.stream = stream;
       const track = stream.getAudioTracks()[0];
       this.deviceLabel = track?.label || "System Microphone";
       const trackSettings = track?.getSettings?.();
       this.channels = Math.max(1, Number(trackSettings?.channelCount || 1));
 
-      const ctx = new AudioContext();
-      if (ctx.state === "suspended") {
-        await ctx.resume().catch(() => {});
+      if (track) {
+        track.onended = () => {
+          if (myStartGen !== this.startGen || !this.active) return;
+          this.stop(false);
+          this.callbacks.onError(
+            `Microphone disconnected (${this.deviceLabel}).`,
+            "mic_unavailable",
+          );
+        };
       }
+
+      const ctx = new AudioContext();
       this.ctx = ctx;
+      if (ctx.state === "suspended") {
+        await withTimeout(ctx.resume(), 2500, "AudioContext resume").catch(() => {});
+      }
+      if (myStartGen !== this.startGen) {
+        this.cleanupHardware();
+        return;
+      }
       this.sampleRate = ctx.sampleRate || 48000;
       this.droppedFrames = 0;
       this.callbacks.onReady?.(this.deviceLabel, this.sampleRate, this.channels);
@@ -395,8 +438,25 @@ export class AdaptiveAudioCapture {
       const partialInterval = options.partialIntervalMs ?? 280;
       const noSpeechTimeout = options.noSpeechTimeoutMs ?? 0;
 
+      const armFrameStallWatchdog = () => {
+        if (this.frameStallTimer !== null) {
+          globalThis.clearTimeout(this.frameStallTimer);
+        }
+        this.frameStallTimer = globalThis.setTimeout(() => {
+          this.frameStallTimer = null;
+          if (!this.active || myStartGen !== this.startGen) return;
+          this.stop(false);
+          this.callbacks.onError(
+            `Microphone audio stalled on ${this.deviceLabel}.`,
+            "mic_unavailable",
+          );
+        }, 3000);
+      };
+      armFrameStallWatchdog();
+
       processor.onaudioprocess = (ev) => {
-        if (!this.active) return;
+        if (!this.active || myStartGen !== this.startGen) return;
+        armFrameStallWatchdog();
         const input = ev.inputBuffer.getChannelData(0);
         const copy = new Float32Array(input.length);
         copy.set(input);
@@ -496,9 +556,10 @@ export class AdaptiveAudioCapture {
       };
 
       this.safetyTimer = globalThis.setTimeout(() => {
-        if (this.active) this.finishAndEmit();
+        if (this.active && myStartGen === this.startGen) this.finishAndEmit();
       }, this.profile.maxDurationMs);
     } catch (err) {
+      if (myStartGen !== this.startGen) return;
       this.stop(false);
       this.callbacks.onError(`Microphone unavailable: ${String(err)}`, "mic_unavailable");
     }
@@ -514,6 +575,7 @@ export class AdaptiveAudioCapture {
       this.finishAndEmit();
       return;
     }
+    this.startGen += 1;
     this.active = false;
     this.cleanupHardware();
   }
@@ -598,6 +660,10 @@ export class AdaptiveAudioCapture {
       globalThis.clearTimeout(this.safetyTimer);
       this.safetyTimer = null;
     }
+    if (this.frameStallTimer !== null) {
+      globalThis.clearTimeout(this.frameStallTimer);
+      this.frameStallTimer = null;
+    }
     if (this.processor) {
       this.processor.onaudioprocess = null;
       try {
@@ -612,7 +678,10 @@ export class AdaptiveAudioCapture {
       this.ctx = null;
     }
     if (this.stream) {
-      this.stream.getTracks().forEach((t) => t.stop());
+      this.stream.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
       this.stream = null;
     }
   }

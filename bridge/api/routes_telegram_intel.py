@@ -200,18 +200,17 @@ async def run_persistent_scheduler_loop(ctx: AppContext) -> None:
         ops_engine=ctx.ops_engine,
         live_mode=ctx.live_mode,
     )
+    rem_svc = ctx.reminder_service
+    if rem_svc is not None:
+        rem_svc.ensure_schema()
+        rem_svc.migrate_legacy_pos_calendar_events(ctx.proactive_engine)
     sched_upos = UnifiedPersonalOS(
         pocketdock_repository=pd_repo,
         personal_os=ctx.personal_os,
         second_brain=ctx.second_brain,
         ops_engine=ctx.ops_engine,
+        reminder_service=rem_svc,
     )
-    rem_svc = ctx.reminder_service
-    if rem_svc is not None:
-        rem_svc.ensure_schema()
-        rem_svc.migrate_legacy_pos_calendar_events(ctx.proactive_engine)
-        sched_upos.reminders = rem_svc
-        sched_upos.scheduler = rem_svc.scheduler
 
     def _resolve_tg_creds() -> tuple[str, str]:
         if ctx.ops_engine is not None and hasattr(ctx.ops_engine, "_telegram_creds"):

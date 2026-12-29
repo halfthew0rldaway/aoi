@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 
 import { nexusApi, requiresCredentialPrompt } from "@/lib/api";
@@ -7,9 +8,6 @@ import type {
   IntelNodesPage,
   IntelStatusResponse,
 } from "@/types/nexus";
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export interface IntelCliOutput {
   cli: string;

@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 import { Activity, Bell, BookmarkCheck, Compass, ExternalLink, Inbox, Library, Plus, RefreshCw, ShieldCheck, Sparkles, Target } from "lucide-react";
 
@@ -34,9 +35,6 @@ export interface PersonalOSPanelProps {
 }
 
 type OsTab = "today" | "world" | "goals" | "proactive" | "inbox" | "library";
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export function PersonalOSPanel({ onAuthRequired, onAskFriday, onRefreshAll }: PersonalOSPanelProps) {
   const [tab, setTab] = React.useState<OsTab>("today");

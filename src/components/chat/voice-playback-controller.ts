@@ -460,15 +460,20 @@ export class VoicePlaybackController {
     this.activeVoiceId = CANONICAL_VOICE_ID;
     this.activeProvider = "gemini";
 
-    // Cross-client ownership check (prevents Desktop Notch + Web App double-speaking the same response)
+    // Cross-client ownership check (bounded 3s timeout so slow/offline backend never hangs GENERATING!)
     if (opts.responseId && this.deps.claimPlayback) {
       try {
-        const claim = await this.deps.claimPlayback({
-          response_id: responseId,
-          client_id: this.clientId,
-          surface: "web_app",
-          multi_device: opts.multiDevice,
-        });
+        const claim = await Promise.race([
+          this.deps.claimPlayback({
+            response_id: responseId,
+            client_id: this.clientId,
+            surface: "web_app",
+            multi_device: opts.multiDevice,
+          }),
+          new Promise<{ granted: boolean; reason?: string; owner_surface?: string }>((resolve) =>
+            window.setTimeout(() => resolve({ granted: true }), 3000),
+          ),
+        ]);
         if (this.isStale(token)) return;
         if (claim && claim.granted === false) {
           this.log("playback_claim_denied", {
@@ -525,6 +530,11 @@ export class VoicePlaybackController {
         for (let idx = 0; idx < chunks.length; idx += 1) {
           if (this.isStale(token, ac)) return;
           const chunkRespId = `${responseId}-c${idx + 1}`;
+          // Arm per-chunk fetch deadline so chunk 2..N can NEVER hang indefinitely in GENERATING!
+          if (this.activeTimeoutId !== null) window.clearTimeout(this.activeTimeoutId);
+          this.activeTimeoutId = window.setTimeout(() => {
+            if (this.activeAbort === ac) ac.abort();
+          }, timeoutMs);
           try {
             const streamRes = await this.deps.synthesizeStream(chunks[idx], {
               lang: CANONICAL_LANG,
@@ -536,7 +546,7 @@ export class VoicePlaybackController {
               priority: "interactive",
               signal: ac.signal,
             });
-            if (idx === 0 && this.activeTimeoutId !== null) {
+            if (this.activeTimeoutId !== null) {
               window.clearTimeout(this.activeTimeoutId);
               this.activeTimeoutId = null;
             }
@@ -545,9 +555,15 @@ export class VoicePlaybackController {
               return;
             }
             this.activeBackendRequestId = streamRes.requestId || null;
+            const resolvedProv: TtsProviderName =
+              streamRes.voiceId?.startsWith("deepgram:") || streamRes.voiceEngine?.includes("deepgram")
+                ? "deepgram"
+                : "gemini";
+            this.activeProvider = resolvedProv;
+            this.activeVoiceId = streamRes.voiceId || CANONICAL_VOICE_ID;
             this.deps.onVoiceMeta?.({
-              provider: "gemini",
-              voiceId: streamRes.voiceId || CANONICAL_VOICE_ID,
+              provider: resolvedProv,
+              voiceId: this.activeVoiceId,
               model: streamRes.model,
             });
             if (idx === 0) {
@@ -624,9 +640,15 @@ export class VoicePlaybackController {
           return;
         }
         this.activeBackendRequestId = streamRes.requestId || null;
+        const resolvedProv: TtsProviderName =
+          streamRes.voiceId?.startsWith("deepgram:") || streamRes.voiceEngine?.includes("deepgram")
+            ? "deepgram"
+            : "gemini";
+        this.activeProvider = resolvedProv;
+        this.activeVoiceId = streamRes.voiceId || CANONICAL_VOICE_ID;
         this.deps.onVoiceMeta?.({
-          provider: "gemini",
-          voiceId: streamRes.voiceId || CANONICAL_VOICE_ID,
+          provider: resolvedProv,
+          voiceId: this.activeVoiceId,
           model: streamRes.model,
         });
         this.log("tts_first_audio", {
@@ -862,7 +884,12 @@ export class VoicePlaybackController {
     }
     if (ctx.state === "suspended") {
       try {
-        await ctx.resume();
+        await Promise.race([
+          ctx.resume(),
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error("AudioContext resume timed out")), 2500),
+          ),
+        ]);
       } catch {
         void reader.cancel().catch(() => {});
         return "blocked";
@@ -896,7 +923,18 @@ export class VoicePlaybackController {
 
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        let readTimeoutId: number | null = null;
+        const { done, value } = await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            readTimeoutId = window.setTimeout(
+              () => reject(new Error("TTS PCM stream read timed out")),
+              12_000,
+            );
+          }),
+        ]).finally(() => {
+          if (readTimeoutId !== null) window.clearTimeout(readTimeoutId);
+        });
         if (this.isStale(token)) {
           this.releaseAudioResources();
           return "cancelled";
@@ -968,9 +1006,14 @@ export class VoicePlaybackController {
         return;
       }
       let settled = false;
+      let tailFailsafeId: number | null = null;
       const doneWait = (res: "ended" | "cancelled") => {
         if (settled) return;
         settled = true;
+        if (tailFailsafeId !== null) {
+          window.clearTimeout(tailFailsafeId);
+          tailFailsafeId = null;
+        }
         if (this.activePlaybackCancel === cancelWait) this.activePlaybackCancel = null;
         this.releaseAudioResources();
         resolve(res);
@@ -983,6 +1026,8 @@ export class VoicePlaybackController {
         doneWait("ended");
         return;
       }
+      // Bounded failsafe timer so suspended AudioContext / audio-device swap never leaves PLAYING stuck!
+      tailFailsafeId = window.setTimeout(() => doneWait("ended"), Math.min(45_000, remainingMs + 2500));
       const prevOnEnded = lastNode!.onended;
       lastNode!.onended = (ev) => {
         prevOnEnded?.call(lastNode!, ev);
@@ -1008,9 +1053,14 @@ export class VoicePlaybackController {
       this.activeObjectUrl = url;
 
       let settled = false;
+      let playFailsafeId: number | null = window.setTimeout(() => done("ended"), 45_000);
       const done = (result: "ended" | "failed" | "blocked" | "cancelled") => {
         if (settled) return;
         settled = true;
+        if (playFailsafeId !== null) {
+          window.clearTimeout(playFailsafeId);
+          playFailsafeId = null;
+        }
         if (this.activePlaybackCancel === cancelPending) {
           this.activePlaybackCancel = null;
         }

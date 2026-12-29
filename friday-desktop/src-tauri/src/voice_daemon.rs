@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
@@ -39,6 +39,8 @@ fn is_port_open(port: u16) -> bool {
 pub struct VoiceDaemonHealth {
     pub reachable: bool,
     pub daemon_version: String,
+    #[serde(default)]
+    pub daemon_boot_id: String,
     #[serde(default)]
     pub voice_provider: String,
     #[serde(default)]
@@ -420,7 +422,7 @@ pub fn probe_windows_active_mic_sessions(game_mode_active: bool) -> VoicePrivacy
 #[derive(Clone)]
 pub struct VoiceDaemonBridge {
     client: reqwest::Client,
-    sse_running: Arc<AtomicBool>,
+    sse_gen: Arc<AtomicU64>,
     child: Arc<Mutex<Option<Child>>>,
 }
 
@@ -433,7 +435,7 @@ impl VoiceDaemonBridge {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             client,
-            sse_running: Arc::new(AtomicBool::new(false)),
+            sse_gen: Arc::new(AtomicU64::new(0)),
             child: Arc::new(Mutex::new(None)),
         }
     }
@@ -641,8 +643,12 @@ impl VoiceDaemonBridge {
                 tokio::time::sleep(Duration::from_millis(80)).await;
             }
             if is_port_open(VOICE_DAEMON_PORT) {
-                self.kill_owned_child_only();
-                Self::terminate_stale_loopback_python_listener();
+                let this = self.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    this.kill_owned_child_only();
+                    Self::terminate_stale_loopback_python_listener();
+                })
+                .await;
                 for _ in 0..18 {
                     if !is_port_open(VOICE_DAEMON_PORT) {
                         break;
@@ -751,6 +757,11 @@ impl VoiceDaemonBridge {
                             .get("daemon_version")
                             .and_then(|x| x.as_str())
                             .unwrap_or("legacy")
+                            .to_string(),
+                        daemon_boot_id: v
+                            .get("daemon_boot_id")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
                             .to_string(),
                         voice_provider: v
                             .get("voice_provider")
@@ -954,6 +965,7 @@ impl VoiceDaemonBridge {
             "/config"
             | "/control/start-listening"
             | "/control/stop-listening"
+            | "/control/rearm"
             | "/control/speaking"
             | "/control/executing"
             | "/control/privacy-pause"
@@ -1260,14 +1272,16 @@ impl VoiceDaemonBridge {
     }
 
     pub fn start_event_stream(&self, app: AppHandle) {
-        if self
-            .sse_running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        // Monotonic generation token: prevents duplicate concurrent SSE loops if stop+start race!
+        if self.sse_gen.load(Ordering::SeqCst) % 2 == 1 {
             return;
         }
-        let running = self.sse_running.clone();
+        let my_gen = self.sse_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if my_gen % 2 == 0 {
+            // Another caller raced us into active state
+            return;
+        }
+        let sse_gen = self.sse_gen.clone();
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_millis(2000))
             .build()
@@ -1276,7 +1290,7 @@ impl VoiceDaemonBridge {
         tauri::async_runtime::spawn(async move {
             let mut backoff_ms: u64 = 800;
             let mut sse_fail_streak: u32 = 0;
-            while running.load(Ordering::SeqCst) {
+            while sse_gen.load(Ordering::SeqCst) == my_gen {
                 let Some(tok) = Self::load_token() else {
                     let _ = app.emit(
                         "voice-daemon-event",
@@ -1286,18 +1300,22 @@ impl VoiceDaemonBridge {
                     backoff_ms = (backoff_ms * 2).min(8000);
                     continue;
                 };
-                match client
-                    .get(format!("{VOICE_DAEMON_BASE}/events"))
-                    .bearer_auth(tok)
-                    .send()
-                    .await
-                {
-                    Ok(resp) if resp.status().is_success() => {
+                // Header timeout (10s) prevents hanging indefinitely if loopback accepts TCP but stalls headers!
+                let send_res = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    client
+                        .get(format!("{VOICE_DAEMON_BASE}/events"))
+                        .bearer_auth(tok)
+                        .send(),
+                )
+                .await;
+                match send_res {
+                    Ok(Ok(resp)) if resp.status().is_success() => {
                         backoff_ms = 800;
                         sse_fail_streak = 0;
                         let mut stream = resp.bytes_stream();
                         let mut buf = String::new();
-                        while running.load(Ordering::SeqCst) {
+                        while sse_gen.load(Ordering::SeqCst) == my_gen {
                             // Watchdog read timeout (35s): daemon sends `: keepalive\n\n` every 12s,
                             // so 35s of total silence proves a half-open / stalled loopback SSE socket!
                             let next_item = match tokio::time::timeout(
@@ -1342,7 +1360,7 @@ impl VoiceDaemonBridge {
                                                             }
                                                         } else if matches!(
                                                             evt_type,
-                                                            "session_ended" | "idle" | "globally_muted" | "privacy_paused"
+                                                            "session_ended" | "idle" | "stopped" | "globally_muted" | "privacy_paused"
                                                         ) {
                                                             if let Some(st) = app.try_state::<crate::AppState>() {
                                                                 st.overlay.set_transient_activity(false);
@@ -1369,7 +1387,7 @@ impl VoiceDaemonBridge {
                         }
                     }
                 }
-                if !running.load(Ordering::SeqCst) {
+                if sse_gen.load(Ordering::SeqCst) != my_gen {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
@@ -1379,7 +1397,12 @@ impl VoiceDaemonBridge {
     }
 
     pub fn stop_event_stream(&self) {
-        self.sse_running.store(false, Ordering::SeqCst);
+        let cur = self.sse_gen.load(Ordering::SeqCst);
+        if cur % 2 == 1 {
+            let _ = self
+                .sse_gen
+                .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst);
+        }
     }
 }
 

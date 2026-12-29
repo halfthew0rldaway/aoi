@@ -182,16 +182,39 @@ def build_router(ctx: AppContext) -> APIRouter:
         if not any(m["content"].strip() for m in serialized) and not attachments_payload:
             raise HTTPException(status_code=422, detail="Message content or attachment is required")
 
-        # Hydrate authoritative persisted timestamps for historical messages so clients cannot drop/override them
+        # Hydrate authoritative persisted thread history & timestamps so thin clients
+        # (e.g. Desktop Voice sending only the latest turn) retain full conversational memory
+        # and clients cannot drop or override canonical timestamps.
         try:
             persisted_thread = await asyncio.to_thread(ops_engine.get_chat_thread, conversation_id)
             if persisted_thread and isinstance(persisted_thread.get("messages"), list):
-                by_id = {str(pm.get("id")): pm for pm in persisted_thread["messages"] if isinstance(pm, dict) and pm.get("id")}
+                persisted_msgs = [pm for pm in persisted_thread["messages"] if isinstance(pm, dict)]
+                if len(serialized) == 1 and serialized[0].get("role") == "user" and persisted_msgs:
+                    latest_content = str(serialized[0].get("content") or "").strip()
+                    tail_pm = persisted_msgs[-1]
+                    is_dup_tail = (
+                        tail_pm.get("role") == "user"
+                        and str(tail_pm.get("content") or "").strip() == latest_content
+                    )
+                    prior_pool = persisted_msgs[:-1] if is_dup_tail else persisted_msgs
+                    hydrated_prior: list[dict[str, Any]] = []
+                    for pm in prior_pool[-14:]:
+                        role = str(pm.get("role") or "").strip()
+                        content = str(pm.get("content") or "").strip()
+                        if role in ("user", "assistant") and content:
+                            entry: dict[str, Any] = {"role": role, "content": content}
+                            for tk in ("id", "created_at_ms", "createdAt", "created_at", "updated_at_ms", "updated_at", "recorded_at_ms", "timezone"):
+                                if pm.get(tk) is not None:
+                                    entry[tk] = pm[tk]
+                            hydrated_prior.append(entry)
+                    if hydrated_prior:
+                        serialized = [*hydrated_prior, serialized[0]]
+                by_id = {str(pm.get("id")): pm for pm in persisted_msgs if pm.get("id")}
                 for idx, sm in enumerate(serialized):
                     pm = by_id.get(str(sm.get("id") or ""))
-                    if pm is None and idx < len(persisted_thread["messages"]):
-                        cand = persisted_thread["messages"][idx]
-                        if isinstance(cand, dict) and cand.get("role") == sm.get("role") and str(cand.get("content") or "").strip() == str(sm.get("content") or "").strip():
+                    if pm is None and idx < len(persisted_msgs):
+                        cand = persisted_msgs[idx]
+                        if cand.get("role") == sm.get("role") and str(cand.get("content") or "").strip() == str(sm.get("content") or "").strip():
                             pm = cand
                     if pm:
                         for tk in ("created_at_ms", "createdAt", "created_at", "updated_at_ms", "updated_at", "recorded_at_ms", "timezone"):

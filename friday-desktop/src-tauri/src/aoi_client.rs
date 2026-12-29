@@ -2,8 +2,12 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+
+static AOI_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+static AOI_STREAM_CLIENT: OnceLock<Client> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,12 +34,29 @@ pub struct AoiStreamChunk {
     pub data: Value,
 }
 
-fn build_client() -> Result<Client, String> {
-    Client::builder()
-        .timeout(Duration::from_secs(45))
-        .connect_timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|e| e.to_string())
+/// Shared pooled HTTP client for standard AOI JSON/media requests (45s request timeout).
+fn build_client() -> Result<&'static Client, String> {
+    Ok(AOI_HTTP_CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(Duration::from_secs(45))
+            .connect_timeout(Duration::from_secs(8))
+            .tcp_keepalive(Some(Duration::from_secs(30)))
+            .user_agent("FridayDesktop/0.3.0")
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }))
+}
+
+/// Shared pooled HTTP client for long-lived SSE streams (no total request timeout; read timeouts applied per-chunk).
+fn stream_client() -> &'static Client {
+    AOI_STREAM_CLIENT.get_or_init(|| {
+        Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .tcp_keepalive(Some(Duration::from_secs(30)))
+            .user_agent("FridayDesktop/0.3.0")
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
 }
 
 fn clean_base(base_url: &str) -> String {
@@ -326,18 +347,17 @@ pub async fn run_desktop_command_stream<F>(
 where
     F: FnMut(String, Value) -> Value,
 {
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .user_agent("FridayDesktop/0.2.0")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = stream_client();
     let clean = clean_base(&base_url);
     let stream_url = format!("{clean}/api/desktop/commands/stream");
     let mut req = client.get(&stream_url);
     if !bearer_token.trim().is_empty() {
         req = req.bearer_auth(bearer_token.trim());
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(15), req.send())
+        .await
+        .map_err(|_| "Command stream connect timeout".to_string())?
+        .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("Command stream HTTP {}", resp.status().as_u16()));
     }
@@ -346,7 +366,10 @@ where
     let mut buffer = String::new();
     let mut seen_nonces: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(128);
 
-    while let Some(chunk_res) = stream.next().await {
+    while let Some(chunk_res) = tokio::time::timeout(Duration::from_secs(45), stream.next())
+        .await
+        .map_err(|_| "Command stream keepalive read timeout".to_string())?
+    {
         let bytes = chunk_res.map_err(|e| e.to_string())?;
         buffer.push_str(&String::from_utf8_lossy(&bytes));
 
@@ -435,12 +458,7 @@ pub async fn run_reminder_sync_stream(
     bearer_token: String,
     last_seq: &mut u64,
 ) -> Result<(), String> {
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .tcp_keepalive(Some(Duration::from_secs(30)))
-        .user_agent("FridayDesktop/0.2.0")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = stream_client();
     let clean = clean_base(&base_url);
 
     // Cold-start cursor bootstrap so Desktop does not replay 250 ancient events on every app launch
@@ -572,12 +590,7 @@ pub async fn run_conversation_sync_stream(
     bearer_token: String,
     last_seq: &mut u64,
 ) -> Result<(), String> {
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .tcp_keepalive(Some(Duration::from_secs(30)))
-        .user_agent("FridayDesktop/0.3.0")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = stream_client();
     let clean = clean_base(&base_url);
     let stream_url = format!(
         "{clean}/api/conversation/events?since_seq={}&surface=desktop_notch",

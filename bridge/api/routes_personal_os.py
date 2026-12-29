@@ -806,10 +806,8 @@ def build_router(ctx: AppContext) -> APIRouter:
             personal_os=personal_os,
             second_brain=second_brain,
             ops_engine=ops_engine,
+            reminder_service=ctx.reminder_service,
         )
-        if ctx.reminder_service is not None:
-            inst.reminders = ctx.reminder_service
-            inst.scheduler = ctx.reminder_service.scheduler
         _upos_singleton.append(inst)
         return inst
 

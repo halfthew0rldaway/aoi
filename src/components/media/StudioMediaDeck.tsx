@@ -113,7 +113,18 @@ export function StudioMediaDeck() {
 
   const shellRef = React.useRef<HTMLDivElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const blobUrlsRef = React.useRef<Set<string>>(new Set());
   const raf = useRafLoop(shellRef);
+
+  React.useEffect(() => {
+    const urls = blobUrlsRef.current;
+    return () => {
+      for (const u of urls) {
+        URL.revokeObjectURL(u);
+      }
+      urls.clear();
+    };
+  }, []);
 
   const commitSlots = React.useCallback((updater: (prev: StudioDeckSlot[]) => StudioDeckSlot[]) => {
     setSlots((prev) => {
@@ -148,14 +159,18 @@ export function StudioMediaDeck() {
         return;
       }
       setStatusMsg(null);
-      const created: StudioDeckSlot[] = incoming.slice(0, 12).map((f) => ({
-        id: `deck-file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        kind: "audio",
-        title: f.name.replace(/\.[^.]+$/, ""),
-        subtitle: `Local Audio · ${Math.max(1, Math.round(f.size / 1024))} KB`,
-        url: URL.createObjectURL(f),
-        persisted: false,
-      }));
+      const created: StudioDeckSlot[] = incoming.slice(0, 12).map((f) => {
+        const blobUrl = URL.createObjectURL(f);
+        blobUrlsRef.current.add(blobUrl);
+        return {
+          id: `deck-file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: "audio",
+          title: f.name.replace(/\.[^.]+$/, ""),
+          subtitle: `Local Audio · ${Math.max(1, Math.round(f.size / 1024))} KB`,
+          url: blobUrl,
+          persisted: false,
+        };
+      });
       commitSlots((prev) => [...created, ...prev]);
       setActiveId(created[0].id);
     },
@@ -212,6 +227,11 @@ export function StudioMediaDeck() {
 
   const removeSlot = (id: string) => {
     commitSlots((prev) => {
+      const removed = prev.find((s) => s.id === id);
+      if (removed && blobUrlsRef.current.has(removed.url)) {
+        URL.revokeObjectURL(removed.url);
+        blobUrlsRef.current.delete(removed.url);
+      }
       const next = prev.filter((s) => s.id !== id);
       if (activeId === id) {
         setActiveId(next[0]?.id ?? null);

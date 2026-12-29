@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -55,9 +56,6 @@ const BAYER_8X8 = [
   15, 47, 7, 39, 13, 45, 5, 37,
   63, 31, 55, 23, 61, 29, 53, 21,
 ].map((v) => (v + 0.5) / 64);
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export const DEFAULT_BACKDROP_IMAGE = "/backdrops/minato-obito.webp";
 export const CUSTOM_BACKDROP_STORAGE_KEY = "aoi.backdropImage.v1";

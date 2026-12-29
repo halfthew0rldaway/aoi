@@ -271,6 +271,7 @@ class SherpaOnnxWakeWordEngine:
             if ln:
                 lines.append(ln)
         if not lines:
+            self._loading = False
             self._load_error = "failed_to_encode_wake_phrases"
             return False
 
@@ -366,13 +367,34 @@ class SherpaOnnxWakeWordEngine:
         finally:
             self._lock.release()
 
-    def restart(self) -> bool:
-        """Recreate the KeywordSpotter and stream cleanly without touching audio capture."""
-        with self._lock:
+    def restart(self, *, force_reload: bool = False) -> bool:
+        """Recover the KeywordSpotter cleanly without touching audio capture.
+
+        Uses bounded lock acquisition so `_watchdog_worker` can never deadlock if ONNX
+        inference is momentarily hung. Tries fast (<1ms) stream recreation first before
+        falling back to a full model reload.
+        """
+        if not self._lock.acquire(timeout=1.5):
+            self._load_error = "kws_lock_timeout"
+            return False
+        try:
+            self._load_error = None
+            if not force_reload and self._spotter is not None:
+                try:
+                    self._stream = self._spotter.create_stream()
+                    probe = self._spotter.create_stream()
+                    probe.accept_waveform(SAMPLE_RATE, np.zeros(640, dtype=np.float32))
+                    while self._spotter.is_ready(probe):
+                        self._spotter.decode_stream(probe)
+                        _ = self._spotter.get_result(probe)
+                    return True
+                except Exception as exc:
+                    _LOG.warning("kws_lightweight_stream_reset_failed error=%s; reloading spotter", exc)
             self._spotter = None
             self._stream = None
-            self._load_error = None
             return self._load_unlocked()
+        finally:
+            self._lock.release()
 
     def health_probe(self) -> bool | None:
         """Run a lightweight isolated ONNX decode probe (<2ms) without disturbing the live stream.
@@ -429,25 +451,31 @@ class SherpaOnnxWakeWordEngine:
             if self._spotter is None or self._stream is None:
                 if not self._load_unlocked():
                     return None
-            self._stream.accept_waveform(sample_rate, samples.astype(np.float32, copy=False))
-            while self._spotter.is_ready(self._stream):
-                self._spotter.decode_stream(self._stream)
-                result = self._spotter.get_result(self._stream)
-                if result:
-                    self._spotter.reset_stream(self._stream)
-                    now = now_ms if now_ms is not None else int(time.time() * 1000)
-                    if self._last_hit_ms > 0 and (now - self._last_hit_ms) < self.cooldown_ms:
-                        return None
-                    self._last_hit_ms = now
-                    phrase = str(result).replace("_", " ").strip().lower()
-                    return WakeWordHit(
-                        matched=True,
-                        phrase=phrase,
-                        remainder="",
-                        confidence=round(self.sensitivity, 2),
-                        reason="acoustic_matched",
-                        is_local_only=True,
-                    )
+            try:
+                self._stream.accept_waveform(sample_rate, samples.astype(np.float32, copy=False))
+                while self._spotter.is_ready(self._stream):
+                    self._spotter.decode_stream(self._stream)
+                    result = self._spotter.get_result(self._stream)
+                    if result:
+                        self._spotter.reset_stream(self._stream)
+                        now = now_ms if now_ms is not None else int(time.monotonic() * 1000)
+                        if self._last_hit_ms > 0 and (now - self._last_hit_ms) < self.cooldown_ms:
+                            return None
+                        self._last_hit_ms = now
+                        phrase = str(result).replace("_", " ").strip().lower()
+                        return WakeWordHit(
+                            matched=True,
+                            phrase=phrase,
+                            remainder="",
+                            confidence=round(self.sensitivity, 2),
+                            reason="acoustic_matched",
+                            is_local_only=True,
+                        )
+            except Exception as exc:
+                self._load_error = f"kws_runtime_error:{exc}"
+                self._stream = None
+                _LOG.warning("kws_process_runtime_error error=%s", exc)
+                raise
         return None
 
     def flush_and_detect(self, *, now_ms: int | None = None) -> WakeWordHit | None:
@@ -514,10 +542,11 @@ class SherpaOnnxWakeWordEngine:
         return None, None
 
     def status(self) -> KWSStatus:
+        loaded = self._spotter is not None
         return KWSStatus(
-            installed=self._is_installed(),
-            model_ready=self.is_model_ready(),
-            loaded=self._spotter is not None,
+            installed=True if loaded else self._is_installed(),
+            model_ready=True if loaded else self.is_model_ready(),
+            loaded=loaded,
             enabled=self.enabled,
             mic_enabled=self.mic_enabled,
             model_dir=str(self.model_dir),

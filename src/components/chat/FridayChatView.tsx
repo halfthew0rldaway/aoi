@@ -402,6 +402,7 @@ export function FridayChatView({
 
   const convSync = useConversationSync({
     enabled: !isJsdomEnv,
+    conversationId: activeThreadId || undefined,
     onSpokenDialogue: (dlg) => {
       if (voice.autoSpeak && dlg.spoken_text) {
         if (dlg.preempt_progress) {
@@ -409,6 +410,10 @@ export function FridayChatView({
         }
         voice.speak(dlg.spoken_text, undefined, { responseId: dlg.response_id });
       }
+    },
+    onInterrupted: () => {
+      // Cross-surface barge-in sync: interrupting on Desktop Notch immediately stops Web TTS!
+      voice.stopSpeaking("remote_barge_in");
     },
     onTurnRecorded: (turn) => {
       // Mirror Notch/desktop-originated turns into the active Web thread with strict turn_id deduplication
@@ -897,10 +902,11 @@ export function FridayChatView({
 
   const handleStopGeneration = React.useCallback(() => {
     abortRef.current?.abort();
+    voice.stopSpeaking("user_stopped");
     fridayCharacterController.dispatchEvent({ type: "chat.response_interrupted" });
     abortRef.current = null;
     setIsStreaming(false);
-  }, []);
+  }, [voice.stopSpeaking]);
 
   const handleSendMessage = React.useCallback(
     async (

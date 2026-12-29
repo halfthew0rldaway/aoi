@@ -94,14 +94,14 @@ export function QuickCapturePanel({ onClose, onSyncStateChange }: QuickCapturePa
             captureType: parsed.captureType,
             text: parsed.cleanText,
             project: parsed.project,
-            scheduledAt: null,
+            scheduledAt: parsed.scheduledAt,
           })
         : await desktopBridge.upsertQuickCapture({
             id: makeCaptureId(),
             captureType: parsed.captureType,
             text: parsed.cleanText,
             project: parsed.project,
-            scheduledAt: null,
+            scheduledAt: parsed.scheduledAt,
           });
       setText("");
       setProject("");

@@ -66,19 +66,25 @@ const QUOTED_SPEECH_RE =
   /\b(?:dia\s+bilang|katanya|she\s+said|he\s+said|they\s+said|quoted|kutipan|tadi\s+orangnya\s+bilang)\b.*["'“”‘’]/i;
 
 const DETERMINISTIC_POS_RE =
-  /\b(ingetin|ingatkan|remind|reminder|catetin|catet|catat|todo|to-do|tasks?|deadline|overdue|kelewat|pindahin|geser|tunda|tandain\s+done|mark\s+.+\s+(?:done|complete|completed)|udah\s+(?:selesai|kelar)|sudah\s+(?:selesai|kelar)|besok\s+gw\s+(?:ada|harus)|apa\s+aja.*besok|harus\s+gw\s+kerjain|daily\s+briefing|briefing\s+hari\s+ini|agenda\s+hari\s+ini|my\s+schedule|schedule\s+(?:today|tomorrow|this\s+week)|jadwal.*(?:hari\s+ini|besok|padat)|bentrok|archive\s+completed|arsipin|gabungin|merge|breakdown|mau\s+fokus|mulai\s+fokus|simpan\s+di\s+inbox|inget\s+juga\s+kalau)\b/i;
+  /\b(ingetin|ingatkan|remind|reminder|catetin|catet|catat|make\s+a\s+note|take\s+a\s+note|save\s+a\s+note|create\s+a\s+note|jot\s+down|note\s+that|find\s+(?:my\s+|the\s+)?notes?\s+(?:about|on|for)|remember\s+that|todo|to-do|tasks?|deadline|overdue|kelewat|pindahin|geser|tunda|tandain\s+done|mark\s+.+\s+(?:done|complete|completed)|udah\s+(?:selesai|kelar)|sudah\s+(?:selesai|kelar)|besok\s+gw\s+(?:ada|harus)|apa\s+aja.*besok|harus\s+gw\s+kerjain|daily\s+briefing|briefing\s+hari\s+ini|agenda\s+hari\s+ini|my\s+schedule|schedule\s+(?:today|tomorrow|this\s+week)|jadwal.*(?:hari\s+ini|besok|padat)|bentrok|archive\s+completed|arsipin|gabungin|merge|breakdown|mau\s+fokus|mulai\s+fokus|simpan\s+di\s+inbox|inget\s+juga\s+kalau)\b/i;
 
 const RISKY_POS_RE =
   /\b(hapus|delete|remove|buang|gabungin|merge|archive|arsipin|beresin|bersihin|breakdown)\b/i;
 
 const READ_ONLY_POS_RE =
-  /\b(daily\s+briefing|briefing\s+hari\s+ini|agenda\s+hari\s+ini|my\s+schedule|schedule\s+(?:today|tomorrow|this\s+week)|jadwal\s+(?:hari\s+ini|besok)|apa\s+aja|overdue|kelewat|jadwal.*padat|bentrok|show\s+my\s+tasks?|list\s+(?:my\s+)?tasks?)\b/i;
+  /\b(daily\s+briefing|briefing\s+hari\s+ini|agenda\s+hari\s+ini|my\s+schedule|schedule\s+(?:today|tomorrow|this\s+week)|jadwal\s+(?:hari\s+ini|besok)|apa\s+aja|overdue|kelewat|jadwal.*padat|bentrok|show\s+my\s+tasks?|list\s+(?:my\s+)?tasks?|find\s+(?:my\s+|the\s+)?notes?\s+(?:about|on|for))\b/i;
 
 const REPEAT_FOLLOWUP_RE =
-  /^(?:repeat\s+that|do\s+that\s+again|again|ulangi|ulangin|sekali\s+lagi)[.!?]*$/i;
+  /^(?:repeat\s+(?:that|it)|do\s+(?:it|that)\s+again|again|one\s+more\s+time|ulangi|ulangin|sekali\s+lagi)[.!?]*$/i;
+
+const EMOTIONAL_OR_EVERYDAY_CHAT_RE =
+  /\b(i'?m\s+(?:so\s+|really\s+|pretty\s+)?(?:tired|exhausted|stressed|burned\s+out|bored|overwhelmed|excited|happy|frustrated)|had\s+a\s+(?:long|rough|tough|crazy|weird|good|great)\s+day|you\s+know\s+what\s+happened|guess\s+what|let'?s\s+(?:talk|chat)(?:\s+about)?|just\s+wanted\s+to\s+(?:talk|chat|vent))\b/i;
 
 const CONVERSATIONAL_INTENT_RE =
-  /\b(what\s+do\s+you\s+think|i\s+was\s+wondering|i'?m\s+thinking\s+about|let'?s\s+(?:talk|discuss)|can\s+we\s+discuss|menurut\s+(?:lu|lo|kamu)|gimana\s+menurut|ceritain|jelasin|explain\s+why|brainstorm)\b/i;
+  /\b(what\s+do\s+you\s+think|do\s+you\s+think|how\s+do\s+you\s+feel\s+about|your\s+(?:take|opinion|thoughts?)\s+on|i\s+was\s+wondering|i'?m\s+thinking\s+about|let'?s\s+(?:talk|chat|discuss)|can\s+we\s+discuss|menurut\s+(?:lu|lo|kamu)|gimana\s+menurut|ceritain|jelasin|explain\s+why|brainstorm)\b/i;
+
+const EXPLICIT_IMPERATIVE_CMD_RE =
+  /^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start|close|quit|play|pause|resume|skip|stop|mute|unmute|set\s+volume|turn\s+(?:up|down)|remind\s+me|ingetin|catetin|catat|delete|hapus|remove|lock|take\s+a\s+screenshot)\b/i;
 
 const MIN_MUTATION_CONFIDENCE = 0.55;
 
@@ -195,10 +201,15 @@ export function evaluateVoiceDecision(input: VoiceDecisionInput): VoiceDecision 
     };
   }
 
-  // 5a. Conversation Mode prioritizes contextual reasoning for reflective/conversational utterances
-  // so mentioning words like "schedule", "task", or "deadline" in discussion does not hijack into a command.
+  // 5a. Emotional/everyday chat always routes to conversational reasoning; opinion/reflective queries
+  // route to conversational reasoning unless Command Mode sees an explicit command or POS schedule lookup.
   const voiceMode = input.voiceMode ?? "command";
-  if (voiceMode === "conversation" && CONVERSATIONAL_INTENT_RE.test(clean)) {
+  if (
+    (EMOTIONAL_OR_EVERYDAY_CHAT_RE.test(clean) && !EXPLICIT_IMPERATIVE_CMD_RE.test(clean)) ||
+    (CONVERSATIONAL_INTENT_RE.test(clean) &&
+      (voiceMode === "conversation" ||
+        (!EXPLICIT_IMPERATIVE_CMD_RE.test(clean) && !READ_ONLY_POS_RE.test(clean))))
+  ) {
     return {
       route: "llm_planner",
       intent: "conversational_reasoning",
@@ -344,7 +355,9 @@ export function evaluateVoiceDecision(input: VoiceDecisionInput): VoiceDecision 
         localRoute,
       };
     }
-    const isReadOnlyLocal = localRoute.capabilityId === "local.device_metrics";
+    const isReadOnlyLocal =
+      localRoute.capabilityId === "local.device_metrics" ||
+      localRoute.capabilityId === "local.quick_calc";
     if (!isReadOnlyLocal && conf < MIN_MUTATION_CONFIDENCE) {
       return {
         route: "clarify",

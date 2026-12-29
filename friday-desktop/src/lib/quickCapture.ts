@@ -13,6 +13,7 @@ export interface ParsedCaptureDraft {
   captureType: QuickCaptureType;
   cleanText: string;
   project: string;
+  scheduledAt: string | null;
   ambiguousReason: string | null;
 }
 
@@ -42,6 +43,40 @@ export function detectAmbiguousDateTime(text: string, captureType: QuickCaptureT
     return "No exact time set — save as draft or add a time.";
   }
   return null;
+}
+
+export function extractExplicitScheduleIso(text: string, now = new Date()): string | null {
+  const mRel = text.match(/\bin\s+(\d{1,3})\s*(min(?:ute)?s?|hours?|hrs?)\b/i);
+  if (mRel) {
+    const qty = Number(mRel[1]);
+    const isHour = /^h/i.test(mRel[2]);
+    if (qty > 0 && qty <= 240) {
+      return new Date(now.getTime() + qty * (isHour ? 3_600_000 : 60_000)).toISOString();
+    }
+  }
+  const mTime = text.match(/\b(?:at\s+|jam\s+)?(\d{1,2})(?::|\.)?(\d{2})?\s*(am|pm)?\b/i);
+  if (!mTime) return null;
+  const hasExplicitMarker = Boolean(mTime[2] || mTime[3] || /\b(?:at|jam)\s+\d{1,2}/i.test(mTime[0]));
+  if (!hasExplicitMarker) return null;
+  let hour = Number(mTime[1]);
+  const minute = mTime[2] ? Number(mTime[2]) : 0;
+  const ampm = (mTime[3] || "").toLowerCase();
+  if (ampm === "pm" && hour < 12) hour += 12;
+  if (ampm === "am" && hour === 12) hour = 0;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  const d = new Date(now.getTime());
+  if (/\b(tomorrow|besok)\b/i.test(text)) {
+    d.setDate(d.getDate() + 1);
+  } else if (/\blusa\b/i.test(text)) {
+    d.setDate(d.getDate() + 2);
+  } else if (/\b(next\s+week|minggu\s+depan)\b/i.test(text)) {
+    d.setDate(d.getDate() + 7);
+  }
+  d.setHours(hour, minute, 0, 0);
+  if (d.getTime() <= now.getTime() && !/\b(tomorrow|besok|lusa|next\s+week|minggu\s+depan)\b/i.test(text)) {
+    d.setDate(d.getDate() + 1);
+  }
+  return d.toISOString();
 }
 
 export function parseQuickCaptureInput(
@@ -82,11 +117,16 @@ export function parseQuickCaptureInput(
     }
   }
 
+  const ambiguousReason = detectAmbiguousDateTime(trimmed, captureType);
+  const scheduledAt =
+    captureType === "reminder" && !ambiguousReason ? extractExplicitScheduleIso(trimmed) : null;
+
   return {
     captureType,
     cleanText,
     project,
-    ambiguousReason: detectAmbiguousDateTime(trimmed, captureType),
+    scheduledAt,
+    ambiguousReason,
   };
 }
 

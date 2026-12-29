@@ -60,7 +60,8 @@ webview2-com = "0.39.1"
 windows-core = "0.58"
 
 [profile.release]
-panic = "abort"
+# Keep unwind enabled so std::panic::catch_unwind guards around Win32/UIA/DWM calls work in release builds.
+panic = "unwind"
 codegen-units = 1
 lto = true
 opt-level = "s"

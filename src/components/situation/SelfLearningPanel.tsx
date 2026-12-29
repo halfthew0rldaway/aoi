@@ -1,3 +1,4 @@
+import { IS_JSDOM } from "@/lib/env";
 import * as React from "react";
 import {
   Brain,
@@ -23,9 +24,6 @@ export interface SelfLearningPanelProps {
   onAuthRequired: () => void;
   onRefreshAll?: () => void;
 }
-
-const IS_JSDOM =
-  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 function readFactHistory(raw?: string): Array<Record<string, unknown>> {
   try {

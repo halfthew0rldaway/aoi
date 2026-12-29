@@ -205,7 +205,7 @@ def create_app(
         p = request.url.path
         if p.startswith("/assets/"):
             resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-        elif p.startswith("/backdrops/") or p.startswith("/character/") or p.endswith((".svg", ".webp", ".png", ".jpg", ".woff2", ".glb")):
+        elif p.startswith(("/backdrops/", "/character/")) or p.endswith((".svg", ".webp", ".png", ".jpg", ".woff2", ".glb")):
             resp.headers.setdefault("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
         return resp
     app.state.artifact_service = artifact_service
@@ -213,13 +213,8 @@ def create_app(
     ctx._app_state = app.state
 
     @app.exception_handler(RequestValidationError)
-    async def validation_exception_handler(
-        _request: Request, exc: RequestValidationError
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=422,
-            content={"detail": sanitize_json_value(jsonable_encoder(exc.errors()))},
-        )
+    async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": sanitize_json_value(jsonable_encoder(exc.errors()))})
 
     for module in (
         routes_artifacts, routes_awareness, routes_beam, routes_bugbounty, routes_chat, routes_control, routes_conversation, routes_core, routes_google,
@@ -243,10 +238,7 @@ def create_app(
                     return FileResponse(candidate)
             return FileResponse(
                 resolved_dist / "index.html",
-                headers={
-                    "Cache-Control": "no-store",
-                    "Referrer-Policy": "strict-origin-when-cross-origin",
-                },
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "strict-origin-when-cross-origin"},
             )
 
     return app

@@ -66,6 +66,9 @@ class LivenessSnapshot:
     last_frame_processed_ts_ms: int
     last_inference_mono: float
     last_inference_ts_ms: int
+    clap_seq: int
+    last_clap_mono: float
+    clap_error: str | None
     time_without_frames_ms: float | None
     time_without_processed_ms: float | None
     time_without_inference_ms: float | None
@@ -97,6 +100,8 @@ class LivenessSnapshot:
             "last_frame_received_ts_ms": self.last_frame_received_ts_ms,
             "last_frame_processed_ts_ms": self.last_frame_processed_ts_ms,
             "last_inference_ts_ms": self.last_inference_ts_ms,
+            "clap_seq": self.clap_seq,
+            "clap_error": self.clap_error,
             "time_without_frames_ms": self.time_without_frames_ms,
             "time_without_processed_ms": self.time_without_processed_ms,
             "time_without_inference_ms": self.time_without_inference_ms,
@@ -127,6 +132,9 @@ class AudioLivenessTracker:
         self.last_frame_processed_ts_ms = 0
         self.last_inference_mono = 0.0
         self.last_inference_ts_ms = 0
+        self.clap_seq = 0
+        self.last_clap_mono = 0.0
+        self.clap_error: str | None = None
         self.stream_opened_mono = 0.0
         self.capture_thread_state = "stopped"
         self.inference_thread_state = "stopped"
@@ -219,6 +227,22 @@ class AudioLivenessTracker:
             self.last_inference_mono = t
             self.last_inference_ts_ms = ts
             return self.inference_seq
+
+    def record_clap_progress(self, *, now_mono: float | None = None) -> int:
+        t = time.monotonic() if now_mono is None else now_mono
+        with self._lock:
+            self.clap_seq += 1
+            self.last_clap_mono = t
+            self.clap_error = None
+            return self.clap_seq
+
+    def mark_clap_error(self, error: str) -> None:
+        with self._lock:
+            self.clap_error = (error or "clap_detector_error")[:160]
+
+    def clear_clap_error(self) -> None:
+        with self._lock:
+            self.clap_error = None
 
     def set_states(
         self,
@@ -314,6 +338,9 @@ class AudioLivenessTracker:
                 last_frame_processed_ts_ms=self.last_frame_processed_ts_ms,
                 last_inference_mono=self.last_inference_mono,
                 last_inference_ts_ms=self.last_inference_ts_ms,
+                clap_seq=self.clap_seq,
+                last_clap_mono=self.last_clap_mono,
+                clap_error=self.clap_error,
                 time_without_frames_ms=no_frame_ms,
                 time_without_processed_ms=no_proc_ms,
                 time_without_inference_ms=no_inf_ms,
@@ -417,7 +444,7 @@ class SelfRecoveryStateMachine:
         capture_stall_ms: float = 3500.0,
         processing_stall_ms: float = 2500.0,
         inference_stall_ms: float = 35000.0,
-        verify_timeout_s: float = 4.0,
+        verify_timeout_s: float = 8.0,
         boot_grace_s: float = 15.0,
         max_consecutive_attempts: int = 5,
         base_backoff_s: float = 2.0,
@@ -474,6 +501,30 @@ class SelfRecoveryStateMachine:
             self.target_subsystem = None
             self.next_retry_mono = 0.0
             self._set_state(RecoveryState.HEALTHY, t, "paused_by_policy")
+
+    def mark_recovery_action_finished(
+        self,
+        *,
+        frame_seq: int | None = None,
+        processed_seq: int | None = None,
+        inference_seq: int | None = None,
+        now_mono: float | None = None,
+    ) -> None:
+        """Reset verification clock AFTER a synchronous recovery action (e.g. ONNX load) finishes."""
+        t = time.monotonic() if now_mono is None else now_mono
+        with self._lock:
+            if self.state in (
+                RecoveryState.REINITIALIZE_CAPTURE,
+                RecoveryState.RESTART_DETECTOR,
+                RecoveryState.VERIFY_FRAME_FLOW,
+            ):
+                self.verify_started_mono = t
+                if frame_seq is not None:
+                    self.verify_base_frame_seq = frame_seq
+                if processed_seq is not None:
+                    self.verify_base_processed_seq = processed_seq
+                if inference_seq is not None:
+                    self.verify_base_inference_seq = max(0, inference_seq - 1)
 
     def mark_manual_or_device_trigger(self, trigger: str, now_mono: float | None = None) -> None:
         """Reset backoff immediately when Windows notifies us a device reappeared or system resumed."""

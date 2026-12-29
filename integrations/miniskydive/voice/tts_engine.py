@@ -93,6 +93,17 @@ class LocalEnglishTTSEngine:
 
     def cancel(self) -> None:
         self._cancel_event.set()
+        # Synchronously signal all active streaming TTS handles so daemon barge-in & Stop
+        # abort active Deepgram/Gemini generation immediately (not just a no-op flag)!
+        try:
+            from voice_engine import cancel_active_tts_sync
+
+            cancel_active_tts_sync(
+                request_id=self._active_request_id,
+                reason="daemon_barge_in_or_stop",
+            )
+        except Exception:
+            pass
 
     async def cancel_async(
         self,

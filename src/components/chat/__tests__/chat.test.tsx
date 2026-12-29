@@ -633,8 +633,8 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
       fireEvent.click(langBtn);
       expect(langBtn).toHaveTextContent("ID");
 
-      const lockedVoice = within(voiceDialog).getByLabelText(/Locked Friday Voice/i);
-      expect(lockedVoice).toHaveTextContent(/Aoede/i);
+      const activeVoice = within(voiceDialog).getByLabelText(/Active Friday Voice/i);
+      expect(activeVoice).toHaveTextContent(/Aoede · UK/i);
     } finally {
       (window as unknown as { Audio: unknown }).Audio = origAudio;
       URL.createObjectURL = origCreateUrl;
@@ -728,7 +728,7 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     expect(docked).toBeInTheDocument();
   });
 
-  it("locks active voice identity to Friday Gemini Aoede (en-GB) without silent fallback", async () => {
+  it("renders active Friday voice badge and falls back to VoicePlaybackController canonical voice", async () => {
     vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
     vi.spyOn(nexusApi, "fetchPreferences").mockRejectedValue(new Error("offline"));
     vi.spyOn(nexusApi, "savePreferences").mockRejectedValue(new Error("offline"));
@@ -741,7 +741,7 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
       onEvent({
         type: "done",
         data: {
-          full_text: "Good evening. Aoede voice is active.",
+          full_text: "Good evening. Voice playback is active.",
           engine: "local_brain",
           model: "friday-local-brain",
           fallback: false,
@@ -752,17 +752,15 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
 
     render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
 
-    // Open Live Voice overlay and verify locked canonical Gemini Aoede badge
+    // Open Live Voice overlay and verify active voice badge
     fireEvent.click(screen.getByRole("button", { name: /Start Friday live voice mode/i }));
-    await screen.findByLabelText(/Locked Friday Voice/i);
+    await screen.findByLabelText(/Active Friday Voice/i);
 
-    expect(
-      screen.getByText(/Active: Friday · Gemini Aoede \(British English\)/i),
-    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Active Friday Voice/i)).toHaveTextContent(/Jess · DG/i);
 
-    // Send a fallback voice message and verify TTS uses strictly gemini:Aoede + en-GB
+    // Send a fallback voice message and verify TTS uses VoicePlaybackController canonical voice
     const voiceInput = screen.getByLabelText(/Voice mode fallback message input/i);
-    fireEvent.change(voiceInput, { target: { value: "Test Aoede voice" } });
+    fireEvent.change(voiceInput, { target: { value: "Test voice" } });
     fireEvent.submit(voiceInput.closest("form")!);
 
     await waitFor(() => {

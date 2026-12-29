@@ -2589,10 +2589,8 @@ async def _execute_friday_tool_body(
                 personal_os=PersonalOSEngine(store.workspace_dir, auto_init=False),
                 second_brain=SecondBrainStore(store.workspace_dir, auto_init=False),
                 ops_engine=ops,
+                reminder_service=reminder_service,
             )
-            if reminder_service is not None:
-                upos.reminders = reminder_service
-                upos.scheduler = reminder_service.scheduler
             entity = str(args.get("entity") or "nl").lower()
             action = str(args.get("action") or "execute_nl").lower()
             data = args.get("data") if isinstance(args.get("data"), dict) else {}
