@@ -3834,10 +3834,16 @@ pub fn run() {
                                 let healthy = is_daemon_health_current(&h_now);
                                 if !healthy {
                                     consecutive_failures = consecutive_failures.saturating_add(1);
+                                    let port_listening = voice_daemon::VoiceDaemonBridge::is_loopback_listening();
                                     let should_spawn = first_cycle
                                         || (h_now.reachable && !healthy)
-                                        || consecutive_failures >= 2;
+                                        || (!port_listening && consecutive_failures >= 1)
+                                        || consecutive_failures >= 3;
                                     if should_spawn && tokio::time::Instant::now() >= next_restart_allowed {
+                                        voice_daemon::VoiceDaemonBridge::append_supervisor_log(&format!(
+                                            "supervisor_spawn first={} reachable={} port_listening={} fails={} version={} state={}",
+                                            first_cycle, h_now.reachable, port_listening, consecutive_failures, h_now.daemon_version, h_now.state
+                                        ));
                                         // Always clear cached push fingerprints before respawn so a slow-booting
                                         // daemon (>3s) NEVER misses /config, /privacy-pause, or /mute!
                                         last_cfg_fp.clear();

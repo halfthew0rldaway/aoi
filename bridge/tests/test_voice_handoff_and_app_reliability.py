@@ -477,3 +477,46 @@ def test_standardized_execution_states_and_cross_app_routing(tmp_path: Path) -> 
     tab_steps = [s for s in (r_tab.get("task") or {}).get("steps", []) if s["capability"] == "local.browser.tab_control"]
     assert len(tab_steps) == 1
     assert tab_steps[0]["args"]["target_app"] == "Microsoft Edge"
+
+
+def test_phantom_deepgram_vad_does_not_reset_silence_timer_and_stop_listening_no_double_session_end() -> None:
+    """Phantom Deepgram vad_speech_started events in a quiet room must NOT keep listening alive
+    and block 'Hey Friday', and stop_listening() must not race provider_session_closed."""
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, clap_enabled=False, mic_enabled=True))
+    core._stream_open = True
+    core._state = "listening"
+    core._session_id = "sess-phantom-1"
+    core._using_deepgram_session = True
+    core._first_partial_recorded = False
+    core._speech_energy_streak = 0
+    core._last_local_speech_mono = 0.0
+    old_ts = time.perf_counter() - 5.5
+    core._last_voice_activity_at = old_ts
+    emitted: list[str] = []
+    core._emit = lambda etype, payload=None: emitted.append(etype)  # type: ignore[method-assign]
+
+    # 1. Phantom VAD in quiet room -> ignored (silence timer NOT reset, UI speech_started NOT emitted)
+    core._on_deepgram_asr_event({"type": "vad_speech_started", "session_id": "sess-phantom-1"})
+    assert core._last_voice_activity_at == old_ts
+    assert "speech_started" not in emitted
+
+    # 2. Real local speech energy -> accepted (silence timer refreshed, UI speech_started emitted)
+    core._last_local_speech_mono = time.perf_counter()
+    core._on_deepgram_asr_event({"type": "vad_speech_started", "session_id": "sess-phantom-1"})
+    assert core._last_voice_activity_at > old_ts
+    assert "speech_started" in emitted
+
+    # 3. stop_listening transitions out of listening atomically -> zero double session_ended & zero local ASR load
+    emitted.clear()
+    core.deepgram_asr.is_session_active = lambda: False  # type: ignore[method-assign]
+    def _forbid_local_asr(*_a, **_kw):
+        raise AssertionError("stop_listening must never fall through to local Sherpa ASR!")
+    core.asr.feed_float32 = _forbid_local_asr  # type: ignore[method-assign]
+    def _close_race(*_a, **_kw):
+        assert core._state == "wake_listening"
+        assert core._using_deepgram_session is False
+        core.process_audio_frame(_voice_frame(rms=0.001), from_capture_queue=True)
+    core.deepgram_asr.close_session = _close_race  # type: ignore[method-assign]
+    core.stop_listening()
+    assert emitted.count("session_ended") == 1
+    assert core._state == "wake_listening"

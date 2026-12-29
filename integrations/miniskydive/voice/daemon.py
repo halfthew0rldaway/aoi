@@ -544,6 +544,7 @@ class VoiceDaemonCore:
         self._session_started_at = 0.0
         self._listen_started_at = 0.0
         self._last_voice_activity_at = 0.0
+        self._last_local_speech_mono = 0.0
         self._first_partial_recorded = False
         self._active_turn_id = 0
         self._client_control_seq = 0
@@ -771,6 +772,7 @@ class VoiceDaemonCore:
         return rec
 
     def request_shutdown(self) -> dict[str, Any]:
+        _LOG.info("daemon_shutdown_requested boot=%s state=%s session=%s", self._boot_id, self._state, self._session_id)
         self._shutdown_requested = True
         self._stop_event.set()
         cb = self._shutdown_cb
@@ -1870,6 +1872,15 @@ class VoiceDaemonCore:
                             "speech_onset_to_listening_ms": round(max(0.0, (barge_emit_mono - onset_mono) * 1000.0), 2),
                         }
                         self._emit("barge_in", barge_payload)
+                        _LOG.info(
+                            "barge_in boot=%s via=%s rms_db=%.1f echo_rms=%.4f thresh=%.4f session=%s",
+                            self._boot_id,
+                            via,
+                            rms_db,
+                            self._tts_echo_rms,
+                            barge_thresh,
+                            self._session_id,
+                        )
                         self._begin_listening_unlocked(
                             reason=f"barge_in_{via}",
                             include_pre_roll=True,
@@ -1900,6 +1911,8 @@ class VoiceDaemonCore:
                     self._noise_floor_rms = 0.96 * self._noise_floor_rms + 0.04 * max(0.0005, rms)
             if self._speech_energy_streak >= 2 or self._executing or self._speaking:
                 self._last_voice_activity_at = now_perf
+            if self._speech_energy_streak >= 1:
+                self._last_local_speech_mono = now_perf
 
             silent_for = now_perf - self._last_voice_activity_at
             hard_elapsed = now_perf - self._listen_started_at
@@ -2157,6 +2170,12 @@ class VoiceDaemonCore:
         if etype == "vad_speech_started":
             if self._state != "listening":
                 return
+            # Ignore phantom Deepgram VAD triggers from quiet room hum so silence_timeout cleanly rearms wake!
+            local_recent = self._speech_energy_streak >= 1 or (
+                self._last_local_speech_mono > 0.0 and (now_perf - self._last_local_speech_mono) <= 1.2
+            )
+            if not (self._first_partial_recorded or local_recent):
+                return
             self._last_voice_activity_at = now_perf
             self._emit("speech_started", {"provider": "deepgram_nova3", "session_id": ev_sid or self._session_id})
             return
@@ -2288,6 +2307,9 @@ class VoiceDaemonCore:
         self._ptt_active = False
         self._executing = False
         self._executing_started_at = 0.0
+        # Transition out of listening before clearing Deepgram flags so lock-free audio frames
+        # can never slip into local Sherpa ASR during session teardown.
+        self._set_state_unlocked(self._standby_state_unlocked())
         self._using_deepgram_session = False
         self._dg_fallback_active = False
         self.deepgram_asr.close_session(reason=reason, cancel=(reason in {"emergency_stop", "globally_muted"}), wait=False)
@@ -2299,7 +2321,6 @@ class VoiceDaemonCore:
         # Refresh inference liveness upon returning to standby so long active turns never false-trip INFERENCE_STOPPED!
         if self.kws.is_loaded():
             self.liveness.record_inference_progress()
-        self._set_state_unlocked(self._standby_state_unlocked())
         self.metrics.sessions_completed += 1
         rearm_ms = round((time.perf_counter() - t_rearm) * 1000.0, 2)
         self._last_wake_rearm_ms = rearm_ms
@@ -2321,6 +2342,15 @@ class VoiceDaemonCore:
             "mic_open": self._stream_open,
         }
         self._emit("session_ended", payload)
+        _LOG.info(
+            "session_ended boot=%s reason=%s ended=%s next=%s rearm_ms=%.2f wake_ready=%s",
+            self._boot_id,
+            reason,
+            prev_sess,
+            self._state,
+            rearm_ms,
+            wake_ready,
+        )
         if wake_ready:
             self._emit("wake_ready", payload)
         if events is not None:
@@ -2341,6 +2371,7 @@ class VoiceDaemonCore:
         if self._session_started_at <= 0.0:
             self._session_started_at = now_perf
         self._last_voice_activity_at = now_perf
+        self._last_local_speech_mono = 0.0
         self._first_partial_recorded = False
         self._dg_fallback_active = False
         roll_chunks = (
@@ -2417,7 +2448,13 @@ class VoiceDaemonCore:
             was_dg = self._using_deepgram_session
             closed_turn = self._active_turn_id
             fin = None
-            if not was_dg and self._state == "listening":
+            if was_dg:
+                # Exit listening & clear Deepgram flags atomically BEFORE releasing _lock
+                # so lock-free audio frames cannot emit provider_session_closed or cold-load local ASR.
+                self._set_state_unlocked(self._standby_state_unlocked())
+                self._using_deepgram_session = False
+                self._dg_fallback_active = False
+            elif self._state == "listening":
                 fin = self.asr.finalize()
         if was_dg:
             # Close Deepgram WS outside self._lock so audio/health/mute never stall during CloseStream join
@@ -2428,7 +2465,8 @@ class VoiceDaemonCore:
             events: list[dict[str, Any]] = []
             if fin and fin.text:
                 self._handle_final_asr(fin, events, keep_session=False)
-            self._end_session_unlocked(reason="stopped", events=events)
+            if was_dg or self._session_id is not None or self._state == "listening":
+                self._end_session_unlocked(reason="stopped", events=events)
             return {"ok": True, "final": fin.text if fin else "", "state": self._state}
 
     @staticmethod
@@ -2564,6 +2602,14 @@ class VoiceDaemonCore:
                         "listening_active": self._speaking_mode in ("wake_ack", "short_ack"),
                     },
                 )
+                _LOG.info(
+                    "set_speaking boot=%s speaking=True mode=%s audio_active=%s state=%s session=%s",
+                    self._boot_id,
+                    self._speaking_mode,
+                    self._tts_audio_active,
+                    self._state,
+                    self._session_id,
+                )
             else:
                 if self._speaking_text:
                     self._recent_spoken_text = self._speaking_text
@@ -2607,6 +2653,13 @@ class VoiceDaemonCore:
                 else:
                     rearm_ms = self._end_session_unlocked(reason="speaking_done", clear_cooldown=True)
                     self._emit("idle", {"reason": "speaking_done", "rearm_ms": rearm_ms})
+                _LOG.info(
+                    "set_speaking boot=%s speaking=False keep_listening=%s state=%s session=%s",
+                    self._boot_id,
+                    wants_followup,
+                    self._state,
+                    self._session_id,
+                )
             return {
                 "ok": True,
                 "speaking": self._speaking,
@@ -3614,6 +3667,12 @@ def build_voice_daemon_app(
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        _LOG.info(
+            "daemon_lifespan_start pid=%d boot=%s version=%s",
+            os.getpid(),
+            daemon._boot_id,
+            DAEMON_PROTOCOL_VERSION,
+        )
         daemon.attach_loop(asyncio.get_running_loop())
         daemon._runtime_initialized = True
         if os.environ.get("FRIDAY_VOICE_DAEMON_NO_MIC", "").lower() not in ("1", "true", "yes"):
@@ -3630,6 +3689,12 @@ def build_voice_daemon_app(
         try:
             yield
         finally:
+            _LOG.info(
+                "daemon_lifespan_stop pid=%d boot=%s shutdown_requested=%s",
+                os.getpid(),
+                daemon._boot_id,
+                daemon._shutdown_requested,
+            )
             daemon.stop_mic_loop()
             daemon.deepgram_asr.close_session(reason="shutdown", cancel=True, wait=False)
             daemon.tts.cancel()

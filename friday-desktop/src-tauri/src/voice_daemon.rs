@@ -528,6 +528,30 @@ impl VoiceDaemonBridge {
         }
     }
 
+    fn daemon_log_path() -> Option<PathBuf> {
+        let local_app = std::env::var("LOCALAPPDATA").ok()?;
+        let dir = PathBuf::from(local_app).join("friday-desktop");
+        let _ = std::fs::create_dir_all(&dir);
+        Some(dir.join("voice_daemon.log"))
+    }
+
+    pub fn append_supervisor_log(msg: &str) {
+        use std::io::Write;
+        if let Some(path) = Self::daemon_log_path() {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let _ = writeln!(f, "[supervisor {ts}] {msg}");
+            }
+        }
+    }
+
+    pub fn is_loopback_listening() -> bool {
+        is_port_open(VOICE_DAEMON_PORT)
+    }
+
     pub fn ensure_started(&self, wake_phrase: &str, silence_timeout_s: f32) -> bool {
         let mut guard = match self.child.lock() {
             Ok(g) => g,
@@ -552,12 +576,20 @@ impl VoiceDaemonBridge {
         };
         let timeout_clamped = silence_timeout_s.clamp(3.0, 20.0);
 
-        let stderr_cfg = std::env::var("LOCALAPPDATA")
-            .ok()
-            .and_then(|local_app| {
-                let dir = PathBuf::from(local_app).join("friday-desktop");
-                let _ = std::fs::create_dir_all(&dir);
-                std::fs::File::create(dir.join("voice_daemon.log")).ok()
+        let stderr_cfg = Self::daemon_log_path()
+            .and_then(|log_path| {
+                // Keep previous logs for post-mortem debugging; only rotate past 2 MB
+                let over_cap = std::fs::metadata(&log_path)
+                    .map(|m| m.len() > 2 * 1024 * 1024)
+                    .unwrap_or(false);
+                if over_cap {
+                    let _ = std::fs::rename(&log_path, log_path.with_extension("log.prev"));
+                }
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path)
+                    .ok()
             })
             .map(Stdio::from)
             .unwrap_or_else(Stdio::null);
@@ -632,6 +664,18 @@ impl VoiceDaemonBridge {
             if is_daemon_health_current(&h) {
                 return true;
             }
+            // Retry once before killing a live listening daemon in case of a brief scheduling spike
+            if !h.reachable {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let h_retry = self.health().await;
+                if is_daemon_health_current(&h_retry) {
+                    return true;
+                }
+            }
+            Self::append_supervisor_log(&format!(
+                "replacing_listener reachable={} version={} boot={} state={} failure={:?}",
+                h.reachable, h.daemon_version, h.daemon_boot_id, h.state, h.last_failure_reason
+            ));
             // Stale or unhealthy listener on 18792 -> graceful authenticated shutdown first
             let _ = self
                 .post_json("/control/shutdown", serde_json::json!({}))
@@ -643,6 +687,7 @@ impl VoiceDaemonBridge {
                 tokio::time::sleep(Duration::from_millis(80)).await;
             }
             if is_port_open(VOICE_DAEMON_PORT) {
+                Self::append_supervisor_log("force_killing_stale_listener");
                 let this = self.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     this.kill_owned_child_only();
@@ -657,6 +702,7 @@ impl VoiceDaemonBridge {
                 }
             }
         }
+        Self::append_supervisor_log(&format!("spawning_daemon wake_phrase={wake_phrase:?}"));
         self.ensure_started(wake_phrase, silence_timeout_s)
     }
 

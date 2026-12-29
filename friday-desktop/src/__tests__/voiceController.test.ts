@@ -1254,4 +1254,51 @@ describe("FridayVoiceController active-turn blink guard", () => {
     ctrl.dispose();
     expect(cmdSpy).not.toHaveBeenCalledWith("/control/emergency-stop", expect.anything());
   });
+
+  it("command mode /api/chat/stream casual reply immediately rearms wake word (keep_listening=false)", async () => {
+    const ctrl = new FridayVoiceController({
+      ...DEFAULT_SETTINGS,
+      aoiBaseUrl: "https://aoi.example.test",
+      voiceMiniskydiveEnabled: true,
+      wakeWordEnabled: true,
+      voiceAutoSpeak: true,
+      voiceMode: "command",
+      permissions: { ...DEFAULT_SETTINGS.permissions, microphone: true },
+    });
+    const internal = ctrl as unknown as {
+      daemonActive: boolean;
+      daemonReachable: boolean;
+      generation: number;
+      voiceMode: string;
+      executeInterpretedUtterance: (text: string, gen: number, conf?: number) => Promise<void>;
+      enqueueSpeak: (s: string, gen: number, rid?: string) => void;
+      playStreamedGeminiTts: (...args: unknown[]) => Promise<{ ok: boolean; fallbackToBatch: boolean }>;
+      conversationClient: { submitUtterance: (...args: unknown[]) => Promise<null> };
+      lastTurnWasConversational: boolean;
+    };
+    internal.daemonActive = true;
+    internal.daemonReachable = true;
+    internal.voiceMode = "command";
+    vi.spyOn(internal.conversationClient, "submitUtterance").mockResolvedValue(null);
+    vi.spyOn(desktopBridge, "aoiGet").mockResolvedValue({ threads: [{ id: "thr-1" }] } as never);
+    vi.spyOn(desktopBridge, "aoiPost").mockResolvedValue({ granted: true } as never);
+    vi.spyOn(desktopBridge, "aoiChatStream").mockResolvedValue(undefined as never);
+    const cmdSpy = vi.spyOn(desktopBridge, "voiceDaemonCommand").mockResolvedValue({ ok: true });
+    vi.spyOn(internal, "playStreamedGeminiTts").mockResolvedValue({ ok: true, fallbackToBatch: false });
+
+    await internal.executeInterpretedUtterance("just say hello", internal.generation, 0.99);
+    expect(internal.lastTurnWasConversational).toBe(false);
+
+    internal.enqueueSpeak("Hey Bleu!", internal.generation, "hello-s1");
+    await vi.waitFor(() => {
+      expect(cmdSpy).toHaveBeenCalledWith(
+        "/control/speaking",
+        expect.objectContaining({
+          speaking: false,
+          keep_listening: false,
+        }),
+      );
+    });
+    ctrl.dispose();
+  });
 });

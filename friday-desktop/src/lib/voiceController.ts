@@ -3145,7 +3145,9 @@ export class FridayVoiceController {
     }
 
     // ── AOI Intelligence Path (Canonical Shared Thread + Streaming TTS) ─────
-    this.lastTurnWasConversational = true;
+    // Only keep post-TTS follow-up listening hot in Chat/conversation mode; in Cmd mode,
+    // immediately return to local "Hey Friday" wake readiness after Friday finishes speaking.
+    this.lastTurnWasConversational = this.voiceMode === "conversation";
     this.emit({
       state: initialAction ? "executing" : "thinking",
       responseText: "",
