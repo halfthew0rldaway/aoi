@@ -54,6 +54,7 @@ from .recovery import (
     SelfRecoveryStateMachine,
 )
 from .tts_engine import LocalEnglishTTSEngine
+from .vad_engine import SileroVadGate
 
 _LOG = logging.getLogger("friday.miniskydive.voice_daemon")
 _RUNTIME_DIR = Path(__file__).resolve().parents[1] / ".runtime"
@@ -566,6 +567,7 @@ class VoiceDaemonCore:
             mode=self.cfg.clap_mode,
             sensitivity=self.cfg.clap_sensitivity,
         )
+        self.vad = SileroVadGate()
         self._last_emitted_mic_level_at = 0.0
         self._last_mic_error: str | None = None
         self._last_failure_reason: str | None = None
@@ -1815,11 +1817,13 @@ class VoiceDaemonCore:
 
                 # Require brief 280ms acoustic settle for energy-based speech_vad so Friday's own opening
                 # speaker syllable doesn't trigger self-barge-in while KWS & clap stay responsive at 100ms.
+                # When Silero ONNX VAD is loaded, also require neural speech detection so desk clacks/pops never barge in.
+                vad_speech = self.vad.process_frame(samples) if elapsed_speak >= 0.28 else None
                 speech_band_ok = False
                 if elapsed_speak >= 0.28 and rms >= barge_thresh:
                     voice_ratio = compute_speech_band_ratio(samples, sample_rate=SAMPLE_RATE)
                     # Require vocal-band dominance so low-frequency desk thumps/rumble never false-trigger
-                    speech_band_ok = voice_ratio >= min_voice_ratio
+                    speech_band_ok = voice_ratio >= min_voice_ratio and (vad_speech is not False)
                 if speech_band_ok:
                     if self._barge_in_streak == 0:
                         self._barge_in_onset_mono = now_perf
@@ -1844,9 +1848,11 @@ class VoiceDaemonCore:
                         self._speaking_mode = "normal"
                         self._executing = False
                         self._executing_started_at = 0.0
+                        pre_reset_echo_rms = self._tts_echo_rms
                         self._tts_audio_active = False
                         self._tts_echo_rms = 0.0
                         self._tts_echo_samples = 0
+                        self.vad.reset()
                         self._recent_spoken_text = self._speaking_text
                         self._recent_spoken_until = vad_detected_mono + 1.5
                         self._speaking_text = ""
@@ -1875,12 +1881,13 @@ class VoiceDaemonCore:
                         }
                         self._emit("barge_in", barge_payload)
                         _LOG.info(
-                            "barge_in boot=%s via=%s rms_db=%.1f echo_rms=%.4f thresh=%.4f session=%s",
+                            "barge_in boot=%s via=%s rms_db=%.1f echo_rms=%.4f thresh=%.4f vad=%s session=%s",
                             self._boot_id,
                             via,
                             rms_db,
-                            self._tts_echo_rms,
+                            pre_reset_echo_rms,
                             barge_thresh,
+                            "silero_onnx" if self.vad.is_available() else "energy_fallback",
                             self._session_id,
                         )
                         self._begin_listening_unlocked(
@@ -1905,7 +1912,8 @@ class VoiceDaemonCore:
             # Require real above-ambient speech (sustained >= 2 frames) so room hiss / fan hum
             # (-37 to -46 dB on Realtek mics) cannot keep Deepgram open for 30-50 seconds!
             speech_gate = min(0.08, max(0.022, self._noise_floor_rms * 3.2))
-            if rms >= speech_gate:
+            vad_speech = self.vad.process_frame(samples)
+            if rms >= speech_gate and (vad_speech is not False):
                 self._speech_energy_streak += 1
             else:
                 self._speech_energy_streak = 0
@@ -2577,6 +2585,7 @@ class VoiceDaemonCore:
                     self._tts_audio_active = True
                 self._tts_echo_rms = 0.0
                 self._tts_echo_samples = 0
+                self.vad.reset()
                 # Keep KWS barge-in alive throughout TTS unless Friday's spoken text contains her own name!
                 if "friday" in self._speaking_text.lower():
                     est_s = max(1.2, min(4.5, len(self._speaking_text) / 14.0 + 0.6))
@@ -3278,6 +3287,7 @@ class VoiceDaemonCore:
                 "endpointing_ms": self.cfg.endpointing_ms,
             },
             "kws": kws_st,
+            "vad": self.vad.status(),
             "asr": asr_st,
             "deepgram_asr": dg_st,
             "tts": tts_st,
@@ -3683,6 +3693,7 @@ def build_voice_daemon_app(
             def _preload() -> None:
                 if daemon.cfg.wake_enabled:
                     daemon.kws.load()
+                daemon.vad.load()
                 if not daemon.deepgram_asr.is_enabled_and_configured():
                     daemon.asr.load()
 

@@ -1268,6 +1268,7 @@ export class FridayVoiceController {
       this.conversationClient.notifyInterrupt(bargeInMs, false);
     }
     this.finalizeTurnClock("cancelled");
+    soundManager.playEvent("voice.cancel", this.settings);
     this.stopCaptureHardware();
     if (relisten) {
       this.emit({
@@ -3940,6 +3941,10 @@ export class FridayVoiceController {
         if (this.activeTtsGainNode === gainNode) this.activeTtsGainNode = null;
         if (this.currentPlaybackAbort === abortFn) this.currentPlaybackAbort = null;
         this.ttsGenerating = false;
+        if (this.snapshot.state === "speaking" && this.lastLevelEmitted > 0) {
+          this.lastLevelEmitted = 0;
+          this.emit({ micLevel: 0 });
+        }
         if (prefetch) prefetch.onUpdate = null;
         unlisten?.();
         unlisten = null;
@@ -4012,8 +4017,22 @@ export class FridayVoiceController {
               const view = new DataView(bytes.buffer, bytes.byteOffset, usableLen);
               const audioBuf = ctx.createBuffer(1, samples, chunk.sampleRate || 24000);
               const ch = audioBuf.getChannelData(0);
+              let sumSq = 0;
               for (let i = 0; i < samples; i++) {
-                ch[i] = view.getInt16(i * 2, true) / 32768;
+                const s = view.getInt16(i * 2, true) / 32768;
+                ch[i] = s;
+                sumSq += s * s;
+              }
+              const chunkRms = Math.sqrt(sumSq / samples);
+              const nowLvl = performance.now();
+              if (
+                this.snapshot.state === "speaking" &&
+                (nowLvl - this.lastLevelEmitAt >= 65 || Math.abs(chunkRms - this.lastLevelEmitted) > 0.08)
+              ) {
+                const scaled = Math.min(1, chunkRms * 4.5);
+                this.lastLevelEmitAt = nowLvl;
+                this.lastLevelEmitted = scaled;
+                this.emit({ micLevel: scaled });
               }
               const src = ctx.createBufferSource();
               src.buffer = audioBuf;
@@ -4790,8 +4809,8 @@ export class FridayVoiceController {
       this.speculativeCoord.startSession(nextSess);
       const detectMs = typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null;
       const triggerKind = evt.trigger === "clap" ? "clap" : "sherpa_onnx_kws";
-      // Instant (<15ms) local chime + subtle varied visual ack — zero 3s remote TTS stall or text overwrite!
-      soundManager.playEvent("island.expand", this.settings);
+      // Instant (<15ms) local wake earcon + subtle varied visual ack — zero 3s remote TTS stall or text overwrite!
+      soundManager.playEvent("voice.wake", this.settings);
       this.emit({
         ...this.finishedTurnClearPatch(true),
         state: "wake_detected",
@@ -5053,6 +5072,7 @@ export class FridayVoiceController {
       }
       // Synchronous audio silence FIRST (< 5 ms), without bouncing /control/speaking back to the daemon
       const silenceMs = this.stopTtsPlayback("barge_in", { skipDaemonNotify: true });
+      soundManager.playEvent("voice.cancel", this.settings);
       if (this.daemonActive) {
         void desktopBridge
           .voiceDaemonCommand("/control/executing", { executing: false, client_seq: this.nextDaemonSeq() })

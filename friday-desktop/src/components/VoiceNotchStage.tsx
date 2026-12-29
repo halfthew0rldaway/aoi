@@ -129,7 +129,7 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
     : isWake
       ? 0.52
       : isSpeaking
-        ? 0.42
+        ? (voiceSnap.micLevel > 0.01 ? Math.max(0.14, Math.min(1, voiceSnap.micLevel)) : 0.42)
         : 0;
 
   const taskSteps = voiceSnap.activeTask?.steps ?? [];

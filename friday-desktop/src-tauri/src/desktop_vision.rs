@@ -765,7 +765,9 @@ pub fn is_likely_black_frame(bgr: &[u8], w: u32, h: u32, stride: usize) -> bool 
         return true;
     }
     let max_lum = grid.iter().copied().max().unwrap_or(0);
-    max_lum == 0
+    // Catch both all-zero and near-black (#010101/#020202) CEF/Electron PrintWindow failures
+    // without falsely triggering on dark-mode apps like Spotify (#121212, lum=18).
+    max_lum <= 2
 }
 
 fn build_change_grid(bgr: &[u8], w: u32, h: u32, stride: usize) -> Vec<u8> {
@@ -1104,6 +1106,10 @@ mod tests {
     fn black_frame_detector_flags_empty_and_zero_frames() {
         let black = vec![0u8; 64 * 36 * 3];
         assert!(is_likely_black_frame(&black, 64, 36, 64 * 3));
+        let near_black = vec![2u8; 64 * 36 * 3];
+        assert!(is_likely_black_frame(&near_black, 64, 36, 64 * 3));
+        let spotify_dark = vec![18u8; 64 * 36 * 3];
+        assert!(!is_likely_black_frame(&spotify_dark, 64, 36, 64 * 3));
         let bright = vec![120u8; 64 * 36 * 3];
         assert!(!is_likely_black_frame(&bright, 64, 36, 64 * 3));
     }

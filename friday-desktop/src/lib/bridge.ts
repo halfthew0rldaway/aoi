@@ -462,6 +462,8 @@ export const desktopBridge = {
     ),
   sendMediaCommand: (action: "play_pause" | "pause" | "resume" | "next" | "previous", preferredSource?: string) =>
     invokeSafe<boolean>("send_media_command", { action, preferredSource: preferredSource ?? null }, false),
+  localTryPlayMedia: (preferredSource?: string) =>
+    invokeSafe<boolean>("local_try_play_media", { preferredSource: preferredSource ?? null }, false),
   seekMedia: (positionSec: number, preferredSource?: string) =>
     invokeSafe<boolean>("seek_media", { positionSec, preferredSource: preferredSource ?? null }, false),
   getSystemVolume: () => invokeSafe<[number, boolean]>("get_system_volume", undefined, [50, false]),

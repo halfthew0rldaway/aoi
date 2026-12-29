@@ -46,7 +46,11 @@ export type SoundEventId =
   | "mascot.dock"
   | "mascot.happy"
   | "mascot.thinking"
-  | "mascot.error";
+  | "mascot.error"
+  | "voice.wake"
+  | "voice.ack"
+  | "voice.cancel"
+  | "voice.error";
 
 export interface SoundSpec {
   id: SoundEventId;
@@ -56,7 +60,20 @@ export interface SoundSpec {
   cooldownMs: number;
   /** Either a bundled Friday .ogg asset OR a subtle zero-latency WebAudio procedural synth */
   asset?: FridaySfxId;
-  synth?: "open" | "close" | "tick" | "pin" | "unpin" | "water_drop" | "prayer_chime" | "todo_done" | "focus_start";
+  synth?:
+    | "open"
+    | "close"
+    | "tick"
+    | "pin"
+    | "unpin"
+    | "water_drop"
+    | "prayer_chime"
+    | "todo_done"
+    | "focus_start"
+    | "voice_wake"
+    | "voice_ack"
+    | "voice_cancel"
+    | "voice_error";
 }
 
 export const SOUND_CATALOG: Record<SoundEventId, SoundSpec> = {
@@ -82,6 +99,10 @@ export const SOUND_CATALOG: Record<SoundEventId, SoundSpec> = {
   "mascot.happy": { id: "mascot.happy", category: "mascot", priority: "normal", gain: 0.65, cooldownMs: 1400, asset: "happy_sparkle" },
   "mascot.thinking": { id: "mascot.thinking", category: "mascot", priority: "low", gain: 0.5, cooldownMs: 1600, asset: "thinking_pulse" },
   "mascot.error": { id: "mascot.error", category: "notifications", priority: "high", gain: 0.7, cooldownMs: 1400, asset: "error_gentle" },
+  "voice.wake": { id: "voice.wake", category: "ui", priority: "high", gain: 0.48, cooldownMs: 320, synth: "voice_wake" },
+  "voice.ack": { id: "voice.ack", category: "ui", priority: "normal", gain: 0.34, cooldownMs: 280, synth: "voice_ack" },
+  "voice.cancel": { id: "voice.cancel", category: "ui", priority: "high", gain: 0.40, cooldownMs: 260, synth: "voice_cancel" },
+  "voice.error": { id: "voice.error", category: "notifications", priority: "normal", gain: 0.42, cooldownMs: 900, synth: "voice_error" },
 };
 
 const PRIORITY_VAL = { high: 3, normal: 2, low: 1 } as const;
@@ -261,6 +282,21 @@ export class SoundManager {
         break;
       case "focus_start":
         tone(392, 587.33, 0.16, "sine", 0, 0.7);
+        break;
+      case "voice_wake":
+        // Crisp warm rising earcon (< 120ms) — faster than remote TTS "On it."
+        tone(523.25, 587.33, 0.065, "sine", 0, 0.7);
+        tone(783.99, 880, 0.095, "sine", 0.048, 0.55);
+        break;
+      case "voice_ack":
+        tone(659.25, 783.99, 0.05, "triangle", 0, 0.45);
+        break;
+      case "voice_cancel":
+        tone(460, 260, 0.09, "sine", 0, 0.65);
+        break;
+      case "voice_error":
+        tone(290, 230, 0.075, "triangle", 0, 0.55);
+        tone(230, 190, 0.09, "triangle", 0.075, 0.45);
         break;
     }
   }

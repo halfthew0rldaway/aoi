@@ -73,10 +73,42 @@ def _is_safe_http_url(raw_url: str) -> tuple[bool, str]:
     return True, url
 
 
+def probe_local_cdp_endpoint(port: int = 9222, *, timeout_s: float = 0.6) -> str | None:
+    """Safely probe strictly loopback Chrome DevTools Protocol (`127.0.0.1:<port>/json/version`)."""
+    import urllib.request
+
+    safe_port = max(1024, min(65535, int(port)))
+    url = f"http://127.0.0.1:{safe_port}/json/version"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            if getattr(resp, "status", 0) == 200:
+                body = resp.read(2048).decode("utf-8", errors="ignore")
+                if "webSocketDebuggerUrl" in body or "Browser" in body:
+                    return f"http://127.0.0.1:{safe_port}"
+    except Exception:
+        pass
+    return None
+
+
+def effective_cdp_url() -> str:
+    """Return configured `PLAYWRIGHT_CDP_URL` or a verified live loopback Chrome debug endpoint."""
+    configured = (os.getenv("PLAYWRIGHT_CDP_URL") or "").strip()
+    if configured:
+        return configured
+    port_raw = (os.getenv("PLAYWRIGHT_CDP_PORT") or "9222").strip()
+    try:
+        port = int(port_raw)
+    except ValueError:
+        port = 9222
+    return probe_local_cdp_endpoint(port=port) or ""
+
+
 def probe_playwright_status() -> dict[str, Any]:
     """Check Playwright installation & browser target strategy without launching Chromium."""
     installed = importlib.util.find_spec("playwright") is not None
     cdp_url = (os.getenv("PLAYWRIGHT_CDP_URL") or "").strip()
+    local_cdp = cdp_url or (probe_local_cdp_endpoint() or "")
     browsers_path = (os.getenv("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
     chrome_candidates = [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -86,12 +118,13 @@ def probe_playwright_status() -> dict[str, Any]:
     return {
         "playwright_installed": installed,
         "cdp_url_configured": bool(cdp_url),
+        "local_cdp_live": bool(local_cdp),
         "browsers_path": browsers_path or None,
         "system_chrome_found": bool(system_chrome),
         "system_chrome_path": system_chrome,
         "strategy": (
             "cdp_attach"
-            if cdp_url
+            if local_cdp
             else "system_chrome"
             if system_chrome
             else "managed_chromium"
@@ -139,7 +172,7 @@ class PlaywrightSession:
         if self._pw is None:
             self._pw_cm = async_playwright()
             self._pw = await self._pw_cm.__aenter__()
-        cdp_url = (os.getenv("PLAYWRIGHT_CDP_URL") or "").strip()
+        cdp_url = effective_cdp_url()
         if cdp_url:
             self._browser = await self._pw.chromium.connect_over_cdp(cdp_url, timeout=self._timeout_ms)
             self._owns_browser = False
@@ -268,6 +301,55 @@ class PlaywrightSession:
                 await ctx.close()
             except Exception:
                 pass
+
+    async def list_open_tabs(self, *, limit: int = 20) -> list[dict[str, str]]:
+        """Enumerate open tabs on an attached CDP Chrome session (never spawns a blank browser)."""
+        if self._browser is None or self._owns_browser:
+            return []
+        tabs: list[dict[str, str]] = []
+        cap = max(1, min(50, int(limit)))
+        for ctx in getattr(self._browser, "contexts", []) or []:
+            for pg in getattr(ctx, "pages", []) or []:
+                if len(tabs) >= cap:
+                    return tabs
+                try:
+                    tabs.append({"title": str(await pg.title())[:140], "url": str(pg.url or "")[:300]})
+                except Exception:
+                    continue
+        return tabs
+
+    async def ensure_youtube_tab_playing(self, video_id: str | None = None) -> dict[str, Any]:
+        """Unpause/play an open YouTube `watch?v=` tab over CDP without disrupting unrelated tabs."""
+        if self._browser is None or self._owns_browser:
+            return {"ok": False, "status": "cdp_not_attached"}
+        vid = (video_id or "").strip()
+        if vid and not _YT_VIDEO_ID_RE.fullmatch(vid):
+            return {"ok": False, "status": "invalid_video_id"}
+        for ctx in getattr(self._browser, "contexts", []) or []:
+            for pg in getattr(ctx, "pages", []) or []:
+                url = str(getattr(pg, "url", "") or "")
+                if "youtube.com/watch" not in url.lower():
+                    continue
+                if vid and f"v={vid}" not in url:
+                    continue
+                try:
+                    res = await pg.evaluate(
+                        """() => {
+                            const v = document.querySelector('video');
+                            if (!v) return { ok: false, status: 'no_video_element' };
+                            const wasPaused = v.paused;
+                            if (v.paused) {
+                                const p = v.play();
+                                if (p && typeof p.catch === 'function') p.catch(() => {});
+                            }
+                            return { ok: true, status: wasPaused ? 'resumed' : 'already_playing', title: document.title || '' };
+                        }"""
+                    )
+                    if isinstance(res, dict):
+                        return res
+                except Exception as exc:
+                    return {"ok": False, "status": "eval_error", "error": str(exc)[:140]}
+        return {"ok": False, "status": "youtube_tab_not_found"}
 
 
 async def navigate_and_extract(

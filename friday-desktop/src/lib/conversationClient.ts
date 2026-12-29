@@ -1824,6 +1824,7 @@ export class DesktopConversationClient {
             const expectedTokens = expectedYtTitle
               .split(/[^\p{L}\p{N}]+/u)
               .filter((t) => t.length >= 4);
+            let nudgedYtPlay = false;
             for (let i = 0; i < 11; i += 1) {
               await new Promise((res) => setTimeout(res, 500));
               try {
@@ -1841,6 +1842,10 @@ export class DesktopConversationClient {
                     ytTitle = obsTitle;
                     break;
                   }
+                } else if (!nudgedYtPlay && i >= 4 && nm?.available && !nm.playing) {
+                  // Autoplay policy can leave a newly opened YouTube tab paused; TryPlayAsync is non-toggling.
+                  nudgedYtPlay = true;
+                  await desktopBridge.localTryPlayMedia("Chrome").catch(() => false);
                 }
               } catch {
                 // Ignore transient GSMTC poll failure

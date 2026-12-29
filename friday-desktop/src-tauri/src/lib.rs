@@ -701,6 +701,24 @@ async fn send_media_command(
 }
 
 #[tauri::command]
+async fn local_try_play_media(
+    state: State<'_, AppState>,
+    preferred_source: Option<String>,
+) -> Result<bool, String> {
+    if !state.settings.lock().unwrap().permissions.media_sessions {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            win_native::try_play_native_media(preferred_source.as_deref())
+        }))
+        .unwrap_or(false)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn seek_media(
     state: State<'_, AppState>,
     position_sec: f64,
@@ -4045,6 +4063,7 @@ pub fn run() {
             get_monitors,
             get_native_media,
             send_media_command,
+            local_try_play_media,
             seek_media,
             get_system_volume,
             set_system_volume,
