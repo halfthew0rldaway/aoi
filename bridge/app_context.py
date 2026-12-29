@@ -796,8 +796,20 @@ _COMPOUND_WORD_WRITE_RE = re.compile(
     r"^\s*(?:(?:please|now|can\s+you|could\s+you)\s+)*(?:open|launch|start)\s+(?:microsoft\s+|ms\s+)?word\s+(?:and|,?\s*then)\s+(?:write(?:\s+down)?(?:\s+that)?|type|insert|create)\s+(.+?)\s*[.!?]*$",
     re.IGNORECASE,
 )
+_COMPOUND_YOUTUBE_SEARCH_PLAY_RE = re.compile(
+    r"^\s*(?:(?:please|tolong|now|actually|can\s+you|could\s+you)[,.\s]+)*"
+    r"(?:(?:open|launch|start|buka|bukain)\s+(?:(google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser)\s+(?:and|dan|lalu|terus|,?\s*then)\s+)?"
+    r"(?:(?:search(?:\s+for)?|cari|look\s+up)\s+(.+?)\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt)\s+(?:and|dan|lalu|terus|,?\s*then)\s+(?:play(?:\s+it|\s+that|\s+the\s+(?:first|top)\s+(?:one|video|result))?|putar(?:\s+yang\s+pertama)?|mainkan)"
+    r"|(?:search\s+and\s+play|play|put\s+on|putar|putarin|mainkan|setel(?:\s+lagu)?)\s+(.+?)\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt))\s*[.!?]*$",
+    re.IGNORECASE,
+)
 _COMPOUND_BROWSER_SEARCH_RE = re.compile(
-    r"^\s*(?:(?:please|now|actually|can\s+you|could\s+you)[,.\s]+)*(?:open|launch|start)\s+(?:(google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser)\s+(?:and|,?\s*then)\s+(?:search(?:\s+(?:the\s+web|online|google))?(?:\s+for)?|look\s+up|google|find)\s+(.+?)\s*[.!?]*$",
+    r"^\s*(?:(?:please|tolong|now|actually|can\s+you|could\s+you)[,.\s]+)*(?:open|launch|start|buka|bukain)\s+(?:(google\s+)?chrome|(?:microsoft\s+)?edge|(?:mozilla\s+)?firefox|browser)\s+(?:and|dan|lalu|terus|,?\s*then)\s+(?:search(?:\s+(?:the\s+web|online|google))?(?:\s+for)?|look\s+up|google|find|cari(?:\s+lagu)?)\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_ON_YOUTUBE_TAIL_RE = re.compile(r"\s+(?:on|in|di|pakai)\s+(youtube\s+music|youtube|yt)\s*$", re.IGNORECASE)
+_YT_PLAY_FOLLOWUP_RE = re.compile(
+    r"^\s*(?:(?:please|tolong|now|ok(?:ay)?|yeah|yes)[,.\s]+)*(?:play|open|putar|putarin|mainkan)\s+(?:it|that|this|the\s+video|the\s+song|the\s+(first|1st|top|second|2nd|third|3rd|fourth|4th)(?:\s+(?:one|video|result|song|link))?|yang\s+(pertama|kedua|ketiga))\s*[.!?]*$",
     re.IGNORECASE,
 )
 _SAVE_SUMMARY_DOC_RE = re.compile(
@@ -1300,18 +1312,67 @@ class ContextualTargetResolver:
                 raw_text=txt,
             )
 
-        # 0B-2. Compound "Open Chrome and search for React documentation"
+        # 0B-1. Compound YouTube search+play ("Open Chrome and search Alkatiri on YouTube and play it", "Play Alkatiri on YouTube")
+        m_ytplay = _COMPOUND_YOUTUBE_SEARCH_PLAY_RE.match(txt)
+        if m_ytplay:
+            yt_q = (m_ytplay.group(2) or m_ytplay.group(4) or "").strip(" .,!?")
+            yt_svc_raw = (m_ytplay.group(3) or m_ytplay.group(5) or "YouTube").lower()
+            yt_name = "YouTube Music" if "music" in yt_svc_raw else "YouTube"
+            head = txt.lower().split(" and ")[0].split(" dan ")[0]
+            browser_name = (
+                "Microsoft Edge" if "edge" in head else "Mozilla Firefox" if "firefox" in head else "Google Chrome"
+            )
+            if yt_q:
+                target = cls.resolve_target(
+                    intent="media_play",
+                    explicit_app=yt_name,
+                    app_context=app_context,
+                    active_task_app=active_task_app,
+                    now_ms=now_ms,
+                )
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="media_play",
+                    entity=yt_q,
+                    explicit_app=yt_name,
+                    ensure_launch_app=browser_name if re.match(r"^\s*(?:open|launch|start|buka|bukain)\b", head) else None,
+                    target=target,
+                    raw_text=txt,
+                )
+
+        # 0B-2. Compound "Open Chrome and search for React documentation" / "Open Chrome and search Alkatiri on YouTube"
         m_cbrowser = _COMPOUND_BROWSER_SEARCH_RE.match(txt)
         if m_cbrowser:
             raw_browser_q = m_cbrowser.group(2).strip(" .,!?")
             low_txt = txt.lower()
+            head = low_txt.split(" and ")[0].split(" dan ")[0]
             browser_name = (
                 "Microsoft Edge"
-                if "edge" in low_txt.split(" and ")[0]
+                if "edge" in head
                 else "Mozilla Firefox"
-                if "firefox" in low_txt.split(" and ")[0]
+                if "firefox" in head
                 else "Google Chrome"
             )
+            m_yt_tail = _ON_YOUTUBE_TAIL_RE.search(raw_browser_q)
+            if m_yt_tail:
+                yt_svc = "YouTube Music" if "music" in m_yt_tail.group(1).lower() else "YouTube"
+                clean_yt_q = _ON_YOUTUBE_TAIL_RE.sub("", raw_browser_q).strip(" .,!?")
+                target = cls.resolve_target(
+                    intent="search",
+                    explicit_app=yt_svc,
+                    app_context=app_context,
+                    active_task_app=active_task_app,
+                    now_ms=now_ms,
+                )
+                return ContextualIntentResult(
+                    matched=True,
+                    intent="search",
+                    entity=clean_yt_q or raw_browser_q,
+                    explicit_app=yt_svc,
+                    ensure_launch_app=browser_name,
+                    target=target,
+                    raw_text=txt,
+                )
             target = cls.resolve_target(
                 intent="search",
                 explicit_app=browser_name,
@@ -1356,20 +1417,35 @@ class ContextualTargetResolver:
                 raw_text=txt,
             )
 
-        # 0D. Browser follow-ups: "Open the first result" & "Summarize this page"
+        # 0D. Browser / YouTube follow-ups: "Open the first result", "Play it", "Play the first one", "Putar yang pertama"
         m_res = _BROWSER_OPEN_RESULT_RE.match(txt)
-        if m_res:
-            ord_tok = m_res.group(1).lower()
-            idx_map = {"first": 0, "1st": 0, "top": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "fourth": 3, "4th": 3}
+        m_yt_fu = _YT_PLAY_FOLLOWUP_RE.match(txt) if (
+            not m_res
+            and workflow_context
+            and workflow_context.browser_search_results
+            and any("youtube.com/watch?v=" in str(r.get("url") or "") for r in workflow_context.browser_search_results)
+        ) else None
+        if m_res or m_yt_fu:
+            ord_tok = (
+                m_res.group(1).lower()
+                if m_res
+                else (m_yt_fu.group(1) or m_yt_fu.group(2) or "first").lower()
+            )
+            idx_map = {
+                "first": 0, "1st": 0, "top": 0, "pertama": 0,
+                "second": 1, "2nd": 1, "kedua": 1,
+                "third": 2, "3rd": 2, "ketiga": 2,
+                "fourth": 3, "4th": 3,
+            }
             res_idx = idx_map.get(ord_tok, 0)
             prof = APP_CAPABILITY_REGISTRY.get("chrome")
             target = TargetResolution(
                 target_app="Google Chrome",
                 app_id="chrome",
                 context_source="conversation_context",
-                confidence=0.94,
+                confidence=0.95,
                 capability_profile=prof,
-                reason="Browser search workflow continuation",
+                reason="Browser/YouTube search workflow continuation",
             )
             return ContextualIntentResult(
                 matched=True,

@@ -256,7 +256,7 @@ const SIMPLE_OPEN_CMD_RE =
   /^\s*(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?(?!.*\b(?:and|then|mute|unmute|volume|play|search|find|check|pause|resume|skip|write|type|save|move|project|in)\b)([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$/i;
 
 const COORDINATOR_NEW_REQUEST_RE =
-  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|what\s+we\s+were\s+(?:doing|working\s+on)(?:\s+(?:yesterday|earlier))?|the\s+(?:previous|last)\s+(?:task|investigation|check|workflow))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:open|launch|start)\s+spotify\s+and\s+(?:play|put\s+on)\s+.+|^\s*(?:find|search(?:\s+for)?)\s+.+\b(?:in|on)\s+spotify\b|^\s*(?:what(?:'s|\s+is)\s+(?:currently\s+)?playing|now\s+playing)\b|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write(?:\s+down)?|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write(?:\s+down)?|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:(?:the\s+|this\s+)?(?:document|file|summary)|it\s+as\s+.+)\b|^\s*(?:please\s+|now\s+|actually[,.\s]+)?(?:open|click)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd)\s+(?:result|link)\b|^\s*(?:please\s+|now\s+|actually[,.\s]+)?(?:go\s+back(?:\s+(?:a\s+page|to\s+the\s+(?:search\s+)?results?))?|previous\s+page|open\s+(?:a\s+)?new\s+tab|new\s+tab|close\s+(?:this\s+|the\s+)?tab|next\s+tab|previous\s+tab|refresh(?:\s+(?:the\s+|this\s+)?page)?)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?(?:minimize|maximize|restore|shrink|enlarge)\s+(?:it|that|this(?:\s+(?:window|app))?|(?:google\s+)?chrome|spotify|(?:microsoft\s+)?word|edge|firefox|discord|notepad|terminal|vs\s*code)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?close\s+(?:it|that|this(?:\s+(?:window|app))?)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?make\s+(?:it|that|this(?:\s+window)?)\s+(?:smaller|bigger|larger)\s*[.!?]*$|^\s*(?:please\s+|now\s+)?move\s+.+\s+(?:to|onto)\s+(?:my\s+|the\s+)?(?:primary|main|second(?:ary)?|other|left|right|portrait|landscape)\s+(?:display|monitor|screen)\s*[.!?]*$|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous(?:\s+(?:song|track|one))?)\s*[.!?]*$|^\s*(?:(?:please|can\s+you|could\s+you)\s+)?(?:(?:make|take|save|create|add|jot\s+down)\s+(?:a\s+)?note(?:\s+(?:that|about))?|remember\s+(?:that\s+.+|this(?:\s+for\s+later)?)|(?:find|search|look\s+up|show(?:\s+me)?)\s+(?:my\s+|the\s+)?notes?\s+(?:about|on|for)\s+.+|remind\s+me\s+.+|what\s+(?:was|is)\s+(?:that|the)\s+(?:app|application)\s+we\s+(?:discussed|talked\s+about)|do\s+it\s+again|never\s*mind|continue|try\s+another)\b)/i;
+  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|what\s+we\s+were\s+(?:doing|working\s+on)(?:\s+(?:yesterday|earlier))?|the\s+(?:previous|last)\s+(?:task|investigation|check|workflow))\b|^(?:(?:could|can|would)\s+you\s+|please\s+|tolong\s+)?(?:open|launch|start|play|put\s+on|buka|putar|mainkan)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|tolong|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to|putar|putarin|mainkan|setel)\s+.+|^\s*(?:open|launch|start|buka|bukain)\s+(?:spotify|chrome|google\s+chrome|edge|firefox)\s+(?:and|dan|lalu|terus)\s+(?:play|put\s+on|search|find|putar|putarin|mainkan|cari)\s+.+|^\s*(?:find|search(?:\s+for)?|cari)\s+.+\b(?:in|on|di)\s+(?:spotify|youtube(?:\s+music)?|yt|chrome)\b|^\s*(?:what(?:'s|\s+is)\s+(?:currently\s+)?playing|now\s+playing)\b|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write(?:\s+down)?|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write(?:\s+down)?|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:(?:the\s+|this\s+)?(?:document|file|summary)|it\s+as\s+.+)\b|^\s*(?:please\s+|tolong\s+|now\s+|actually[,.\s]+)?(?:open|click|play|putar)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd|yang\s+(?:pertama|kedua|ketiga))(?:\s+(?:result|link|one|video|song))?\b|^\s*(?:please\s+|now\s+|actually[,.\s]+)?(?:go\s+back(?:\s+(?:a\s+page|to\s+the\s+(?:search\s+)?results?))?|previous\s+page|open\s+(?:a\s+)?new\s+tab|new\s+tab|close\s+(?:this\s+|the\s+)?tab|next\s+tab|previous\s+tab|refresh(?:\s+(?:the\s+|this\s+)?page)?)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?(?:minimize|maximize|restore|shrink|enlarge)\s+(?:it|that|this(?:\s+(?:window|app))?|(?:google\s+)?chrome|spotify|(?:microsoft\s+)?word|edge|firefox|discord|notepad|terminal|vs\s*code)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?close\s+(?:it|that|this(?:\s+(?:window|app))?)\s*[.!?]*$|^\s*(?:please\s+|now\s+|actually[,.\s]+)?make\s+(?:it|that|this(?:\s+window)?)\s+(?:smaller|bigger|larger)\s*[.!?]*$|^\s*(?:please\s+|now\s+)?move\s+.+\s+(?:to|onto)\s+(?:my\s+|the\s+)?(?:primary|main|second(?:ary)?|other|left|right|portrait|landscape)\s+(?:display|monitor|screen)\s*[.!?]*$|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up|cari)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome|on\s+youtube|in\s+youtube|di\s+youtube|di\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous(?:\s+(?:song|track|one))?|jeda|lanjut(?:kan)?)\s*[.!?]*$|^\s*(?:(?:please|can\s+you|could\s+you)\s+)?(?:(?:make|take|save|create|add|jot\s+down)\s+(?:a\s+)?note(?:\s+(?:that|about))?|remember\s+(?:that\s+.+|this(?:\s+for\s+later)?)|(?:find|search|look\s+up|show(?:\s+me)?)\s+(?:my\s+|the\s+)?notes?\s+(?:about|on|for)\s+.+|remind\s+me\s+.+|what\s+(?:was|is)\s+(?:that|the)\s+(?:app|application)\s+we\s+(?:discussed|talked\s+about)|do\s+it\s+again|never\s*mind|continue|try\s+another)\b)/i;
 
 const ACTIVE_TASK_FOLLOWUP_RE =
   /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|other\s+one|this\s+one|previous\s+result|their\s+latest|lower\s+the\s+volume|turn\s+(?:up|down)\s+the\s+volume|try\s+another|continue)\b/i;
@@ -1808,16 +1808,68 @@ export class DesktopConversationClient {
               },
             };
           }
+          const isYouTubeWatch =
+            /^https:\/\/(?:www\.|music\.)?youtube\.com\/watch\?v=[A-Za-z0-9_-]{11}/i.test(url);
+          const verifyYt = Boolean(step.args?.verify_youtube_playback && isYouTubeWatch);
+          const expectedYtTitle = String(step.args?.direct_match_title || step.args?.title || query || "").toLowerCase();
+          const preChromeMedia = verifyYt
+            ? await desktopBridge.getNativeMedia("Chrome").catch(() => null)
+            : null;
+          const preWasPlaying = Boolean(preChromeMedia?.available && preChromeMedia.playing);
+          const preTitle = (preChromeMedia?.title || "").trim().toLowerCase();
           const r = await desktopBridge.localOpenUrl(url);
+          let ytPlaying = false;
+          let ytTitle = "";
+          if (r.ok !== false && verifyYt) {
+            const expectedTokens = expectedYtTitle
+              .split(/[^\p{L}\p{N}]+/u)
+              .filter((t) => t.length >= 4);
+            for (let i = 0; i < 11; i += 1) {
+              await new Promise((res) => setTimeout(res, 500));
+              try {
+                const nm = await desktopBridge.getNativeMedia("Chrome");
+                if (nm?.available && nm.playing) {
+                  const obsTitle = (nm.title || "").trim();
+                  const obsLow = obsTitle.toLowerCase();
+                  const titleChanged = Boolean(obsLow && obsLow !== preTitle);
+                  const titleMatches =
+                    expectedTokens.length > 0 &&
+                    expectedTokens.some((tok) => obsLow.includes(tok));
+                  // Avoid falsely confirming an unrelated Chrome tab that was already playing beforehand.
+                  if (!preWasPlaying || titleChanged || titleMatches) {
+                    ytPlaying = true;
+                    ytTitle = obsTitle;
+                    break;
+                  }
+                }
+              } catch {
+                // Ignore transient GSMTC poll failure
+              }
+            }
+          }
           return {
             ok: r.ok !== false,
-            summary: r.ok !== false ? `Opened ${query || url} in ${targetApp}.` : r.message || `Could not open ${url}.`,
+            summary:
+              r.ok === false
+                ? r.message || `Could not open ${url}.`
+                : verifyYt && ytPlaying
+                  ? `Playing ${ytTitle || query || "video"} on YouTube in ${targetApp}.`
+                  : verifyYt
+                    ? `Opened ${query || url} on YouTube in ${targetApp} — couldn't confirm audio playback yet.`
+                    : `Opened ${query || url} in ${targetApp}.`,
             error: r.ok === false ? r.message : undefined,
             evidence: {
               target_app: targetApp,
               url,
               opened_in_app: r.ok !== false,
-              playback_confirmed: false,
+              playback_verified: verifyYt ? ytPlaying : false,
+              playback_confirmed: verifyYt ? ytPlaying : false,
+              playback_state: verifyYt
+                ? ytPlaying
+                  ? "playback_verified"
+                  : "playback_dispatched"
+                : undefined,
+              observed_title: ytTitle || null,
               adapter: "browser_url",
               browser_adapter_invocations: 1,
             },

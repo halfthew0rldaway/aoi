@@ -792,7 +792,58 @@ pub fn send_unicode_text(text: &str, target_app: Option<&str>) -> DesktopAutoRes
     }
 }
 
-/// Return true when meaningful non-stopword query tokens match title/artist (ignoring version tags).
+fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> usize {
+    if a == b {
+        return 0;
+    }
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.len().abs_diff(bc.len()) > max_dist {
+        return max_dist + 1;
+    }
+    let mut prev: Vec<usize> = (0..=bc.len()).collect();
+    let mut curr: Vec<usize> = vec![0; bc.len() + 1];
+    for (i, ca) in ac.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, cb) in bc.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            let val = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+            curr[j + 1] = val;
+            if val < row_min {
+                row_min = val;
+            }
+        }
+        if row_min > max_dist {
+            return max_dist + 1;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bc.len()]
+}
+
+fn token_matches_fuzzy(query_tok: &str, hay_tokens: &[String]) -> bool {
+    if hay_tokens.iter().any(|ht| ht == query_tok) {
+        return true;
+    }
+    let qlen = query_tok.chars().count();
+    let max_d = if qlen >= 9 {
+        2
+    } else if qlen >= 5 {
+        1
+    } else {
+        0
+    };
+    if max_d == 0 {
+        return false;
+    }
+    hay_tokens
+        .iter()
+        .any(|ht| ht.chars().count() >= 4 && levenshtein_bounded(query_tok, ht, max_d) <= max_d)
+}
+
+/// Return true when meaningful non-stopword query tokens match title/artist (with bounded 1-edit
+/// tolerance for >=5 char tokens so ASR drifts like "Alkatiri" <-> "Alkateri" still verify).
 fn matches_spotify_core_tokens(query: &str, title: &str, artist: &str) -> bool {
     const STOPWORDS: &[&str] = &[
         "the", "a", "an", "my", "on", "in", "to", "for", "of", "by", "and",
@@ -800,9 +851,9 @@ fn matches_spotify_core_tokens(query: &str, title: &str, artist: &str) -> bool {
     ];
     let mut query_tokens: Vec<String> = Vec::new();
     for tok in query
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| t.len() >= 2 && !STOPWORDS.contains(t))
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.chars().count() >= 2 && !STOPWORDS.contains(t))
     {
         if !query_tokens.iter().any(|existing| existing == tok) {
             query_tokens.push(tok.to_string());
@@ -812,14 +863,14 @@ fn matches_spotify_core_tokens(query: &str, title: &str, artist: &str) -> bool {
         return false;
     }
     let hay_tokens: Vec<String> = format!("{} {}", title, artist)
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
         .map(|s| s.to_string())
         .collect();
     let matched = query_tokens
         .iter()
-        .filter(|tok| hay_tokens.iter().any(|ht| ht == *tok))
+        .filter(|tok| token_matches_fuzzy(tok, &hay_tokens))
         .count();
     let required = if query_tokens.len() <= 4 {
         query_tokens.len()
@@ -995,7 +1046,9 @@ pub fn select_spotify_candidate(
             if art_low == artist_low {
                 score += 60;
                 artist_matched = true;
-            } else if contains_word_phrase(&art_low, &artist_low) {
+            } else if contains_word_phrase(&art_low, &artist_low)
+                || matches_spotify_core_tokens(&artist_low, "", &art_low)
+            {
                 score += 40;
                 artist_matched = true;
             }
@@ -1958,5 +2011,28 @@ mod tests {
         let blocked = run_browser_hotkey("Google Chrome", &["alt".into(), "f4".into()]);
         assert!(!blocked.ok);
         assert_eq!(blocked.status, "blocked_hotkey");
+    }
+
+    #[test]
+    fn matches_spotify_media_tolerates_minor_asr_typo_without_loosening_short_words() {
+        // 1-edit ASR typo on >=5 char artist name matches cleanly
+        assert!(matches_spotify_media("Alkatiri", "Zaman", "Alkateri"));
+        // Short words & version mismatches remain strictly rejected
+        assert!(!matches_spotify_media("Red", "Bed", "Taylor Swift"));
+        assert!(!matches_spotify_media("Red", "Red (Taylor's Version)", "Taylor Swift"));
+        // Candidate selection honors 1-edit typo on artist hint
+        let cands = vec![SpotifyTrackCandidate {
+            title: "Zaman".to_string(),
+            artist: "Alkateri".to_string(),
+            album: String::new(),
+            duration_label: String::new(),
+            version_tag: "standard".to_string(),
+            control_name: "Play Zaman by Alkateri".to_string(),
+            source: "spotify_desktop_uia".to_string(),
+            score: 0,
+        }];
+        let (chosen, _, decision) = select_spotify_candidate("Zaman by Alkatiri", Some("Alkatiri"), Some("Zaman"), &cands);
+        assert_eq!(decision, "unambiguous");
+        assert_eq!(chosen, Some(0));
     }
 }

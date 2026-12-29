@@ -875,6 +875,7 @@ pub fn query_native_media_state(preferred_source: Option<&str>) -> NativeMediaSt
 
         let mut sessions_summary: Vec<MediaSessionSummary> = Vec::new();
         let mut chosen: Option<GlobalSystemMediaTransportControlsSession> = None;
+        let mut chosen_playing = false;
 
         if let Ok(list) = manager.GetSessions() {
             let count = list.Size().unwrap_or(0);
@@ -898,7 +899,11 @@ pub fn query_native_media_state(preferred_source: Option<&str>) -> NativeMediaSt
                     if let Some(pref) = preferred_source {
                         let pref_low = pref.to_ascii_lowercase();
                         if !pref_low.is_empty() && app_id.to_ascii_lowercase().contains(&pref_low) {
-                            chosen = Some(sess);
+                            // Prefer an actively playing matching session over a stale paused/zombie session
+                            if chosen.is_none() || (is_playing && !chosen_playing) {
+                                chosen = Some(sess);
+                                chosen_playing = is_playing;
+                            }
                         }
                     }
                 }
@@ -1047,6 +1052,60 @@ pub fn query_native_media_state(preferred_source: Option<&str>) -> NativeMediaSt
     {
         let _ = preferred_source;
         NativeMediaState::default()
+    }
+}
+
+/// Send a non-toggling native Play command (`TryPlayAsync`) to the matching Windows GSMTC session.
+/// Safe to retry when Spotify loaded a track in Paused state — can NEVER accidentally pause playback.
+pub fn try_play_native_media(preferred_source: Option<&str>) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Media::Control::{
+            GlobalSystemMediaTransportControlsSession,
+            GlobalSystemMediaTransportControlsSessionManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        };
+        let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .and_then(|op| op.get())
+        else {
+            return false;
+        };
+        let mut chosen: Option<GlobalSystemMediaTransportControlsSession> = None;
+        if let Ok(list) = manager.GetSessions() {
+            let count = list.Size().unwrap_or(0);
+            for idx in 0..count {
+                if let Ok(sess) = list.GetAt(idx) {
+                    let app_id = sess
+                        .SourceAppUserModelId()
+                        .map(|s| s.to_string_lossy())
+                        .unwrap_or_default();
+                    if let Some(pref) = preferred_source {
+                        let pref_low = pref.to_ascii_lowercase();
+                        if !pref_low.is_empty() && app_id.to_ascii_lowercase().contains(&pref_low) {
+                            let is_playing = sess
+                                .GetPlaybackInfo()
+                                .ok()
+                                .and_then(|p| p.PlaybackStatus().ok())
+                                .map(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                                .unwrap_or(false);
+                            if is_playing {
+                                return true;
+                            }
+                            chosen = Some(sess);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(sess) = chosen {
+            return sess.TryPlayAsync().and_then(|op| op.get()).unwrap_or(false);
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = preferred_source;
+        false
     }
 }
 

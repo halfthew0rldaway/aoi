@@ -3697,11 +3697,16 @@ class ConversationCoordinator:
                 title=f"Open {chosen_title[:48]} in Chrome",
                 capability="local.open_url",
                 executor_target=exec_target,
-                args={"url": chosen_url, "target_app": "Google Chrome", "title": chosen_title},
+                args={
+                    "url": chosen_url,
+                    "target_app": "Google Chrome",
+                    "title": chosen_title,
+                    "verify_youtube_playback": "youtube.com/watch?v=" in chosen_url.lower(),
+                },
                 risk_class="reversible_local",
                 resource_lock_key="app:chrome",
                 completion_criteria="browser_url_opened",
-                timeout_s=10.0,
+                timeout_s=14.0 if "youtube.com/watch?v=" in chosen_url.lower() else 10.0,
             )
             plan = TaskPlan(
                 task_id=task_id,
@@ -3968,6 +3973,38 @@ class ConversationCoordinator:
                     )
                 ]
                 plan_target = "Spotify"
+            elif app_id in {"youtube", "youtube_music"}:
+                yt_url = APP_CAPABILITY_REGISTRY.build_youtube_url(ctx_res.entity)
+                plan_target = "Google Chrome"
+                plan_domain = "browser"
+                steps = [
+                    PlanStep(
+                        step_id="s-web-search-index",
+                        title=f"Find top YouTube videos for {ctx_res.entity}",
+                        capability="bridge.media.resolve_uri",
+                        executor_target="bridge",
+                        args={
+                            "query": ctx_res.entity,
+                            "target_app": "YouTube Music" if app_id == "youtube_music" else "YouTube",
+                            "app_id": app_id,
+                            "play_mode": False,
+                        },
+                        risk_class="read_only",
+                        completion_criteria="search_results_indexed",
+                        timeout_s=8.0,
+                    ),
+                    PlanStep(
+                        step_id="s-search-web",
+                        title=f"Search {ctx_res.entity} on YouTube in Chrome",
+                        capability="local.open_url",
+                        executor_target=exec_target,
+                        args={"url": yt_url, "query": ctx_res.entity, "target_app": "Google Chrome"},
+                        risk_class="reversible_local",
+                        resource_lock_key="app:chrome",
+                        completion_criteria="search_opened",
+                        timeout_s=10.0,
+                    ),
+                ]
             else:
                 url = APP_CAPABILITY_REGISTRY.build_web_search_url(ctx_res.entity)
                 explicit_low = str(ctx_res.explicit_app or "").lower()
@@ -4202,7 +4239,7 @@ class ConversationCoordinator:
                         risk_class="reversible_local",
                         resource_lock_key=f"app:{eff_app_id}",
                         completion_criteria="browser_tab_dispatch",
-                        timeout_s=12.0,
+                        timeout_s=14.0,
                     ),
                 ]
             )
@@ -5011,7 +5048,7 @@ class ConversationCoordinator:
                     res_step = task.get_step("s-media-resolve")
                     rev = (res_step.verification_evidence if res_step else None) or {}
                     if isinstance(rev, dict):
-                        for k in ("uri", "url", "adapter", "direct_match_title", "direct_entity", "query"):
+                        for k in ("uri", "url", "adapter", "direct_match_title", "direct_entity", "query", "verify_youtube_playback"):
                             if rev.get(k) is not None:
                                 step.args[k] = rev[k]
 
@@ -5360,7 +5397,16 @@ class ConversationCoordinator:
                     tech_detail = str((read_step.verification_evidence or {}).get("url") or "")
                 elif open_step and not web_step:
                     title = str(open_step.args.get("title") or open_step.args.get("url") or "that page")
-                    disp = f"Opened {title} in Chrome." if task.status == "verified" else f"I couldn't open {title} in Chrome."
+                    oev = (open_step.verification_evidence or {}) if isinstance(open_step.verification_evidence, dict) else {}
+                    if open_step.args.get("verify_youtube_playback"):
+                        if task.status == "verified" and oev.get("playback_verified"):
+                            disp = f"Playing {oev.get('observed_title') or title} on YouTube in Chrome."
+                        elif task.status == "verified":
+                            disp = f"Opened {title} on YouTube in Chrome — couldn't confirm audio playback yet."
+                        else:
+                            disp = f"I couldn't play {title} on YouTube in Chrome."
+                    else:
+                        disp = f"Opened {title} in Chrome." if task.status == "verified" else f"I couldn't open {title} in Chrome."
                     spoken = disp
                     tech_detail = str(open_step.args.get("url") or "")
                 else:
@@ -5839,11 +5885,36 @@ class ConversationCoordinator:
                         "browser_adapter_invocations": 0,
                     },
                 }
-            # Explicit YouTube / browser target
+            # Explicit YouTube / browser target -> resolve real playable watch?v= URLs!
+            from browser_automation import resolve_youtube_videos
+
+            yt_videos = await resolve_youtube_videos(query, limit=5, timeout_s=5.0)
+            if yt_videos:
+                with self._state_lock:
+                    st_ref = self._conversations.get(task.conversation_id)
+                    if st_ref is not None:
+                        st_ref.workflow_context.record_browser_search(query, yt_videos)
+                top = yt_videos[0]
+                return {
+                    "ok": True,
+                    "summary": f"Found {top['title']} on YouTube.",
+                    "evidence": {
+                        "target_app": target_app,
+                        "app_id": app_id,
+                        "url": top["url"],
+                        "adapter": "youtube_watch_url",
+                        "direct_entity": True,
+                        "direct_match_title": top["title"],
+                        "query": query,
+                        "results": yt_videos,
+                        "result_count": len(yt_videos),
+                        "verify_youtube_playback": bool(step.args.get("play_mode", True)),
+                    },
+                }
             yt_url = APP_CAPABILITY_REGISTRY.build_youtube_url(query)
             return {
                 "ok": True,
-                "summary": f"Prepared YouTube link for {query}",
+                "summary": f"Prepared YouTube search link for {query}",
                 "evidence": {
                     "target_app": target_app,
                     "app_id": app_id,

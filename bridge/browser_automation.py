@@ -313,3 +313,90 @@ async def navigate_and_extract(
             "error": f"{type(exc).__name__}: {str(exc)[:240]}",
             "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
         }
+
+
+_YT_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YT_INITIAL_DATA_RE = re.compile(r"var ytInitialData = (\{.*?\});</script>")
+
+
+def parse_youtube_search_results_html(html: str, *, limit: int = 5) -> list[dict[str, str]]:
+    """Extract canonical non-ad YouTube `watch?v=` results from search HTML `ytInitialData`.
+
+    Validates every video ID strictly (`^[A-Za-z0-9_-]{11}$`) and reconstructs URLs solely on
+    `https://www.youtube.com/watch?v=<id>` so untrusted redirects/schemes can never leak through.
+    """
+    import json as _json
+
+    if not html:
+        return []
+    m = _YT_INITIAL_DATA_RE.search(html)
+    if not m:
+        return []
+    try:
+        data = _json.loads(m.group(1))
+    except Exception:
+        return []
+    cap = max(1, min(10, int(limit)))
+    seen: set[str] = set()
+    found: list[dict[str, str]] = []
+
+    def _walk(obj: Any) -> None:
+        if len(found) >= cap:
+            return
+        if isinstance(obj, dict):
+            vr = obj.get("videoRenderer")
+            if isinstance(vr, dict):
+                vid = str(vr.get("videoId") or "").strip()
+                if _YT_VIDEO_ID_RE.fullmatch(vid) and vid not in seen:
+                    runs = ((vr.get("title") or {}).get("runs") or [])
+                    title = "".join(str(x.get("text") or "") for x in runs if isinstance(x, dict)).strip()
+                    if title:
+                        seen.add(vid)
+                        owner_runs = ((vr.get("ownerText") or {}).get("runs") or [])
+                        channel = "".join(str(x.get("text") or "") for x in owner_runs if isinstance(x, dict)).strip()
+                        dur = str((vr.get("lengthText") or {}).get("simpleText") or "").strip()
+                        found.append(
+                            {
+                                "video_id": vid,
+                                "title": title[:140],
+                                "channel": channel[:80],
+                                "duration": dur[:20],
+                                "url": f"https://www.youtube.com/watch?v={vid}",
+                                "snippet": f"{channel} · {dur}".strip(" ·") if (channel or dur) else "YouTube video",
+                            }
+                        )
+            for v in obj.values():
+                if len(found) >= cap:
+                    return
+                _walk(v)
+        elif isinstance(obj, list):
+            for x in obj:
+                if len(found) >= cap:
+                    return
+                _walk(x)
+
+    _walk(data)
+    return found
+
+
+async def resolve_youtube_videos(query: str, *, limit: int = 5, timeout_s: float = 5.0) -> list[dict[str, str]]:
+    """Resolve top playable YouTube watch URLs for `query` from hardcoded `www.youtube.com`."""
+    from urllib.parse import quote_plus
+    import httpx
+
+    clean_q = re.sub(r"\s+", " ", (query or "").strip())
+    if not clean_q:
+        return []
+    search_url = f"https://www.youtube.com/results?search_query={quote_plus(clean_q)}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=True) as client:
+            resp = await client.get(search_url, headers=headers)
+            if resp.status_code != 200:
+                return []
+            return parse_youtube_search_results_html(resp.text, limit=limit)
+    except Exception:
+        return []

@@ -573,8 +573,19 @@ impl VoiceDaemonBridge {
             Err(_) => return false,
         };
         if let Some(ref mut ch) = *guard {
-            if let Ok(None) = ch.try_wait() {
-                return true;
+            match ch.try_wait() {
+                Ok(None) => return true,
+                Ok(Some(status)) => {
+                    let pid = ch.id();
+                    Self::append_supervisor_log(&format!(
+                        "daemon_child_exited_before_respawn pid={pid} status={status:?} code={:?}",
+                        status.code()
+                    ));
+                    *guard = None;
+                }
+                Err(e) => {
+                    Self::append_supervisor_log(&format!("daemon_child_wait_err err={e}"));
+                }
             }
         }
         if is_port_open(VOICE_DAEMON_PORT) {

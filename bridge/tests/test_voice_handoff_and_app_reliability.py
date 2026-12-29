@@ -557,3 +557,75 @@ def test_multilingual_indonesian_english_nova3_and_commands() -> None:
     assert c_comp.matched is True and c_comp.intent == "media_play"
     assert c_comp.ensure_launch_app == "Spotify"
     assert "alkateri" in c_comp.entity.lower()
+
+
+def test_youtube_chrome_search_and_play_plus_fuzzy_spotify_gsmtc() -> None:
+    """YouTube search+play parses Chrome+YouTube cleanly, extracts strict watch?v= URLs,
+    handles 'play it' follow-up, and matches minor 1-edit ASR drift like Alkatiri <-> Alkateri."""
+    from bridge.app_context import WorkflowContext
+    from bridge.browser_automation import parse_youtube_search_results_html
+
+    fake_html = (
+        '<script>var ytInitialData = {"contents":{"x":[{"videoRenderer":{"videoId":"jl4JQJxxkHM",'
+        '"title":{"runs":[{"text":"Alkateri - Zaman"}]},'
+        '"ownerText":{"runs":[{"text":"Alkateri Official"}]},"lengthText":{"simpleText":"3:45"}}},'
+        '{"videoRenderer":{"videoId":"BAD_ID!","title":{"runs":[{"text":"Invalid"}]}}},'
+        '{"videoRenderer":{"videoId":"jl4JQJxxkHM","title":{"runs":[{"text":"Duplicate"}]}}},'
+        '{"videoRenderer":{"videoId":"PQFZyDlxJds","title":{"runs":[{"text":"Second Video"}]}}}'
+        ']}};</script>'
+    )
+    videos = parse_youtube_search_results_html(fake_html, limit=5)
+    assert len(videos) == 2
+    assert videos[0]["url"] == "https://www.youtube.com/watch?v=jl4JQJxxkHM"
+    assert videos[1]["url"] == "https://www.youtube.com/watch?v=PQFZyDlxJds"
+
+    # Search-only strips "on YouTube" and targets YouTube in Chrome
+    r_search = ContextualTargetResolver.interpret(
+        "Open Chrome and search Alkatiri on YouTube",
+        app_context=ApplicationContext(),
+        entity_context=EntityContext(),
+    )
+    assert r_search.matched is True and r_search.intent == "search"
+    assert r_search.entity == "Alkatiri"
+    assert r_search.explicit_app == "YouTube"
+    assert r_search.ensure_launch_app == "Google Chrome"
+
+    # Compound search+play and Indonesian play route straight to YouTube media_play
+    r_play = ContextualTargetResolver.interpret(
+        "Open Chrome and search Alkatiri on YouTube and play it",
+        app_context=ApplicationContext(),
+        entity_context=EntityContext(),
+    )
+    assert r_play.matched is True and r_play.intent == "media_play"
+    assert r_play.explicit_app == "YouTube" and r_play.entity == "Alkatiri"
+
+    r_id_play = ContextualTargetResolver.interpret(
+        "Buka Chrome dan putar Alkateri di YouTube",
+        app_context=ApplicationContext(),
+        entity_context=EntityContext(),
+    )
+    assert r_id_play.matched is True and r_id_play.intent == "media_play"
+    assert r_id_play.explicit_app == "YouTube" and r_id_play.entity == "Alkateri"
+
+    # Follow-up "play it" / "putar yang pertama" resolves to watch?v= result list
+    wf = WorkflowContext()
+    wf.record_browser_search("Alkatiri", videos)
+    r_fu = ContextualTargetResolver.interpret(
+        "play it",
+        app_context=ApplicationContext(),
+        entity_context=EntityContext(),
+        workflow_context=wf,
+    )
+    assert r_fu.matched is True and r_fu.intent == "browser_open_result" and r_fu.result_index == 0
+    r_fu_id = ContextualTargetResolver.interpret(
+        "putar yang kedua",
+        app_context=ApplicationContext(),
+        entity_context=EntityContext(),
+        workflow_context=wf,
+    )
+    assert r_fu_id.matched is True and r_fu_id.intent == "browser_open_result" and r_fu_id.result_index == 1
+
+    # Fuzzy Spotify GSMTC verification tolerates 1-edit ASR typo on >=5 char words only
+    assert spotify_media_matches_query("Alkatiri", "Zaman", "Alkateri") is True
+    assert spotify_media_matches_query("Red", "Bed", "Artist") is False
+    assert spotify_media_matches_query("Red", "Red (Taylor's Version)", "Taylor Swift") is False

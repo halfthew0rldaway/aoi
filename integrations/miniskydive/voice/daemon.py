@@ -1813,8 +1813,10 @@ class VoiceDaemonCore:
                         _LOG.warning("kws_barge_error err=%s", kws_exc)
                         self._queue_system_trigger("detector_probe_failed")
 
+                # Require brief 280ms acoustic settle for energy-based speech_vad so Friday's own opening
+                # speaker syllable doesn't trigger self-barge-in while KWS & clap stay responsive at 100ms.
                 speech_band_ok = False
-                if rms >= barge_thresh:
+                if elapsed_speak >= 0.28 and rms >= barge_thresh:
                     voice_ratio = compute_speech_band_ratio(samples, sample_rate=SAMPLE_RATE)
                     # Require vocal-band dominance so low-frequency desk thumps/rumble never false-trigger
                     speech_band_ok = voice_ratio >= min_voice_ratio

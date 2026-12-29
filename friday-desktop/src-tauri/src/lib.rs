@@ -2030,18 +2030,20 @@ async fn local_spotify_play(
         dispatch_result = Some(ui_res.played_label.unwrap_or_else(|| ui_res.detail));
     }
 
-    // Bounded GSMTC verification polling (up to 10 checks over ~3.5s, returning immediately on match)
+    // Bounded GSMTC verification polling (up to 18 checks over ~7.2s, returning immediately on match)
     // using selected_title / selected_track.title so clarified versions verify cleanly.
+    // Issues ONE safe non-toggling TryPlayAsync nudge if Spotify loaded the matching track paused.
     let expected_sel = selected_title
         .as_deref()
         .or_else(|| selected_track.as_ref().map(|t| t.title.as_str()));
     let mut media = pre_media;
     let mut playback_verified = false;
-    for _ in 0..10 {
+    let mut nudged_play = false;
+    for attempt in 0..18 {
         if window_manager::is_active_input_lease_cancelled() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         media = win_native::query_native_media_state(Some("Spotify"));
         let matches_track = desktop_automation::matches_spotify_media_with_selection(
             &clean_q,
@@ -2052,6 +2054,10 @@ async fn local_spotify_play(
         if media.available && media.playing && matches_track {
             playback_verified = true;
             break;
+        }
+        if trigger && !nudged_play && attempt >= 4 && media.available && !media.playing && matches_track {
+            nudged_play = true;
+            let _ = win_native::try_play_native_media(Some("Spotify"));
         }
     }
 

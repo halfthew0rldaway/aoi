@@ -694,6 +694,36 @@ def classify_music_playback_state(
     return "searching"
 
 
+def _levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int:
+    if a == b:
+        return 0
+    if abs(len(a) - len(b)) > max_dist:
+        return max_dist + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i] + [0] * len(b)
+        row_min = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            val = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            curr[j] = val
+            if val < row_min:
+                row_min = val
+        if row_min > max_dist:
+            return max_dist + 1
+        prev = curr
+    return prev[-1]
+
+
+def _token_matches_fuzzy(query_tok: str, hay_tokens: set[str]) -> bool:
+    if query_tok in hay_tokens:
+        return True
+    max_d = 2 if len(query_tok) >= 9 else (1 if len(query_tok) >= 5 else 0)
+    if max_d == 0:
+        return False
+    return any(_levenshtein_bounded(query_tok, ht, max_d) <= max_d for ht in hay_tokens if len(ht) >= 4)
+
+
 def spotify_media_matches_query(
     query: str,
     title: str,
@@ -701,7 +731,8 @@ def spotify_media_matches_query(
     *,
     selected_title: str = "",
 ) -> bool:
-    """Return True only when whole-word meaningful query tokens AND version tags match GSMTC title/artist.
+    """Return True only when whole-word meaningful query tokens (with 1-edit typo tolerance on >=5 char
+    tokens such as 'Alkatiri' <-> 'Alkateri') AND version tags match GSMTC title/artist.
 
     Prevents false positives like 'red' matching 'tired'/'credit' or 'Red' matching
     'Red (Taylor's Version)' / 'Red (Live)' when a standard recording was requested,
@@ -709,15 +740,15 @@ def spotify_media_matches_query(
     """
     eff_query = (selected_title or query or "").strip()
     raw_tokens = [
-        tok for tok in re.findall(r"[a-z0-9]+", eff_query.lower())
+        tok for tok in re.findall(r"\w+", eff_query.lower())
         if len(tok) >= 2 and tok not in _STOPWORDS
     ]
     if not raw_tokens:
         return False
     unique_tokens = list(dict.fromkeys(raw_tokens))
     hay = f"{title or ''} {artist or ''}".lower()
-    hay_tokens = set(re.findall(r"[a-z0-9]+", hay))
-    matched = sum(1 for tok in unique_tokens if tok in hay_tokens)
+    hay_tokens = set(re.findall(r"\w+", hay))
+    matched = sum(1 for tok in unique_tokens if _token_matches_fuzzy(tok, hay_tokens))
     required = len(unique_tokens) if len(unique_tokens) <= 4 else max(3, int((len(unique_tokens) * 3 + 3) // 4))
     if matched < required:
         return False
